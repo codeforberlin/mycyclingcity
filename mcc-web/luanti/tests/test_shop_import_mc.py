@@ -18,7 +18,7 @@ def test_resolve_material_tools_and_overrides():
     assert resolve_material("IRON_CHESTPLATE") == "mcl_armor:chestplate_iron"
     assert resolve_material("COBBLESTONE") == "default:cobble"
     assert resolve_material("OAK_PLANKS") == "default:wood"
-    assert resolve_material("POWERED_RAIL") == "mcl_minecarts:golden_rail"
+    assert resolve_material("POWERED_RAIL") == "carts:powered_rail"
     assert resolve_material("MINECART") == "mcl_minecarts:minecart"
     assert resolve_material("REDSTONE_TORCH") == "mesecons_torch:mesecon_torch_on"
     assert "mcl_tools:pick_gold" in candidates_for_material("GOLDEN_PICKAXE")

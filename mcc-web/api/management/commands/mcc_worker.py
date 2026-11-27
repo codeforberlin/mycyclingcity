@@ -467,6 +467,11 @@ class Command(BaseCommand):
                                 else:
                                     # Fallback: use difference from total metric
                                     distance_delta = hourly_distance - existing_metric.distance_km
+                                if (
+                                    distance_delta == 0
+                                    and existing_metric.distance_km < hourly_distance
+                                ):
+                                    distance_delta = hourly_distance - existing_metric.distance_km
                                 old_distance = existing_metric.distance_km
                                 existing_metric.distance_km += distance_delta  # Add only the difference
                                 existing_metric.last_session_distance_km = hourly_distance  # Update tracking

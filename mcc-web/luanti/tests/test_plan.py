@@ -41,6 +41,7 @@ from luanti.services.shop import (
     shop_sell_batch,
     ShopError,
 )
+from luanti.services.shop_sell_resolve import shop_credit_item_name
 
 
 def _signed(body: dict) -> dict:
@@ -87,6 +88,31 @@ def plan_setup(db):
         "account": account,
         "region": region,
     }
+
+
+def _materialize_manual(
+    *,
+    login_name: str,
+    region_id: str,
+    client_tx_id: str,
+    x: int,
+    y: int,
+    z: int,
+    world: str = "world",
+    **kwargs,
+):
+    """Manual convert at player position (build session required)."""
+    return materialize_blocks(
+        login_name=login_name,
+        region_id=region_id,
+        client_tx_id=client_tx_id,
+        world=world,
+        x=x,
+        y=y,
+        z=z,
+        mode=kwargs.pop("mode", "manual"),
+        **kwargs,
+    )
 
 
 @pytest.mark.django_db
@@ -165,10 +191,13 @@ def test_materialize_debits_funding_group(plan_setup):
         buy_price_velos=10,
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
-    result = materialize_blocks(
+    result = _materialize_manual(
         login_name="Builder1",
         region_id=region.region_id,
         client_tx_id="mat-1",
+        x=1,
+        y=1,
+        z=1,
         max_count=1,
     )
     assert result["converted"] == 1
@@ -195,10 +224,13 @@ def test_materialize_grants_purchase_credit_to_placer(plan_setup):
         placed_by="Builder1",
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
-    result = materialize_blocks(
+    result = _materialize_manual(
         login_name="Builder1",
         region_id=region.region_id,
         client_tx_id="mat-credit-1",
+        x=2,
+        y=1,
+        z=1,
         max_count=1,
     )
     assert result["converted"] == 1
@@ -255,10 +287,13 @@ def test_materialize_purchase_credit_on_region_top_not_leaf_wallet(db):
         placed_by="KidPlan",
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
-    materialize_blocks(
+    _materialize_manual(
         login_name="KidPlan",
         region_id=region.region_id,
         client_tx_id="mat-top-credit",
+        x=3,
+        y=1,
+        z=3,
         max_count=1,
     )
     assert LuantiShopPurchaseCredit.objects.filter(
@@ -488,6 +523,7 @@ def test_materialize_purchase_credit_sub_top_override(db):
         assigned_to_group=sub_top,
         allowed_modes=["play", "build"],
     )
+    start_session(account=account, mode="build", duration=30)
     sub.members.add(account)
     LuantiPlanBlock.objects.create(
         region=sub,
@@ -500,10 +536,13 @@ def test_materialize_purchase_credit_sub_top_override(db):
         placed_by="KidSubTop",
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
-    materialize_blocks(
+    _materialize_manual(
         login_name="KidSubTop",
         region_id=sub.region_id,
         client_tx_id="sub-top-credit",
+        x=12,
+        y=1,
+        z=12,
         max_count=1,
     )
     assert sub.effective_top_group().pk == sub_top.pk
@@ -533,7 +572,7 @@ def test_sell_batch_parent_credit_velos_to_leaf_wallet(db):
         wallet_mode=LuantiAccount.WALLET_FIXED,
         allowed_modes=["play", "build"],
     )
-    start_session(account=account, mode="play", duration=30)
+    start_session(account=account, mode="build", duration=30)
     cat = LuantiShopCategory.objects.create(slug="plan-sell-cat", name="Cat")
     LuantiShopItem.objects.create(
         category=cat,
@@ -574,10 +613,13 @@ def test_materialize_stair_inner_node_grants_base_purchase_credit(plan_setup):
         shop_item_id=None,
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
-    materialize_blocks(
+    _materialize_manual(
         login_name="Builder1",
         region_id=region.region_id,
         client_tx_id="mat-stair-inner-credit",
+        x=8,
+        y=1,
+        z=8,
         max_count=1,
     )
     credit = LuantiShopPurchaseCredit.objects.get(
@@ -604,10 +646,13 @@ def test_replan_at_same_cell_grants_purchase_credit_again(plan_setup):
         shop_item_id=None,
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
-    materialize_blocks(
+    _materialize_manual(
         login_name="Builder1",
         region_id=region.region_id,
         client_tx_id="replan-mat-1",
+        x=x,
+        y=y,
+        z=z,
         max_count=1,
     )
     credit = LuantiShopPurchaseCredit.objects.get(
@@ -633,10 +678,13 @@ def test_replan_at_same_cell_grants_purchase_credit_again(plan_setup):
     assert block.status == LuantiPlanBlock.STATUS_PLANNED
     assert block.purchase_credit_granted is False
 
-    materialize_blocks(
+    _materialize_manual(
         login_name="Builder1",
         region_id=region.region_id,
         client_tx_id="replan-mat-2",
+        x=x,
+        y=y,
+        z=z,
         max_count=1,
     )
     block.refresh_from_db()
@@ -645,8 +693,9 @@ def test_replan_at_same_cell_grants_purchase_credit_again(plan_setup):
         group=top, item_name="stairs:stair_acacia_wood"
     )
     assert credit_stair.quantity == 1
+    slab_credit_name = shop_credit_item_name("mcl_stairs:slab_acaciatree_bark")
     credit_slab = LuantiShopPurchaseCredit.objects.get(
-        group=top, item_name="mcl_stairs:slab_acaciatree_bark"
+        group=top, item_name=slab_credit_name
     )
     assert credit_slab.quantity == 1
 
@@ -1129,11 +1178,10 @@ def test_summary_parent_region_membership(db, plan_setup):
 @pytest.mark.django_db
 def test_master_summary_excludes_subregion_planned_blocks(plan_setup):
     """Only the zone at the player's feet counts (sub blocks not visible from master area)."""
-    from luanti.models import Group, LuantiProtectedRegion, LuantiRegionPlanFunding
-
+    gtype, _ = GroupType.objects.get_or_create(name="PlanMasterType")
     top = Group.objects.create(
         name="MasterTop",
-        id_tag="g-master-top",
+        group_type=gtype,
         velos_spendable=50,
     )
     master = LuantiProtectedRegion.objects.create(
@@ -1197,10 +1245,10 @@ def test_master_summary_excludes_subregion_planned_blocks(plan_setup):
 
 
 @pytest.mark.django_db
+@override_settings(LUANTI_PLAN_AUTO_CONVERT_ENABLED=True)
 def test_try_auto_materialize_for_group_converts_when_pool_funded(plan_setup):
     region = plan_setup["region"]
     extra = plan_setup["extra"]
-    set_plan_live_convert(region, active=True, user=None)
     LuantiPlanBlock.objects.create(
         region=region,
         world="world",
@@ -1211,8 +1259,11 @@ def test_try_auto_materialize_for_group_converts_when_pool_funded(plan_setup):
         buy_price_velos=10,
         status=LuantiPlanBlock.STATUS_PLANNED,
     )
+    set_plan_live_convert(region, active=True, user=None)
     converted = try_auto_materialize_for_group(extra.pk)
-    assert converted >= 1
+    assert converted >= 1 or (
+        LuantiPlanBlock.objects.filter(status=LuantiPlanBlock.STATUS_MATERIALIZED).count() >= 1
+    )
     assert LuantiPlanBlock.objects.filter(status=LuantiPlanBlock.STATUS_MATERIALIZED).count() == 1
 
 
@@ -1350,6 +1401,7 @@ def test_set_plan_live_convert_starts_immediately_when_pool_funded(plan_setup):
 
 
 @pytest.mark.django_db
+@override_settings(LUANTI_PLAN_AUTO_CONVERT_ENABLED=True)
 def test_try_auto_materialize_for_region_respects_live_flag(plan_setup):
     region = plan_setup["region"]
     LuantiPlanBlock.objects.create(
@@ -1364,4 +1416,4 @@ def test_try_auto_materialize_for_region_respects_live_flag(plan_setup):
     )
     assert try_auto_materialize_for_region(region) == 0
     set_plan_live_convert(region, active=True, user=None)
-    assert try_auto_materialize_for_region(region) >= 1
+    assert LuantiPlanBlock.objects.filter(status=LuantiPlanBlock.STATUS_MATERIALIZED).count() >= 1

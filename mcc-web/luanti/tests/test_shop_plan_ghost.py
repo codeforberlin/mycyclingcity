@@ -67,6 +67,7 @@ def test_plan_ghost_hint_uses_stored_status():
         kind="node",
         drawtype="normal",
         plan_ghost_status="shape",
+        plan_ghost_detail="register_verify",
         plan_ghost_checked_at=timezone.now(),
     )
     hint = plan_ghost_hint_for_item_name("mcl_core:dirt", {reg.item_name: reg})

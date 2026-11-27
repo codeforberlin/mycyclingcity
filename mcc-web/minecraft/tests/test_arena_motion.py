@@ -126,6 +126,7 @@ class TestEnsureCartAtStart:
 
 
 @pytest.mark.unit
+@pytest.mark.django_db
 class TestInitDoesNotClearCarts:
     def test_do_init_reuses_existing_without_kill(self, tmp_path):
         from minecraft.services.arena_motion.controller import RaceController

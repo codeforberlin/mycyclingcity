@@ -111,6 +111,7 @@ def _add_energy_to_hourly_metric(session, device, energy_wh: Decimal) -> None:
     hour_timestamp = now.replace(minute=0, second=0, microsecond=0)
     primary_group = session.cyclist.groups.first()
 
+    # Energy-only row: do not set last_session_* — mcc_worker owns distance flush tracking.
     metric, created = HourlyMetric.objects.get_or_create(
         cyclist=session.cyclist,
         device=device,
@@ -119,8 +120,6 @@ def _add_energy_to_hourly_metric(session, device, energy_wh: Decimal) -> None:
             'distance_km': Decimal('0.00000'),
             'group_at_time': primary_group,
             'energy_wh': energy_wh,
-            'last_session_start_time': session.start_time,
-            'last_session_distance_km': session.cumulative_mileage,
         },
     )
     if created:

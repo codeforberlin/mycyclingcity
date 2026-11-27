@@ -176,7 +176,7 @@ class TestUpdateDataVelosIntegration:
         leaf_group = GroupFactory(name='Class 1a')
         cyclist = CyclistFactory(id_tag='velos-integration-tag')
         cyclist.groups.add(leaf_group)
-        device = DeviceFactory(name='velos-integration-device', group=leaf_group)
+        device = DeviceFactory(name='velos-int-dev', group=leaf_group)
         config = device.configuration
         config.wheel_size = 2300.0
         config.paedagogischer_bonus = 0.0

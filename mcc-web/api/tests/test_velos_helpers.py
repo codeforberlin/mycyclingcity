@@ -103,7 +103,7 @@ class TestVelosHelpers:
         )
 
         metric_totals = _calculate_cyclist_velos_from_metrics([cyclist], use_cache=False)
-        entry = _cyclist_member_entry(cyclist, {}, metric_totals)
+        entry = _cyclist_member_entry(cyclist, metric_totals)
         assert metric_totals[cyclist.id] == metric.velos == 65
         assert entry['session_velos'] == 65
         assert entry['velos'] == 65  # metrics only — must not add session again

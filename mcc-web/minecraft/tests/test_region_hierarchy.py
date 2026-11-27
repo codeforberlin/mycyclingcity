@@ -163,10 +163,10 @@ class TestOperatorRegionAccess:
             region_id="b_master",
             world="MyCyclingCity",
             assigned_to_group=top_b,
-            min_x=0,
+            min_x=20,
             min_y=0,
             min_z=0,
-            max_x=10,
+            max_x=30,
             max_y=10,
             max_z=10,
         )

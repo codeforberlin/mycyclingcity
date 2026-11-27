@@ -82,6 +82,7 @@ class TestTimezoneAdmin:
             form_data = {
                 'name': track.name,
                 'total_length_km': str(track.total_length_km),
+                'goal_velos': track.goal_velos,
                 'is_active': True,
                 'is_visible_on_map': True,
                 'auto_start': False,
@@ -163,6 +164,7 @@ class TestTimezoneAdmin:
             form_data = {
                 'name': track.name,
                 'total_length_km': str(track.total_length_km),
+                'goal_velos': track.goal_velos,
                 'is_active': True,
                 'is_visible_on_map': True,
                 'auto_start': False,
@@ -260,6 +262,7 @@ class TestTimezoneAdmin:
             form_data = {
                 'name': track.name,
                 'total_length_km': str(track.total_length_km),
+                'goal_velos': track.goal_velos,
                 'is_active': True,
                 'is_visible_on_map': True,
                 'auto_start': False,

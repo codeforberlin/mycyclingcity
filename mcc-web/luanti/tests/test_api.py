@@ -122,9 +122,12 @@ def test_heartbeat_reconciles_offline_paused_session(api_client, settings):
 )
 def test_heartbeat_empty_players_object_from_lua(api_client, settings):
     """Lua write_json turns empty arrays into {} — still reconcile via player_count."""
+    from luanti.services.session_control import pause_session
+
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
     account = LuantiAccount.objects.create(login_name="Orphan2", id_tag="Orphan2", is_active=True)
     session = start_session(account=account, duration=20)
+    pause_session(session)
     resp = api_client.post(
         "/api/luanti/heartbeat/",
         data=json.dumps(_signed({"players": {}, "player_count": 0})),
@@ -389,6 +392,7 @@ def test_admin_start_queues_session_started(api_client, settings):
     ).exists()
 
 
+@pytest.mark.django_db
 def test_admin_kick_queues_without_ending_session(api_client, settings):
     """Admin kick must keep session active so leave can persist inventory."""
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
