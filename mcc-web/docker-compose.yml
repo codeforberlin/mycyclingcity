@@ -1,0 +1,96 @@
+# Development stack. PostgreSQL data stays in the local Docker volume, not on the NAS checkout.
+# The web service bind-mounts this directory, so editor saves are visible without a rebuild.
+
+name: mcc-web
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mcc}
+      POSTGRES_USER: ${POSTGRES_USER:-mcc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (mcc-web/.env or /data/appl/mcc/.env via mcc-docker.sh)}
+    volumes:
+      - mcc_pg_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mcc} -d ${POSTGRES_DB:-mcc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build: .
+    env_file:
+      - ${MCC_DOTENV_PATH:-.env}
+    environment:
+      DB_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      DB_CONN_MAX_AGE: "60"
+      # Same data tree as host (staticfiles, media, logs) — see volume below
+      MCC_DATA_DIR: /data/var/mcc
+    volumes:
+      - .:/app
+      # Luanti game tree + host runtime dirs (Admin reads worlds; server starts on host via chroot)
+      - /data/games/mcc/luanti:/data/games/mcc/luanti
+      - /data/var/mcc:/data/var/mcc
+      # Admin GUI: docker compose restart/stop/start from inside the web container
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Privileged sidecar: run luanti_server.sh on the host (start/stop survive; one-shot docker run cannot).
+  luanti-host:
+    image: debian:bookworm-slim
+    privileged: true
+    pid: host
+    network_mode: host
+    volumes:
+      - /:/host
+    command: ["sleep", "infinity"]
+    restart: unless-stopped
+
+  asgi:
+    build: .
+    command: ["daphne", "-b", "0.0.0.0", "-p", "8002", "config.asgi:application"]
+    env_file:
+      - ${MCC_DOTENV_PATH:-.env}
+    environment:
+      DB_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      DB_CONN_MAX_AGE: "0"
+      MCC_DATA_DIR: /data/var/mcc
+    volumes:
+      - .:/app
+      - /data/var/mcc:/data/var/mcc
+    ports:
+      - "127.0.0.1:8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  mcc_pg_data:

@@ -45,17 +45,29 @@ ALLOWED_HOSTS=localhost,127.0.0.1,mycyclingcity.net
 
 ## Datenbank-Konfiguration
 
-### SQLite (Standard - Entwicklung und Produktion)
+`DB_ENGINE` wählt das Backend. Ohne die Variable bleibt SQLite, damit ein bestehender Produktionsserver weiterläuft, bis dort PostgreSQL steht.
 
-Die Anwendung verwendet SQLite für alle Umgebungen. Keine zusätzliche Konfiguration erforderlich.
+### PostgreSQL (Entwicklung, danach Produktion)
 
-**Produktion:**
+```env
+DB_ENGINE=postgresql
+POSTGRES_DB=mcc
+POSTGRES_USER=mcc
+POSTGRES_PASSWORD=geheim
+POSTGRES_HOST=127.0.0.1
+POSTGRES_PORT=5432
+REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+Im Compose-Netz ist `POSTGRES_HOST=postgres`. Der Entwicklungsserver startet PostgreSQL und Redis mit `docker compose up -d` in `mcc-web/`. Das Daten-Volume liegt im lokalen Docker-Speicher, nicht auf dem NAS.
+
+### SQLite
+
+**Produktion, solange `DB_ENGINE` nicht gesetzt ist:**
 - Datenbankdatei: `/data/var/mcc/db/db.sqlite3`
-- Die Datenbank wird automatisch erstellt, falls sie nicht existiert
 
-**Entwicklung:**
-- Datenbankdatei: `data/db.sqlite3` (relativ zum Projektverzeichnis)
-- Die Anwendung findet die Datenbank automatisch im Projektverzeichnis
+**Entwicklung ohne Compose:**
+- Datenbankdatei: `data/db/db.sqlite3`
 
 ## Statische und Media-Dateien
 

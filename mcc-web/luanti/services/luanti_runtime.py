@@ -1,0 +1,405 @@
+# Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# @file    luanti_runtime.py
+# @note    Start/stop Luanti from Admin when Gunicorn runs in Docker (host chroot).
+
+"""
+Luanti server control backends for Admin GUI.
+
+- host: scripts/luanti_server.sh in the same environment as Django (production Gunicorn on host)
+- compose_host: from inside the web container, run luanti_server.sh on the host via a one-shot
+  Docker helper (--network/--pid host, host bind mounts). Chroot cannot deliver SIGTERM to Luanti.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from django.conf import settings
+from django.core.management import call_command
+
+
+def resolve_backend() -> str:
+    configured = getattr(settings, "MCC_LUANTI_CONTROL_BACKEND", "auto")
+    if configured == "auto":
+        return "compose_host" if Path("/.dockerenv").exists() else "host"
+    return configured
+
+
+def _script_path() -> Path:
+    return Path(settings.BASE_DIR) / "scripts" / "luanti_server.sh"
+
+
+def _path_from_findmnt(bind_target: Path) -> Path | None:
+    """Host directory for a bind-mounted path (e.g. /app in the web container)."""
+    try:
+        result = subprocess.run(
+            ["findmnt", "-T", str(bind_target), "-o", "SOURCE", "-n"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    source = (result.stdout or "").strip()
+    if not source:
+        return None
+    # btrfs/ext4 bind: /dev/nvme0n1p1[/appl/mcc/mcc-web-1.7.1] — host path may be unreadable from /app.
+    if "[/" in source and source.endswith("]"):
+        rel = source[source.index("[/") + 1 : -1]
+        for prefix in ("/data", ""):
+            return Path(f"{prefix}{rel}") if prefix else Path(rel)
+    if source.startswith("/") and not source.startswith("/dev/"):
+        return Path(source)
+    return None
+
+
+def _host_mcc_web_dir() -> Path | None:
+    override = getattr(settings, "MCC_LUANTI_HOST_MCC_WEB", "") or ""
+    if override:
+        return Path(override)
+    base = Path(settings.BASE_DIR)
+    if not (base / "scripts" / "luanti_server.sh").is_file():
+        return None
+    from_findmnt = _path_from_findmnt(base)
+    if from_findmnt is not None:
+        return from_findmnt
+    app_dir = getattr(settings, "APP_DIR", None) or os.environ.get("MCC_APP_DIR", "")
+    if app_dir:
+        return Path(app_dir) / "mcc-web"
+    if Path("/.dockerenv").exists():
+        return Path("/data/appl/mcc/mcc-web")
+    if "/data/appl/mcc" in str(base):
+        return base
+    return None
+
+
+def _luanti_env_subprocess() -> dict[str, str]:
+    """Environment when Django runs the script locally (host Gunicorn)."""
+    env = os.environ.copy()
+    env["MCC_LUANTI_SERVER_DIR"] = str(getattr(settings, "MCC_LUANTI_SERVER_DIR", "") or "")
+    env["MCC_LUANTI_SERVER_PIDFILE"] = str(
+        getattr(settings, "MCC_LUANTI_SERVER_PIDFILE", "") or ""
+    )
+    env["MCC_LUANTI_SERVER_LOG"] = str(getattr(settings, "MCC_LUANTI_SERVER_LOG", "") or "")
+    env["MCC_LUANTI_WORLD"] = str(
+        getattr(settings, "MCC_LUANTI_WORLD", "mycyclingcity") or "mycyclingcity"
+    )
+    env["MCC_LUANTI_CONFIG"] = str(getattr(settings, "MCC_LUANTI_CONFIG", "") or "")
+    env["MCC_LUANTI_BIN_NAME"] = str(
+        getattr(settings, "MCC_LUANTI_BIN_NAME", "luantiserver") or "luantiserver"
+    )
+    env["MCC_LUANTI_STOP_WAIT"] = str(getattr(settings, "MCC_LUANTI_STOP_WAIT", 30))
+    return env
+
+
+def _prepare_shutdown_in_django() -> str:
+    """Run session save while Gunicorn/Django is up (compose helper cannot run host venv)."""
+    wait_s = int(os.environ.get("MCC_LUANTI_PREPARE_WAIT", "25") or 25)
+    try:
+        call_command("luanti_prepare_shutdown", wait=wait_s)
+        return "prepare: ok (via Django in web container)\n"
+    except Exception as exc:  # noqa: BLE001
+        return f"Warning: luanti_prepare_shutdown in web container failed: {exc}\n"
+
+
+def _luanti_env_for_host_script() -> dict[str, str]:
+    """Environment for luanti_server.sh on the host (no container /app paths)."""
+    env = _luanti_env_subprocess()
+    for path_key in ("MCC_LUANTI_SERVER_PIDFILE", "MCC_LUANTI_SERVER_LOG"):
+        path_val = str(env.get(path_key, "") or "")
+        if not path_val.startswith("/data/"):
+            env.pop(path_key, None)
+    return env
+
+
+def _luanti_env_inline() -> str:
+    parts = []
+    for key, value in _luanti_env_for_host_script().items():
+        if key.startswith("MCC_LUANTI_"):
+            parts.append(f"{key}={shlex.quote(value)}")
+    return " ".join(parts)
+
+
+def _compose_dir() -> Path:
+    return Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+
+
+def _compose_prefix() -> list[str]:
+    docker_bin = getattr(settings, "MCC_DOCKER_BIN", "docker")
+    compose_dir = _compose_dir()
+    return [
+        docker_bin,
+        "compose",
+        "-f",
+        str(compose_dir / "docker-compose.yml"),
+    ]
+
+
+def _luanti_sidecar_running() -> bool:
+    try:
+        result = subprocess.run(
+            _compose_prefix() + ["ps", "-q", "luanti-host"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            cwd=str(_compose_dir()),
+        )
+        return result.returncode == 0 and bool((result.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _compose_host_env_file() -> Path | None:
+    for raw in (
+        os.environ.get("MCC_DOTENV_PATH", ""),
+        "/data/appl/mcc/.env",
+        str(getattr(settings, "ENV_FILE", "") or ""),
+    ):
+        if raw:
+            path = Path(raw)
+            if path.is_file():
+                return path
+    return None
+
+
+def _compose_host_inner(action: str, host_web: Path, host_script: Path) -> str:
+    exports = _luanti_env_inline()
+    skip_prepare = " MCC_LUANTI_SKIP_PREPARE=1" if action in ("stop", "restart") else ""
+    detach = " MCC_LUANTI_START_DETACH=setsid" if action in ("start", "restart") else ""
+    return (
+        f"cd {shlex.quote(str(host_web))} && {exports}{skip_prepare}{detach} "
+        f"bash {shlex.quote(str(host_script))} {shlex.quote(action)}"
+    )
+
+
+def _compose_exec_luanti_cmd(action: str) -> list[str] | None:
+    host_web = _host_mcc_web_dir()
+    if host_web is None:
+        return None
+    host_script = host_web / "scripts" / "luanti_server.sh"
+    run_user = str(getattr(settings, "MCC_LUANTI_HOST_RUN_USER", "roland") or "roland")
+    inner = _compose_host_inner(action, host_web, host_script)
+    return [
+        *_compose_prefix(),
+        "exec",
+        "-T",
+        "luanti-host",
+        "chroot",
+        "/host",
+        "runuser",
+        "-u",
+        run_user,
+        "--",
+        "bash",
+        "-lc",
+        inner,
+    ]
+
+
+def _compose_host_docker_cmd(action: str) -> list[str] | None:
+    host_web = _host_mcc_web_dir()
+    if host_web is None:
+        return None
+    host_script = host_web / "scripts" / "luanti_server.sh"
+    in_container = Path("/.dockerenv").exists()
+    if in_container:
+        if not _script_path().is_file():
+            return None
+    elif not host_script.is_file():
+        return None
+    docker_bin = getattr(settings, "MCC_DOCKER_BIN", "docker")
+    image = getattr(settings, "MCC_LUANTI_CHROOT_IMAGE", "debian:bookworm-slim")
+    run_user = str(getattr(settings, "MCC_LUANTI_HOST_RUN_USER", "roland") or "roland")
+    inner = _compose_host_inner(action, host_web, host_script)
+    privileged = bool(getattr(settings, "MCC_LUANTI_DOCKER_PRIVILEGED", True))
+    cmd: list[str] = [docker_bin, "run", "--rm"]
+    if privileged:
+        cmd.append("--privileged")
+    cmd.extend(
+        [
+            "--network",
+            "host",
+            "--pid",
+            "host",
+            "-v",
+            "/:/host",
+            image,
+            "chroot",
+            "/host",
+            "runuser",
+            "-u",
+            run_user,
+            "--",
+            "bash",
+            "-lc",
+            inner,
+        ]
+    )
+    return cmd
+
+
+def _parse_action_result(action: str, returncode: int, output: str) -> dict[str, Any]:
+    running = action == "status" and returncode == 0
+    if action in ("start", "restart"):
+        running = returncode == 0
+    if action == "stop":
+        running = False
+    ok = returncode == 0
+    return {
+        "ok": ok,
+        "running": running,
+        "output": output.strip(),
+        "error": "" if ok else output.strip(),
+        "backend": resolve_backend(),
+    }
+
+
+def _run_host_script(action: str, *, timeout: int) -> dict[str, Any]:
+    script_path = _script_path()
+    if not script_path.is_file():
+        return {
+            "ok": False,
+            "running": False,
+            "error": "Script not found",
+            "output": "",
+            "backend": "host",
+        }
+    if not os.access(script_path, os.X_OK):
+        return {
+            "ok": False,
+            "running": False,
+            "error": "Script not executable",
+            "output": "",
+            "backend": "host",
+        }
+    try:
+        result = subprocess.run(
+            [str(script_path), action],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=_luanti_env_subprocess(),
+        )
+        output = (result.stdout or "") + (result.stderr or "")
+        payload = _parse_action_result(action, result.returncode, output)
+        payload["backend"] = "host"
+        return payload
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "running": False,
+            "error": "Timeout",
+            "output": "Timeout",
+            "backend": "host",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "running": False,
+            "error": str(exc),
+            "output": str(exc),
+            "backend": "host",
+        }
+
+
+def _run_compose_host_script(
+    action: str, *, timeout: int, _skip_prepare: bool = False
+) -> dict[str, Any]:
+    prep_note = ""
+    if not _skip_prepare and action in ("stop", "restart"):
+        prep_note = _prepare_shutdown_in_django()
+    if _luanti_sidecar_running():
+        cmd = _compose_exec_luanti_cmd(action)
+    elif action in ("start", "restart"):
+        return {
+            "ok": False,
+            "running": False,
+            "error": (
+                "Luanti sidecar not running. Start it once: docker compose up -d luanti-host"
+            ),
+            "output": "",
+            "backend": "compose_host",
+        }
+    else:
+        cmd = _compose_host_docker_cmd(action)
+    if cmd is None:
+        return {
+            "ok": False,
+            "running": False,
+            "error": (
+                "Luanti host script path not resolved. Mount /var/run/docker.sock, "
+                "set MCC_LUANTI_HOST_MCC_WEB, or start Luanti on the host manually."
+            ),
+            "output": "",
+            "backend": "compose_host",
+        }
+    if not Path("/var/run/docker.sock").exists():
+        return {
+            "ok": False,
+            "running": False,
+            "error": "Docker socket not mounted (/var/run/docker.sock).",
+            "output": "",
+            "backend": "compose_host",
+        }
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        output = prep_note + (result.stdout or "") + (result.stderr or "")
+        payload = _parse_action_result(action, result.returncode, output)
+        payload["backend"] = "compose_host"
+        return payload
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "running": False,
+            "error": "Timeout",
+            "output": "Timeout",
+            "backend": "compose_host",
+        }
+    except FileNotFoundError:
+        return {
+            "ok": False,
+            "running": False,
+            "error": "Docker CLI not available in container.",
+            "output": "",
+            "backend": "compose_host",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "running": False,
+            "error": str(exc),
+            "output": str(exc),
+            "backend": "compose_host",
+        }
+
+
+def run_luanti_script(action: str, *, timeout: int = 60) -> dict[str, Any]:
+    backend = resolve_backend()
+    if backend == "compose_host":
+        if action == "restart":
+            prep = _prepare_shutdown_in_django() if Path("/.dockerenv").exists() else ""
+            stop = _run_compose_host_script("stop", timeout=timeout, _skip_prepare=True)
+            stop["output"] = prep + (stop.get("output") or "")
+            if not stop.get("ok"):
+                stop["backend"] = "compose_host"
+                return stop
+            start = _run_compose_host_script("start", timeout=timeout, _skip_prepare=True)
+            start["output"] = (stop.get("output") or "") + (start.get("output") or "")
+            start["backend"] = "compose_host"
+            return start
+        return _run_compose_host_script(action, timeout=timeout)
+    return _run_host_script(action, timeout=timeout)

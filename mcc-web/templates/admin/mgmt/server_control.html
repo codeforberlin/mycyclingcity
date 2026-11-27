@@ -186,6 +186,13 @@ function updateStatus(status) {
 
 {% block content %}
 <div class="server-control">
+    <div class="server-runtime-hint" style="margin-bottom: 12px; padding: 10px; background: #e8f4fc; border-radius: 4px; font-size: 13px;">
+        {% if runtime_backend == 'compose' %}
+            {% trans 'Runtime: Docker Compose (Gunicorn/Daphne containers). Restart stops and starts services web + asgi — not mcc-web.sh on the host.' %}
+        {% else %}
+            {% trans 'Runtime: Host (scripts/mcc-web.sh).' %}
+        {% endif %}
+    </div>
     <div id="server-status" class="server-status {% if status.running %}running{% else %}stopped{% endif %}">
         {% if status.running %}
             <strong>✓ {% trans 'Server is running' %}</strong>

@@ -40,9 +40,9 @@ pid_alive() {
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
-verify_pid() {
+is_luanti_server_pid() {
     local pid="$1"
-    local cmdline
+    local cmdline base
     if ! pid_alive "$pid"; then
         return 1
     fi
@@ -51,9 +51,17 @@ verify_pid() {
     fi
     cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline")
     case "$cmdline" in
-        *luantiserver*|*minetestserver*) return 0 ;;
-        *) return 1 ;;
+        */bin/luantiserver*|*/bin/minetestserver*) return 0 ;;
     esac
+    base=$(basename "$cmdline" 2>/dev/null | awk '{print $1}')
+    case "$base" in
+        luantiserver|minetestserver) return 0 ;;
+    esac
+    return 1
+}
+
+verify_pid() {
+    is_luanti_server_pid "$1"
 }
 
 server_running() {
@@ -136,8 +144,9 @@ ensure_world_mod_disabled() {
 find_orphan_pids() {
     local pid cmdline cwd work_dir_norm
     work_dir_norm=$(readlink -f "$SERVER_DIR" 2>/dev/null || echo "$SERVER_DIR")
-    for pid in $(pgrep -f 'luantiserver|minetestserver' 2>/dev/null || true); do
-        if ! pid_alive "$pid"; then
+    # Match server binaries only (pgrep -f 'luantiserver' hits env vars and luanti_server.sh).
+    for pid in $(pgrep -x luantiserver 2>/dev/null || true) $(pgrep -x minetestserver 2>/dev/null || true); do
+        if ! is_luanti_server_pid "$pid"; then
             continue
         fi
         cwd=$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)
@@ -214,9 +223,30 @@ start_server() {
             echo "world=$WORLD_NAME config=$CONFIG_FILE"
         } >> "$LOG_FILE"
     fi
-    nohup "$bin" --world "$world_path" --config "$CONFIG_FILE" \
-        < /dev/null >> "$LOG_FILE" 2>&1 &
-    echo $! > "$PIDFILE"
+    if [ -e "$PIDFILE" ] && [ ! -w "$PIDFILE" ]; then
+        rm -f "$PIDFILE" 2>/dev/null || {
+            echo "Cannot write PID file (owned by another user): $PIDFILE" >&2
+            return 1
+        }
+    fi
+    # Proper daemonize when started from short-lived Docker helper (Admin / compose_host).
+    if [ "${MCC_LUANTI_START_DETACH:-}" = "setsid" ]; then
+        if command -v start-stop-daemon >/dev/null 2>&1; then
+            start-stop-daemon --start --background --oknodo --quiet \
+                --pidfile "$PIDFILE" --make-pidfile \
+                --chdir "$SERVER_DIR" \
+                --output "$LOG_FILE" --error "$LOG_FILE" \
+                --exec "$bin" -- --world "$world_path" --config "$CONFIG_FILE"
+        else
+            nohup "$bin" --world "$world_path" --config "$CONFIG_FILE" \
+                </dev/null >>"$LOG_FILE" 2>&1 &
+            echo $! >"$PIDFILE"
+        fi
+    else
+        nohup "$bin" --world "$world_path" --config "$CONFIG_FILE" \
+            </dev/null >>"$LOG_FILE" 2>&1 &
+        echo $! >"$PIDFILE"
+    fi
     sleep 2
     if server_running; then
         echo "Luanti started (PID: $(read_pid "$PIDFILE"))"
@@ -270,6 +300,9 @@ kill_orphans() {
 }
 
 prepare_sessions_before_stop() {
+    if [ "${MCC_LUANTI_SKIP_PREPARE:-}" = "1" ]; then
+        return 0
+    fi
     # Kick players via Django so /session/leave/ can persist inventories before SIGTERM.
     local manage="$PROJECT_DIR/manage.py"
     local py=""

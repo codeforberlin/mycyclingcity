@@ -135,64 +135,10 @@ def _get_luanti_script_path() -> Path:
     return Path(settings.BASE_DIR).resolve() / "scripts" / "luanti_server.sh"
 
 
-def _luanti_script_env() -> dict[str, str]:
-    env = os.environ.copy()
-    env["MCC_LUANTI_SERVER_DIR"] = str(getattr(settings, "MCC_LUANTI_SERVER_DIR", "") or "")
-    env["MCC_LUANTI_SERVER_PIDFILE"] = str(
-        getattr(settings, "MCC_LUANTI_SERVER_PIDFILE", "") or ""
-    )
-    env["MCC_LUANTI_SERVER_LOG"] = str(getattr(settings, "MCC_LUANTI_SERVER_LOG", "") or "")
-    env["MCC_LUANTI_WORLD"] = str(
-        getattr(settings, "MCC_LUANTI_WORLD", "mycyclingcity") or "mycyclingcity"
-    )
-    env["MCC_LUANTI_CONFIG"] = str(getattr(settings, "MCC_LUANTI_CONFIG", "") or "")
-    env["MCC_LUANTI_BIN_NAME"] = str(
-        getattr(settings, "MCC_LUANTI_BIN_NAME", "luantiserver") or "luantiserver"
-    )
-    env["MCC_LUANTI_STOP_WAIT"] = str(getattr(settings, "MCC_LUANTI_STOP_WAIT", 30))
-    return env
-
-
 def _run_luanti_script(action: str, *, timeout: int = 60) -> dict:
-    script_path = _get_luanti_script_path()
-    if not script_path.exists():
-        return {"ok": False, "running": False, "error": _("Script not found"), "output": ""}
-    if not os.access(script_path, os.X_OK):
-        return {
-            "ok": False,
-            "running": False,
-            "error": _("Script not executable"),
-            "output": "",
-        }
-    try:
-        result = subprocess.run(
-            [str(script_path), action],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=_luanti_script_env(),
-        )
-        output = (result.stdout or "") + (result.stderr or "")
-        running = action == "status" and result.returncode == 0
-        if action in ("start", "restart"):
-            running = result.returncode == 0
-        if action == "stop":
-            running = False
-        return {
-            "ok": result.returncode == 0,
-            "running": running,
-            "output": output.strip(),
-            "error": "" if result.returncode == 0 else output.strip(),
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "ok": False,
-            "running": False,
-            "error": _("Timeout"),
-            "output": _("Timeout"),
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "running": False, "error": str(exc), "output": str(exc)}
+    from luanti.services.luanti_runtime import run_luanti_script
+
+    return run_luanti_script(action, timeout=timeout)
 
 
 def _get_luanti_server_status() -> dict:
@@ -242,7 +188,7 @@ def luanti_action(request, action: str):
         "server-status": "status",
         "server-restart": "restart",
     }[action]
-    timeout = 120 if script_action in ("start", "stop", "restart") else 10
+    timeout = 180 if script_action in ("stop", "restart") else 120 if script_action == "start" else 10
     result = _run_luanti_script(script_action, timeout=timeout)
     if script_action == "status":
         return JsonResponse(

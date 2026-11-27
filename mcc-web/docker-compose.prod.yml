@@ -1,0 +1,23 @@
+# Production override. Do not publish PostgreSQL or Redis on the host network.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+
+  web:
+    volumes: !reset []
+    restart: unless-stopped
+    environment:
+      DB_CONN_MAX_AGE: "60"
+
+  asgi:
+    volumes: !reset []
+    restart: unless-stopped
+    environment:
+      DB_CONN_MAX_AGE: "0"

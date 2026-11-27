@@ -251,6 +251,34 @@ MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/sync_luanti_mo
 MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/link_luanti_mods.sh
 ```
 
+## One-time SQLite → PostgreSQL cutover
+
+For the **one-time** database switch (not regular releases), use the dedicated management command. It applies these fixes automatically:
+
+- Group permissions on removed model `api.event` are remapped to `eventboard.event`
+- Historical content types for old admin log rows (`api.event`, `mgmt.applicationlog`, `game.session`)
+- `django_session` rows are copied from SQLite (not part of `dumpdata`)
+- PostgreSQL foreign keys are deferred during `loaddata`; model signals are muted
+
+**Prepare (does not drop PostgreSQL):**
+
+```bash
+cd /data/appl/mcc/mcc-web
+source /data/appl/mcc/venv/bin/activate
+export DB_ENGINE=postgresql
+python manage.py import_sqlite_to_postgres --prepare-only
+```
+
+**Cutover (stop Gunicorn first; Postgres and Redis must be running):**
+
+```bash
+/data/appl/mcc/mcc-web/scripts/mcc-web.sh stop
+python manage.py import_sqlite_to_postgres --confirm
+/data/appl/mcc/mcc-web/scripts/mcc-web.sh restart
+```
+
+A copy of the SQLite file is stored under `DATA_DIR/backups/migration/` before import. The cleaned JSON is written as `mcc-import.json`. Regular deployments still use `utils/deploy_production.py` with `manage.py migrate` only — **no** full data reload.
+
 ## Important Notes
 
 ### Database Backups

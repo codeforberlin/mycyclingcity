@@ -25,6 +25,16 @@ import time
 
 def get_gunicorn_master_pid():
     """Get the PID of the Gunicorn master process."""
+    dockerenv = Path("/.dockerenv")
+    if dockerenv.exists():
+        try:
+            proc = psutil.Process(1)
+            cmdline = " ".join(proc.cmdline()).lower()
+            if "gunicorn" in cmdline:
+                return 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
     pidfile = Path(settings.BASE_DIR) / 'tmp' / 'mcc-web.pid'
     if pidfile.exists():
         try:

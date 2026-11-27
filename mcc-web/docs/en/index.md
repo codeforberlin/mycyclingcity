@@ -15,6 +15,7 @@ Welcome to the MyCyclingCity project documentation.
 Learn how to set up and configure MyCyclingCity:
 
 - [Installation Guide](getting-started/installation.md) - Set up the development environment
+- [Docker and Compose](getting-started/docker.md) - Install the engine and Compose plugin
 - [Configuration Guide](getting-started/configuration.md) - Configure the application
 
 ### Admin GUI Manual

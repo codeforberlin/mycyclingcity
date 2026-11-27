@@ -643,18 +643,11 @@ def materialize_blocks(
 
     max_count = max(1, min(int(max_count or 1), 256))
     order = getattr(settings, "LUANTI_PLAN_AUTO_CONVERT_ORDER", "y_asc")
-    qs = (
-        LuantiPlanBlock.objects.filter(
-            region=region, status=LuantiPlanBlock.STATUS_PLANNED
-        )
-        .select_related(
-            "region",
-            "region__parent",
-            "region__assigned_to_group",
-            "region__parent__assigned_to_group",
-        )
-        .select_for_update()
-    )
+    # Lock plan rows only — select_related + select_for_update breaks on PostgreSQL
+    # (FOR UPDATE on nullable outer-join sides).
+    qs = LuantiPlanBlock.objects.filter(
+        region=region, status=LuantiPlanBlock.STATUS_PLANNED
+    ).select_for_update(of=("self",))
     if order == "y_asc":
         qs = qs.order_by("y", "x", "z")
     else:

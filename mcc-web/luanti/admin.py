@@ -3,6 +3,7 @@
 
 from django.contrib import admin, messages
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
+from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.http import HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -499,6 +500,16 @@ class LuantiShopPurchaseCreditAdmin(admin.ModelAdmin):
     list_filter = ("group",)
     search_fields = ("item_name", "group__name")
     actions = ("action_transfer_to_group", "action_transfer_all_from_group")
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if (
+            db_field.name == "group"
+            and formfield is not None
+            and isinstance(formfield.widget, RelatedFieldWidgetWrapper)
+        ):
+            formfield.widget = formfield.widget.widget
+        return formfield
 
     def _groups_for_transfer_picker(self):
         return Group.objects.filter(is_visible=True).order_by("name")

@@ -1,5 +1,24 @@
 # MCC-Web Management Scripts
 
+## mcc-docker.sh
+
+Management script for the **Docker Compose** stack (`postgres`, `redis`, `web`, `asgi`). Use on DEV or any host where Gunicorn runs in containers instead of `mcc-web.sh` on the host.
+
+```bash
+chmod +x scripts/mcc-docker.sh
+./scripts/mcc-docker.sh start
+./scripts/mcc-docker.sh status
+./scripts/mcc-docker.sh restart
+./scripts/mcc-docker.sh reload
+./scripts/mcc-docker.sh logs -f web
+```
+
+Commands: `start` | `stop` | `stop all` | `restart` | `reload` | `status` | `logs`
+
+Environment: `MCC_DOCKER_COMPOSE_DIR`, `MCC_DOCKER_STACK_SERVICES`, `MCC_DOCKER_APP_SERVICES`
+
+Log file: `data/logs/mcc-docker.log` (under the project checkout)
+
 ## mcc-web.sh
 
 Management-Script für den MCC-Web Gunicorn Server.

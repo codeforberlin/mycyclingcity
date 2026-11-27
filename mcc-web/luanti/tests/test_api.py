@@ -531,6 +531,57 @@ def test_shop_buy_sell(api_client, settings):
     assert group.velos_spendable == 90
 
 
+@pytest.mark.django_db(transaction=False)
+@override_settings(
+    MCC_LUANTI_HTTP_SHARED_SECRET="test-secret",
+    MCC_LUANTI_ALLOWED_SERVER_IDS=["luanti-1"],
+)
+def test_shop_buy_build_mode_no_test_transaction_wrapper(api_client, settings):
+    """shop_buy uses select_for_update; must work without pytest's outer transaction."""
+    settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
+    gtype, _ = GroupType.objects.get_or_create(name="ShopBuyTxType")
+    group = Group.objects.create(
+        name="TeamBuyTx",
+        group_type=gtype,
+        luanti_username="BuyTxKid",
+        velos_spendable=50,
+    )
+    account = LuantiAccount.objects.create(
+        login_name="BuyTxKid",
+        id_tag="buytx",
+        assigned_to_group=group,
+        allowed_modes=["build"],
+    )
+    from luanti.services.session_control import start_session
+
+    start_session(account=account, mode="build", duration=30)
+    cat = LuantiShopCategory.objects.create(slug="buytx", name="BuyTx")
+    item = LuantiShopItem.objects.create(
+        category=cat,
+        item_name="mcl_core:stone",
+        buy_price_velos=5,
+        stack_size=64,
+    )
+    resp = api_client.post(
+        "/api/luanti/shop/buy/",
+        data=json.dumps(
+            _signed(
+                {
+                    "player": "BuyTxKid",
+                    "item_id": item.pk,
+                    "quantity": 1,
+                    "client_tx_id": "tx-buy-notx-wrap",
+                }
+            )
+        ),
+        content_type="application/json",
+    )
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    group.refresh_from_db()
+    assert group.velos_spendable == 45
+
+
 @pytest.mark.django_db
 @override_settings(
     MCC_LUANTI_HTTP_SHARED_SECRET="test-secret",

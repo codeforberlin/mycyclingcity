@@ -5,27 +5,35 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
+def _column_names(connection, table):
+    with connection.cursor() as cursor:
+        if connection.vendor == "sqlite":
+            cursor.execute(f"PRAGMA table_info({table})")
+            return [row[1] for row in cursor.fetchall()]
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = %s",
+            [table],
+        )
+        return [row[0] for row in cursor.fetchall()]
+
+
 def add_event_filter_if_not_exists(apps, schema_editor):
     """
     Add event_filter field if it doesn't exist (fresh install).
     For existing systems: Field already exists, FK constraint already correct.
     """
-    db_alias = schema_editor.connection.alias
     connection = schema_editor.connection
-    
-    # Check if column exists
-    with connection.cursor() as cursor:
-        cursor.execute("PRAGMA table_info(kiosk_kioskplaylistentry)")
-        columns = [row[1] for row in cursor.fetchall()]
-        field_exists = 'event_filter_id' in columns
+    field_exists = "event_filter_id" in _column_names(connection, "kiosk_kioskplaylistentry")
     
     if not field_exists:
         # Fresh install: Add the field using direct SQL (more reliable)
         with connection.cursor() as cursor:
             try:
-                # Execute the ALTER TABLE statement
+                column_type = "INTEGER" if connection.vendor == "sqlite" else "BIGINT"
                 cursor.execute(
-                    "ALTER TABLE kiosk_kioskplaylistentry ADD COLUMN event_filter_id INTEGER NULL REFERENCES eventboard_event(id) ON DELETE SET NULL"
+                    "ALTER TABLE kiosk_kioskplaylistentry "
+                    f"ADD COLUMN event_filter_id {column_type} NULL "
+                    "REFERENCES eventboard_event(id) ON DELETE SET NULL"
                 )
             except Exception as e:
                 # If field already exists (shouldn't happen, but be safe), ignore
@@ -47,14 +55,10 @@ def add_field_if_not_exists(apps, schema_editor):
 
 def reverse_add_event_filter_if_not_exists(apps, schema_editor):
     """Reverse: Remove event_filter field if it exists."""
-    with schema_editor.connection.cursor() as cursor:
-        cursor.execute("PRAGMA table_info(kiosk_kioskplaylistentry)")
-        columns = [row[1] for row in cursor.fetchall()]
-        
-        if 'event_filter_id' in columns:
-            # SQLite doesn't support DROP COLUMN directly, but for reverse we can skip
-            # In practice, this migration should not be reversed
-            pass
+    columns = _column_names(schema_editor.connection, "kiosk_kioskplaylistentry")
+    if "event_filter_id" in columns:
+        # SQLite cannot drop the column here. Leave the reverse as a no-op.
+        return
 
 
 class Migration(migrations.Migration):

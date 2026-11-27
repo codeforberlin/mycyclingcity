@@ -29,6 +29,13 @@ else:
     DATA_DIR = BASE_DIR / 'data'  # Fallback zu altem Verhalten
     APP_DIR = BASE_DIR  # .env im Projektverzeichnis
 
+# Container and Compose set these explicitly. Inside an image, CODE_DIR is /app,
+# so the /data/appl/mcc heuristic does not apply.
+if os.environ.get('MCC_DATA_DIR'):
+    DATA_DIR = Path(os.environ['MCC_DATA_DIR'])
+if os.environ.get('MCC_APP_DIR'):
+    APP_DIR = Path(os.environ['MCC_APP_DIR'])
+
 # .env Datei explizit aus /data/appl/mcc/.env laden
 ENV_FILE = APP_DIR / '.env'
 if not ENV_FILE.exists():
@@ -42,9 +49,14 @@ if ENV_FILE.exists():
             line = line.strip()
             if line and not line.startswith('#') and '=' in line:
                 key, value = line.split('=', 1)
-                # Entferne Anführungszeichen falls vorhanden
+                key = key.strip()
+                # Compose and the process environment win. The mounted .env is for
+                # host-side manage.py (127.0.0.1); inside the container POSTGRES_HOST
+                # must stay "postgres".
+                if key in os.environ:
+                    continue
                 value = value.strip('"\'')
-                os.environ[key.strip()] = value.strip()
+                os.environ[key] = value.strip()
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = config('SECRET_KEY', default='django-insecure-YOUR_SECRET_KEY_HERE')
@@ -216,15 +228,32 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.0/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': DATA_DIR / 'db' / 'db.sqlite3',
-        'OPTIONS': {
-            'timeout': 30,  # Increase timeout to 30 seconds for high concurrency
-        },
+# sqlite keeps the current production host working until DB_ENGINE=postgresql is set.
+# Development Compose and mcc-web/.env set postgresql.
+DB_ENGINE = config('DB_ENGINE', default='sqlite')
+if DB_ENGINE == 'postgresql':
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': config('POSTGRES_DB', default='mcc'),
+            'USER': config('POSTGRES_USER', default='mcc'),
+            'PASSWORD': config('POSTGRES_PASSWORD', default=''),
+            'HOST': config('POSTGRES_HOST', default='127.0.0.1'),
+            'PORT': config('POSTGRES_PORT', default='5432'),
+            'CONN_MAX_AGE': config('DB_CONN_MAX_AGE', default=0, cast=int),
+            'CONN_HEALTH_CHECKS': True,
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': DATA_DIR / 'db' / 'db.sqlite3',
+            'OPTIONS': {
+                'timeout': 30,  # Increase timeout to 30 seconds for high concurrency
+            },
+        }
+    }
 
 # SQLite-specific optimizations for high concurrency
 # These are applied via database connection signals
@@ -294,15 +323,24 @@ connection_created.connect(configure_sqlite_connection)
 # Cache configuration
 # Use local memory cache for development (fast, but not shared across processes)
 # For production with multiple Gunicorn workers, consider using Redis or Memcached
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'leaderboard-cache',
-        'OPTIONS': {
-            'MAX_ENTRIES': 1000,
+REDIS_URL = config('REDIS_URL', default='')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
         }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'leaderboard-cache',
+            'OPTIONS': {
+                'MAX_ENTRIES': 1000,
+            }
+        }
+    }
 
 
 # Password validation
@@ -703,6 +741,12 @@ MCC_LUANTI_CONFIG = config(
 )
 MCC_LUANTI_BIN_NAME = config('MCC_LUANTI_BIN_NAME', default='luantiserver')
 MCC_LUANTI_STOP_WAIT = config('MCC_LUANTI_STOP_WAIT', default=30, cast=int)
+# Luanti Admin start/stop: host script, or compose_host (chroot on host from web container).
+MCC_LUANTI_CONTROL_BACKEND = config('MCC_LUANTI_CONTROL_BACKEND', default='auto')
+MCC_LUANTI_HOST_MCC_WEB = config('MCC_LUANTI_HOST_MCC_WEB', default='')
+MCC_LUANTI_CHROOT_IMAGE = config('MCC_LUANTI_CHROOT_IMAGE', default='debian:bookworm-slim')
+MCC_LUANTI_DOCKER_PRIVILEGED = config('MCC_LUANTI_DOCKER_PRIVILEGED', default=True, cast=bool)
+MCC_LUANTI_HOST_RUN_USER = config('MCC_LUANTI_HOST_RUN_USER', default='roland')
 # On session start, push this city preset (DB-editable; default Tag/daytime world state).
 MCC_LUANTI_SESSION_BOOTSTRAP_ENABLED = config(
     'MCC_LUANTI_SESSION_BOOTSTRAP_ENABLED', default=True, cast=bool
@@ -796,11 +840,19 @@ MCC_MINECRAFT_PROXY_PRESENCE_POLL_FAST_SECONDS = config(
 )
 
 if _CHANNELS_AVAILABLE:
-    CHANNEL_LAYERS = {
-        'default': {
-            'BACKEND': 'channels.layers.InMemoryChannelLayer',
-        },
-    }
+    if REDIS_URL:
+        CHANNEL_LAYERS = {
+            'default': {
+                'BACKEND': 'channels_redis.core.RedisChannelLayer',
+                'CONFIG': {'hosts': [REDIS_URL]},
+            },
+        }
+    else:
+        CHANNEL_LAYERS = {
+            'default': {
+                'BACKEND': 'channels.layers.InMemoryChannelLayer',
+            },
+        }
 MCC_APP_API_KEY = config('MCC_APP_API_KEY', default='MCC-APP-API-KEY-SECRET')
 # Must point to the location where the file actually exists (e.g., static/game/sound/)
 MCC_GAME_SOUND = BASE_DIR / 'game' / 'static' / 'game' / 'sound' / 'bonus-sound-with-bell.mp3'
@@ -811,6 +863,18 @@ MCC_WINNER_PHOTO = 'game/images/MCC-Button-v3-300x300.png'
 # Ensure logs directory exists
 LOGS_DIR = DATA_DIR / 'logs'
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
+
+# Admin server control: host (mcc-web.sh) or compose (docker compose). auto = compose in container.
+MCC_SERVER_CONTROL_BACKEND = config('MCC_SERVER_CONTROL_BACKEND', default='auto')
+MCC_DOCKER_COMPOSE_DIR = Path(
+    config('MCC_DOCKER_COMPOSE_DIR', default=str(BASE_DIR))
+)
+MCC_DOCKER_BIN = config('MCC_DOCKER_BIN', default='docker')
+MCC_DOCKER_COMPOSE_SERVICES = config(
+    'MCC_DOCKER_COMPOSE_SERVICES',
+    default='web,asgi',
+    cast=Csv(),
+)
 
 # Health Check API Configuration
 # API keys for external monitoring systems (Nagios, etc.)

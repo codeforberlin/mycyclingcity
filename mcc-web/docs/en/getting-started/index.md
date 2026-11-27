@@ -22,6 +22,7 @@ The project is organized into several Django apps:
 ## Quick Links
 
 - [Installation Guide](installation.md) - Set up the development environment
+- [Docker and Compose](docker.md) - Install the engine and Compose plugin
 - [Configuration](configuration.md) - Configure the application
 - [API Reference](../api/index.md) - Complete API documentation
 - [Admin GUI Manual](../admin/index.md) - Django Admin interface guide

@@ -15,6 +15,7 @@ Willkommen zur MyCyclingCity Projekt-Dokumentation.
 Lernen Sie, wie Sie MyCyclingCity einrichten und konfigurieren:
 
 - [Installations-Anleitung](getting-started/installation.md) - Entwicklungsumgebung einrichten
+- [Docker und Compose](getting-started/docker.md) - Engine und Compose-Plugin installieren
 - [Konfigurations-Anleitung](getting-started/configuration.md) - Anwendung konfigurieren
 
 ### Admin GUI Handbuch

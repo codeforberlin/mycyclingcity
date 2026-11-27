@@ -168,6 +168,19 @@ def test_admin_sell_top_pool_locked_rejected(sell_setup, monkeypatch):
     assert result["rejected"][0]["reason"] == "not_sellable"
 
 
+@pytest.mark.django_db(transaction=False)
+def test_sell_hint_outside_transaction(sell_setup):
+    """GET inventory preview must not use select_for_update (no open atomic block)."""
+    account, _wallet, _item, _inv = sell_setup
+    from luanti.services.shop import sell_hint_for_inventory_name
+
+    hint = sell_hint_for_inventory_name(
+        login_name=account.login_name,
+        inventory_name="mcl_core:dirt",
+    )
+    assert hint.get("sellable") is True
+
+
 @pytest.mark.django_db
 def test_inventory_sell_http_requires_permission(sell_setup):
     account, wallet, _item, _inv = sell_setup

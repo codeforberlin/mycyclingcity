@@ -92,15 +92,14 @@ def purchase_credit_holder_chain(wallet: Group) -> list[Group]:
 
 
 def find_purchase_credit(
-    *, wallet: Group, item_name: str
+    *, wallet: Group, item_name: str, for_update: bool = False
 ) -> tuple[LuantiShopPurchaseCredit | None, Group | None]:
     """First matching credit row along wallet → parent chain."""
     for holder in purchase_credit_holder_chain(wallet):
-        credit = (
-            LuantiShopPurchaseCredit.objects.select_for_update()
-            .filter(group=holder, item_name=item_name)
-            .first()
-        )
+        qs = LuantiShopPurchaseCredit.objects.filter(group=holder, item_name=item_name)
+        if for_update:
+            qs = qs.select_for_update()
+        credit = qs.first()
         if credit is not None and int(credit.quantity or 0) > 0:
             return credit, holder
     return None, None
@@ -409,6 +408,7 @@ def _log_shop_buy(
     )
 
 
+@transaction.atomic
 def shop_buy(
     *,
     login_name: str,
@@ -574,7 +574,9 @@ def shop_sell(
     if not item:
         raise ShopError("item_not_found")
     quantity = validate_shop_quantity(quantity, item)
-    credit, _credit_holder = find_purchase_credit(wallet=group, item_name=item.item_name)
+    credit, _credit_holder = find_purchase_credit(
+        wallet=group, item_name=item.item_name, for_update=True
+    )
     if credit is None or int(credit.quantity or 0) < quantity:
         raise ShopError("insufficient_credit")
     credit.quantity = F("quantity") - quantity
@@ -680,7 +682,9 @@ def shop_sell_batch(
                 {"item_name": item_name, "quantity": physical_qty, "reason": "item_not_found"}
             )
             continue
-        credit, _credit_holder = find_purchase_credit(wallet=group, item_name=item.item_name)
+        credit, _credit_holder = find_purchase_credit(
+            wallet=group, item_name=item.item_name, for_update=True
+        )
         available = int(credit.quantity) if credit else 0
         if available <= 0:
             rejected.append(

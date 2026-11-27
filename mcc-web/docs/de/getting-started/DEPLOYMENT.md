@@ -258,6 +258,34 @@ MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/sync_luanti_mo
 MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/link_luanti_mods.sh
 ```
 
+## Einmaliger Wechsel SQLite → PostgreSQL
+
+Für den **einmaligen** Datenbankwechsel (nicht für normale Releases) steht ein eigenes Management-Command bereit. Es behebt typische Altlasten automatisch:
+
+- Gruppenrechte auf das entfernte Modell `api.event` werden auf `eventboard.event` umgebogen
+- Historische Content-Types für alte Admin-Logzeilen (`api.event`, `mgmt.applicationlog`, `game.session`)
+- `django_session`-Zeilen werden direkt aus SQLite ergänzt (stehen nicht im `dumpdata`)
+- PostgreSQL-FKs werden während `loaddata` aufgeschoben; Modell-Signale werden stummgeschaltet
+
+**Vorbereitung (ohne PostgreSQL zu löschen):**
+
+```bash
+cd /data/appl/mcc/mcc-web
+source /data/appl/mcc/venv/bin/activate
+export DB_ENGINE=postgresql   # Ziel; SQLite-Pfad bleibt DATA_DIR/db/db.sqlite3
+python manage.py import_sqlite_to_postgres --prepare-only
+```
+
+**Cutover (Gunicorn vorher stoppen, Postgres/Redis laufen):**
+
+```bash
+/data/appl/mcc/mcc-web/scripts/mcc-web.sh stop
+python manage.py import_sqlite_to_postgres --confirm
+/data/appl/mcc/mcc-web/scripts/mcc-web.sh restart
+```
+
+Vor dem Import wird eine Kopie der SQLite-Datei unter `DATA_DIR/backups/migration/` angelegt. Das bereinigte JSON liegt dort als `mcc-import.json`. Normale Deployments nutzen weiter `utils/deploy_production.py` mit `manage.py migrate` — **ohne** vollständigen Daten-Neulade.
+
 ## Wichtige Hinweise
 
 ### Datenbank-Backups

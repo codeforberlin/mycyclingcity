@@ -9,7 +9,9 @@ def grant_run_arena_sim(apps, schema_editor):
     Group = apps.get_model("auth", "Group")
     ContentType = apps.get_model("contenttypes", "ContentType")
 
-    ct = ContentType.objects.get(app_label="minecraft", model="minecraftintegrationconfig")
+    ct, _ = ContentType.objects.get_or_create(
+        app_label="minecraft", model="minecraftintegrationconfig"
+    )
     perm, _ = Permission.objects.get_or_create(
         content_type=ct,
         codename="run_arena_sim",

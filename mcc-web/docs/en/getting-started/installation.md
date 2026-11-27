@@ -4,6 +4,7 @@ This guide explains how to set up the MyCyclingCity development environment.
 
 ## Prerequisites
 
+- Docker Engine and Compose when using the PostgreSQL stack: [Docker and Compose](docker.md)
 - Python 3.11 or higher
 - pip (Python package manager)
 - Git

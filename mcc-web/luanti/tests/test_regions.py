@@ -322,6 +322,34 @@ def test_regions_admin_draft_form_has_no_nested_forms(region_staff, top_group):
 
 
 @pytest.mark.django_db
+def test_regions_admin_plan_convert_once_small_post_not_500(region_staff, top_group):
+    """Live panel submit must not include rg-draft-form checkboxes (TooManyFieldsSent)."""
+    region = LuantiProtectedRegion.objects.create(
+        region_id="conv_once",
+        world="world",
+        min_x=0,
+        min_y=0,
+        min_z=0,
+        max_x=10,
+        max_y=10,
+        max_z=10,
+        assigned_to_group=top_group,
+    )
+    client = Client()
+    client.force_login(region_staff)
+    resp = client.post(
+        reverse("admin:luanti_regions"),
+        {
+            "action": "plan_live_convert_once",
+            "rg_pk": str(region.pk),
+            "plan_live_max": "4",
+        },
+    )
+    assert resp.status_code == 302
+    assert resp.status_code != 500
+
+
+@pytest.mark.django_db
 def test_regions_admin_save_plan_funding_groups(region_staff, top_group):
     extra = Group.objects.create(
         name="FundExtra",

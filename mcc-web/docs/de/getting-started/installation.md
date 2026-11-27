@@ -8,6 +8,7 @@ Diese Anleitung erklärt, wie Sie die MyCyclingCity Entwicklungsumgebung einrich
 - pip (Python Package Manager)
 - Git
 - Virtuelle Umgebung (empfohlen)
+- Docker Engine und Compose, sobald der PostgreSQL-Stack genutzt wird: [Docker und Compose](docker.md)
 
 ## Schnellstart (Empfohlen)
 
