@@ -10,7 +10,6 @@ from django.db import migrations
 
 def seed_backup_luanti(apps, schema_editor):
     ScheduledJob = apps.get_model("mgmt", "ScheduledJob")
-    base = str(settings.BASE_DIR)
     ScheduledJob.objects.get_or_create(
         slug="backup_luanti",
         defaults={
@@ -22,8 +21,8 @@ def seed_backup_luanti(apps, schema_editor):
             "enabled": True,
             "job_type": "shell",
             "command": "scripts/backup_luanti_world.sh",
-            "arguments": f"{base}/scripts/backup_luanti_world.conf",
-            "working_directory": base,
+            "arguments": "scripts/backup_luanti_world.conf",
+            "working_directory": "",
             "schedule_type": "cron",
             "interval_seconds": None,
             "cron_expression": "15 * * * *",

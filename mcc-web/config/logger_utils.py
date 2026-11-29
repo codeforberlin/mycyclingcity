@@ -88,9 +88,14 @@ def _sync_logger_level(logger, logger_name):
         return
     
     try:
-        # Try to get configuration from database
+        from django.apps import apps
+
+        if not apps.ready:
+            logger.setLevel(logging.WARNING)
+            return
+
         from mgmt.models import LoggingConfig
-        
+
         config = LoggingConfig.get_config()
         min_log_level = config.min_log_level
         

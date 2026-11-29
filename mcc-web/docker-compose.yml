@@ -9,7 +9,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mcc}
       POSTGRES_USER: ${POSTGRES_USER:-mcc}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (mcc-web/.env or /data/appl/mcc/.env via mcc-docker.sh)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /data/appl/mcc/.env — use ./scripts/mcc-docker.sh or docker compose --env-file /data/appl/mcc/.env}
     volumes:
       - mcc_pg_data:/var/lib/postgresql/data
     ports:
@@ -33,6 +33,10 @@ services:
 
   web:
     build: .
+    # UID/GID: mcc-docker.sh sets id -u / id -g of the caller (start stack as mccweb on prod)
+    user: "${MCC_CONTAINER_UID:-0}:${MCC_CONTAINER_GID:-0}"
+    group_add:
+      - "${MCC_DOCKER_GROUP_GID:-0}"
     env_file:
       - ${MCC_DOTENV_PATH:-.env}
     environment:
@@ -42,8 +46,14 @@ services:
       DB_CONN_MAX_AGE: "60"
       # Same data tree as host (staticfiles, media, logs) — see volume below
       MCC_DATA_DIR: /data/var/mcc
+      # Full app secrets (Luanti bridge, SECRET_KEY, …) — not in slim mcc-web/.env for Compose
+      MCC_APP_DIR: /data/appl/mcc
+      # Luanti Control: runuser on host (mcc-docker.sh sets id -un of stack caller, e.g. mccweb)
+      MCC_LUANTI_HOST_RUN_USER: ${MCC_LUANTI_HOST_RUN_USER:-}
+      MCC_LUANTI_HOST_MCC_WEB: ${MCC_LUANTI_HOST_MCC_WEB:-/data/appl/mcc/mcc-web}
     volumes:
       - .:/app
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
       # Luanti game tree + host runtime dirs (Admin reads worlds; server starts on host via chroot)
       - /data/games/mcc/luanti:/data/games/mcc/luanti
       - /data/var/mcc:/data/var/mcc
@@ -72,6 +82,7 @@ services:
 
   asgi:
     build: .
+    user: "${MCC_CONTAINER_UID:-0}:${MCC_CONTAINER_GID:-0}"
     command: ["daphne", "-b", "0.0.0.0", "-p", "8002", "config.asgi:application"]
     env_file:
       - ${MCC_DOTENV_PATH:-.env}
@@ -81,8 +92,12 @@ services:
       REDIS_URL: redis://redis:6379/0
       DB_CONN_MAX_AGE: "0"
       MCC_DATA_DIR: /data/var/mcc
+      MCC_APP_DIR: /data/appl/mcc
+      MCC_LUANTI_HOST_RUN_USER: ${MCC_LUANTI_HOST_RUN_USER:-}
+      MCC_LUANTI_HOST_MCC_WEB: ${MCC_LUANTI_HOST_MCC_WEB:-/data/appl/mcc/mcc-web}
     volumes:
       - .:/app
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
       - /data/var/mcc:/data/var/mcc
     ports:
       - "127.0.0.1:8002:8002"

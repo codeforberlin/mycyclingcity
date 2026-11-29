@@ -59,6 +59,8 @@ POSTGRES_PORT=5432
 REDIS_URL=redis://127.0.0.1:6379/0
 ```
 
+`POSTGRES_PASSWORD` einmalig erzeugen: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` (Details: [docker.md — Compose-Ersteinrichtung](docker.md#compose-ersteinrichtung-dev-und-cbm-srv1)).
+
 Im Compose-Netz ist `POSTGRES_HOST=postgres`. Der Entwicklungsserver startet PostgreSQL und Redis mit `docker compose up -d` in `mcc-web/`. Das Daten-Volume liegt im lokalen Docker-Speicher, nicht auf dem NAS.
 
 ### SQLite

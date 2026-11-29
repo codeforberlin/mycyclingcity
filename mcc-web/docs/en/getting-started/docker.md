@@ -55,6 +55,43 @@ docker run --rm hello-world
 
 `docker compose version` prints the plugin version. The command is `docker compose` with a space, not `docker-compose`.
 
+## Compose first-time setup (DEV and production)
+
+Use this order on a **new** host or the first stack start. `import_sqlite_to_postgres` does **not** start Postgres — run the stack (at least `postgres` and `redis`) before `--confirm`. See [DEPLOYMENT.md](DEPLOYMENT.md#one-time-sqlite--postgresql-cutover).
+
+1. Install Docker (sections 1–5 above).
+2. Deploy code to `/data/appl/mcc/mcc-web`.
+3. Create **`.env`** — **`POSTGRES_PASSWORD` is required** before `mcc-docker.sh start`.
+4. `pip install -r requirements.txt` in `/data/appl/mcc/venv` (or `deploy_production.py` from 1.8.0).
+5. `docker compose build`
+6. `./scripts/mcc-docker.sh start`
+7. Optional: SQLite→PostgreSQL import, then set `DB_ENGINE=postgresql`.
+
+**`.env` location:** production `/data/appl/mcc/.env`; DEV `mcc-web/.env` or the same path. Override with `MCC_DOTENV_PATH`.
+
+**Generate `POSTGRES_PASSWORD`** (before the first stack start / before volume `mcc_pg_data` is created):
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+# or: openssl rand -base64 32
+```
+
+Paste into `/data/appl/mcc/.env` as `POSTGRES_PASSWORD=…` (no quotes). Do not change casually after Postgres has initialized the volume.
+
+**Required for Compose:** `POSTGRES_PASSWORD` (same value for the Postgres container and Django). **After cutover:** `DB_ENGINE=postgresql`, `REDIS_URL` on the host. **Inside `web`/`asgi`:** Compose sets `POSTGRES_HOST=postgres`, `REDIS_URL=redis://redis:6379/0`.
+
+**Production override:** `MCC_DOCKER_PROD_OVERRIDE=1` loads `docker-compose.prod.yml` (no dev bind-mount, no Postgres/Redis host ports). On **cbm-srv1** this is required when **host PostgreSQL already listens on `127.0.0.1:5432`** for other apps: MCC runs a **separate** Postgres in Docker (`mcc_pg_data` volume), not on the host port. Run the stack as **`mccweb`**. Use `./scripts/mcc-docker.sh manage …` (wraps `compose run` with `compose.env` + prod override) — not bare `docker compose` without `--env-file /data/appl/mcc/compose.env`. Do not point host `POSTGRES_HOST=127.0.0.1` at the host server (wrong instance). `mcc-docker.sh` enables the prod override automatically on hostname `cbm-srv1`.
+
+Plain `docker compose build` does **not** read `/data/appl/mcc/.env` — use:
+
+```bash
+cd /data/appl/mcc/mcc-web
+/data/appl/mcc/venv/bin/pip install -r requirements.txt
+./scripts/mcc-docker.sh build
+# or: docker compose --env-file /data/appl/mcc/.env build
+./scripts/mcc-docker.sh start
+```
+
 ## Start the development stack
 
 `mcc-web/docker-compose.yml` starts PostgreSQL and Redis. Credentials live in `mcc-web/.env` (`DB_ENGINE=postgresql`). That file is not committed.
@@ -87,7 +124,28 @@ On DEV run **Docker only**: do not start host Gunicorn via `/data/appl/mcc/mcc-w
 
 Admin **Server Control** auto-detects Gunicorn in a container (`MCC_SERVER_CONTROL_BACKEND=auto`) and runs `docker compose restart web asgi` instead of `mcc-web.sh` (which would kill PID 1 inside the container). The `web` service mounts the Docker socket and host CLI for that. After changing `docker-compose.yml`, recreate once: `docker compose up -d --force-recreate web`.
 
+One `docker-compose.yml`; production adds `docker-compose.prod.yml` (`MCC_DOCKER_PROD_OVERRIDE=1`). On **cbm-srv1**, `mcc-docker.sh` sets `MCC_CONTAINER_UID`/`GID` to system user **`mccweb`** by default (even when Compose was started with `sudo`). Logs and PID files under `/data/var/mcc/` then match the on-disk owner. Override only if needed: `MCC_CONTAINER_UID` in the environment or `MCC_CONTAINER_RUN_AS=otheruser`.
+
+**One-time fix** after a root-started stack (restart loop, log files `root:root`):
+
+```bash
+sudo chown -R mccweb:mccweb /data/var/mcc/logs /data/var/mcc/tmp
+cd /data/appl/mcc/mcc-web && ./scripts/mcc-docker.sh restart
+```
+
 **Luanti** does not run inside the Python image: `web` bind-mounts `/data/games/mcc/luanti` and `/data/var/mcc`. Luanti Control in Admin runs `scripts/luanti_server.sh` on the **host** (`MCC_LUANTI_CONTROL_BACKEND=auto` → `compose_host` via Docker chroot). If the socket/CLI is missing or the game dir is absent on the host, start manually: `/data/appl/mcc/mcc-web/scripts/luanti_server.sh start`. Set `MCC_LUANTI_HOST_MCC_WEB` if `/app` is not a recognizable bind mount.
+
+## Scheduled jobs and MCC backup
+
+Install the single OS cron tick: `./scripts/install_scheduler_cron.sh` (runs `mcc-docker.sh manage run_scheduler` every minute).
+
+Job **`backup_mcc`** (`run_backup_mcc`) runs **inside the web container** and creates **local** DB archives only (`backup_mcc.sh --local-only`). **No SSH/rsync in the container.** On production, add a **host cron as mccweb**:
+
+```bash
+30 22 * * * /data/appl/mcc/mcc-web/scripts/backup_mcc.sh --remote-only /data/var/mcc/backup_mcc.conf >> /data/var/mcc/logs/backup_remote_cron.log 2>&1
+```
+
+See [database_backup_restore.md](../admin/database_backup_restore.md).
 
 ## Data directory
 

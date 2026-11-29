@@ -85,16 +85,21 @@ chmod +x scripts/install_scheduler_cron.sh
 ```
 
 ```cron
-* * * * * cd /data/appl/mcc/mcc-web && /data/appl/mcc/venv/bin/python manage.py run_scheduler >> /data/var/mcc/logs/mcc_scheduler.log 2>&1
+* * * * * cd /data/appl/mcc/mcc-web && ./scripts/mcc-docker.sh manage run_scheduler >> /data/var/mcc/logs/mcc_scheduler.log 2>&1
 ```
+
+Cron-User (DEV/PROD): derselbe Account wie für `mcc-docker.sh start` (cbm-srv1: **mccweb**), Mitglied der **docker**-Gruppe.
 
 Neue Shell-Skripte oder Management-Commands als Job im Admin anlegen (Typ, Pfad,
 Argumente, Intervall/Cron, Aktiv). Die einzelnen `install_*_cron.sh` für Backups
 sind optional/Legacy – bevorzugt den Scheduler verwenden.
 
-**MCC DB/Media-Backup:** SSH-Ziel im Admin unter „MCC Backup-Konfiguration“ pflegen
-(Job `backup_mcc` ruft `manage.py run_backup_mcc` auf und schreibt die Conf nach
-`/data/var/mcc/backup_mcc.conf`, damit der App-User schreiben darf).
+Host-venv nur bei Bedarf: `MCC_SCHEDULER_USE_HOST_VENV=1 install_scheduler_cron.sh`
+
+**MCC DB/Media-Backup (Zwei-Stufen):**
+- **Container / Scheduler** (`backup_mcc` → `run_backup_mcc`): nur lokales DB-Archiv (`--local-only`).
+- **Host / mccweb**: SSH/rsync mit `backup_mcc.sh --remote-only /data/var/mcc/backup_mcc.conf` (Cron via `install_backup_cron.sh`).
+- SSH-Ziel im Admin unter „MCC Backup-Konfiguration“ (Conf unter `/data/var/mcc/backup_mcc.conf`).
 
 ## backup_minecraft_world.sh
 
@@ -195,7 +200,8 @@ cd /data/appl/mcc/mcc-web
 
 ### Was wird gesichert?
 
-- **Datenbank**: `/data/var/mcc/db/db.sqlite3` (inkl. WAL/SHM falls vorhanden)
+- **Datenbank**: via `utils/backup_database.py` (SQLite-Datei oder PostgreSQL `pg_dump` nach `/data/var/mcc/backups/database/`)
+- **Wiederherstellung**: siehe `docs/de/admin/database_backup_restore.md`, Skript `utils/restore_database.py`
 - **Media-Dateien**: `/data/var/mcc/media/` (ohne Logfiles)
   - Excludes: `*.log`, `*.log.*`, `logs/`, `*.tmp`, `*.temp`
 
@@ -205,15 +211,26 @@ cd /data/appl/mcc/mcc-web
   - Logs werden durch eine systemweite Log-Rotation (logrotate) verwaltet
   - Siehe Abschnitt "Log-Rotation" weiter unten
 
+### Modi
+
+| Flag | Wo | Zweck |
+|------|-----|--------|
+| `--local-only` | Web-Container (auto oder Scheduler) | `pg_dump` → `/data/var/mcc/backups/database/` |
+| `--remote-only` | Host-Cron als **mccweb** | rsync DB-Archive (≤2 Tage) + Media per SSH |
+| (keins) | Host mit vollständigem Lauf | DB + Remote (Legacy) |
+
 ### Automatische Ausführung
 
-Empfohlen über den Django-Scheduler (Admin-Job `backup_mcc`, Default `0 22 * * *`):
+1. **Scheduler** (Docker): `install_scheduler_cron.sh` → Job `backup_mcc` (`run_backup_mcc`, lokal).
+2. **Remote** (Host mccweb): `install_backup_cron.sh` oder Cron mit `--remote-only`.
 
 ```bash
 /data/appl/mcc/mcc-web/scripts/install_scheduler_cron.sh
+# als mccweb auf cbm-srv1:
+/data/appl/mcc/mcc-web/scripts/install_backup_cron.sh 22 /data/var/mcc/backup_mcc.conf
 ```
 
-Legacy-Direkt-Cron (nur ohne Scheduler):
+Legacy-Direkt-Cron (volles Script auf dem Host, ohne Docker):
 
 ```bash
 # Crontab bearbeiten

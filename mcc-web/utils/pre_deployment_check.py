@@ -179,45 +179,52 @@ def check_migrations(project_dir: Path) -> Tuple[bool, str]:
         return False, f"Error checking migrations: {e}"
 
 
-def get_database_path(project_dir: Path) -> Path:
-    """
-    Get the database path from Django settings.
-    
-    Args:
-        project_dir: Project root directory
-    
-    Returns:
-        Path to database file
-    """
+def _sqlite_database_path(project_dir: Path) -> Path:
+    """Best-effort SQLite path for permission checks (legacy fallback)."""
     try:
-        os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
-        sys.path.insert(0, str(project_dir))
-        
+        os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+        if str(project_dir) not in sys.path:
+            sys.path.insert(0, str(project_dir))
         import django
+
         django.setup()
-        
         from django.conf import settings
-        db_path = Path(settings.DATABASES['default']['NAME'])
-        return db_path
+        from django.db import connection
+
+        if connection.vendor != "sqlite":
+            return Path("")
+        return Path(settings.DATABASES["default"]["NAME"])
     except Exception:
-        # Fallback: Try to determine path based on environment
-        # In production: /data/var/mcc/db/db.sqlite3
-        # In development: project_dir/data/db/db.sqlite3
-        if '/data/appl/mcc' in str(project_dir) or os.environ.get('MCC_ENV') == 'production':
-            return Path('/data/var/mcc/db/db.sqlite3')
-        else:
-            return project_dir / 'data' / 'db' / 'db.sqlite3'
+        if "/data/appl/mcc" in str(project_dir) or os.environ.get("MCC_ENV") == "production":
+            return Path("/data/var/mcc/db/db.sqlite3")
+        return project_dir / "data" / "db" / "db.sqlite3"
 
 
 def check_file_permissions(project_dir: Path) -> Tuple[bool, List[str]]:
     """Check file permissions."""
     issues = []
     
-    # Check database file permissions (get path from Django settings)
-    db_file = get_database_path(project_dir)
-    if db_file.exists():
-        if not os.access(db_file, os.R_OK | os.W_OK):
-            issues.append(f"Database file not readable/writable: {db_file}")
+    try:
+        os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+        if str(project_dir) not in sys.path:
+            sys.path.insert(0, str(project_dir))
+        import django
+
+        django.setup()
+        from django.db import connection
+
+        if connection.vendor == "sqlite":
+            db_file = _sqlite_database_path(project_dir)
+            if db_file and db_file.exists():
+                if not os.access(db_file, os.R_OK | os.W_OK):
+                    issues.append(f"Database file not readable/writable: {db_file}")
+        else:
+            from shutil import which
+
+            if not which("pg_dump"):
+                issues.append("pg_dump not found in PATH (required for PostgreSQL backups)")
+    except Exception as exc:
+        issues.append(f"Database permission check failed: {exc}")
     
     # Check media directory permissions
     media_dir = project_dir / 'media'

@@ -238,9 +238,9 @@ python utils/deploy_production.py
 |----------|---------|
 | NAS dev (Git) | `mcc-web/luanti_mod/` — Cursor development |
 | PROD | **`/data/appl/mcc/mcc-web/luanti_mod/`** — mod files (rsync on deploy) |
-| Luanti | **`/data/games/mcc/luanti/games/mycyclingcity/mods/`** — `mcc_*` symlinks only → `…/mcc-web/luanti_mod/mcc_*` |
+| Luanti | **`/data/games/mcc/luanti/games/mycyclingcity/mods/`** — `mcc_*` **copies** on prod (default) or symlinks → `…/mcc-web/luanti_mod/mcc_*` on DEV |
 
-`deploy_production.py` runs `sync_luanti_mod.sh` then `link_luanti_mods.sh`. `luanti_server.sh` refreshes symlinks on start only.
+`deploy_production.py` runs `sync_luanti_mod.sh` then `link_luanti_mods.sh` (`MCC_LUANTI_MODS_DEPLOY_MODE=copy` when `/data/games/mcc/luanti` exists). `luanti_server.sh` refreshes game mods on start.
 
 Override source: `MCC_LUANTI_MODS_SYNC_SRC=/path/to/nas/.../luanti_mod`
 
@@ -260,11 +260,20 @@ For the **one-time** database switch (not regular releases), use the dedicated m
 - `django_session` rows are copied from SQLite (not part of `dumpdata`)
 - PostgreSQL foreign keys are deferred during `loaddata`; model signals are muted
 
+**venv (once after upgrading to 1.8.x):**
+
+```bash
+/data/appl/mcc/venv/bin/pip install -r /data/appl/mcc/mcc-web/requirements.txt
+```
+
+(`deploy_production.py` runs this by default from 1.8.0. PostgreSQL needs `psycopg[binary]`, `channels-redis`, etc.)
+
 **Prepare (does not drop PostgreSQL):**
 
 ```bash
 cd /data/appl/mcc/mcc-web
 source /data/appl/mcc/venv/bin/activate
+# If psycopg is not installed yet: DB_ENGINE=sqlite python manage.py import_sqlite_to_postgres --prepare-only
 export DB_ENGINE=postgresql
 python manage.py import_sqlite_to_postgres --prepare-only
 ```

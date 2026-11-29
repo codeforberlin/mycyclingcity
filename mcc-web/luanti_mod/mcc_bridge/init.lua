@@ -22,6 +22,8 @@ local CFG = {
     server_id = settings_get("server_id", "luanti-1"),
     shared_secret = settings_get("shared_secret", "SECRET"),
     heartbeat_seconds = tonumber(settings_get("heartbeat_seconds", "5")) or 5,
+    -- Periodic inventory push (0 = off). Catches programmatic add_item without player events.
+    inventory_backup_sync_seconds = tonumber(settings_get("inventory_backup_sync_seconds", "60")) or 60,
 }
 
 local bridge_dbg = dofile(modpath .. "/debug.lua")
@@ -682,6 +684,25 @@ end
 
 local inv_sync_after = {}
 local INV_SYNC_DEBOUNCE = 2.0
+local inv_backup_last_sig = {}
+
+local function inventory_sync_signature(body)
+    if type(body) ~= "table" then
+        return ""
+    end
+    local mode = tostring(body.mode or "")
+    return mode
+        .. "|"
+        .. tostring(body.inventory_count or 0)
+        .. "|"
+        .. (core.write_json(body.inventory) or "[]")
+end
+
+local function remember_inventory_sync_signature(name, body)
+    if name and name ~= "" and type(body) == "table" then
+        inv_backup_last_sig[name] = inventory_sync_signature(body)
+    end
+end
 
 local function player_may_sync_inventory(name)
     if pending_auth[name] then
@@ -718,6 +739,7 @@ local function schedule_inventory_sync(player)
         local body = inventory_body_fields(p)
         body.player = name
         body.mode = storage:get_string("mode_" .. name)
+        remember_inventory_sync_signature(name, body)
         api_post("/api/luanti/inventory/sync/", body)
     end)
 end
@@ -733,8 +755,31 @@ function mcc_bridge.sync_player_inventory_now(player)
     local body = inventory_body_fields(player)
     body.player = name
     body.mode = storage:get_string("mode_" .. name)
+    remember_inventory_sync_signature(name, body)
     api_post("/api/luanti/inventory/sync/", body)
     return true
+end
+
+local function run_inventory_backup_sync()
+    local period = CFG.inventory_backup_sync_seconds
+    if not period or period <= 0 then
+        return
+    end
+    for _, player in ipairs(core.get_connected_players()) do
+        if player and player:is_player() then
+            local name = player:get_player_name()
+            if player_may_sync_inventory(name) and not inv_sync_after[name] then
+                local body = inventory_body_fields(player)
+                body.player = name
+                body.mode = storage:get_string("mode_" .. name)
+                local sig = inventory_sync_signature(body)
+                if inv_backup_last_sig[name] ~= sig then
+                    inv_backup_last_sig[name] = sig
+                    api_post("/api/luanti/inventory/sync/", body)
+                end
+            end
+        end
+    end
 end
 
 -- Loud session-end notice for kids: colored chat banner + HUD + sound + echo.
@@ -2096,6 +2141,15 @@ core.register_on_mods_loaded(function()
             core.after(20, regions_loop)
         end
         core.after(20, regions_loop)
+        local backup_secs = CFG.inventory_backup_sync_seconds
+        if backup_secs and backup_secs > 0 then
+            local backup_interval = math.max(15, backup_secs)
+            local function inv_backup_loop()
+                run_inventory_backup_sync()
+                core.after(backup_interval, inv_backup_loop)
+            end
+            core.after(backup_interval, inv_backup_loop)
+        end
     end)
     core.after(5, poll_waiting_sessions)
     local mp_boot = mcc_plan_api()
@@ -2107,6 +2161,8 @@ core.register_on_mods_loaded(function()
         "[mcc_bridge] loaded server_id="
             .. CFG.server_id
             .. " mod_version=5 shop_ui=hardcoded_de"
+            .. " inv_backup_sync_s="
+            .. tostring(CFG.inventory_backup_sync_seconds or 0)
             .. " debug="
             .. bridge_dbg.channel_summary()
     )
@@ -2170,6 +2226,7 @@ end)
 core.register_on_leaveplayer(function(player)
     local name = player:get_player_name()
     inv_sync_after[name] = nil
+    inv_backup_last_sig[name] = nil
     waiting_poll[name] = nil
     pending_auth[name] = nil
     join_seq[name] = nil

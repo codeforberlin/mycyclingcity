@@ -16,6 +16,7 @@ Usage:
 
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
+from django.utils.timezone import localtime
 
 from mgmt.models_scheduler import ScheduledJob, ScheduledJobRun
 from mgmt.services.job_runner import execute_job, prune_job_runs, scheduler_lock
@@ -97,14 +98,19 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.SUCCESS(f"  ok ({result.message})"))
             else:
                 ran += 1
+                detail = result.message or ""
+                extra = (result.stderr_excerpt or result.stdout_excerpt or "").strip()
+                if extra and extra not in detail:
+                    detail = f"{detail}\n{extra}" if detail else extra
                 self.stdout.write(
-                    self.style.ERROR(f"  {result.status}: {result.message}")
+                    self.style.ERROR(f"  {result.status}: {detail}")
                 )
 
         pruned = prune_job_runs()
+        tick_ts = localtime(now).strftime("%Y-%m-%d %H:%M:%S %Z")
         self.stdout.write(
             self.style.NOTICE(
-                f"Scheduler tick done at {now.isoformat()}: "
+                f"Scheduler tick done at {tick_ts}: "
                 f"executed={ran}, skipped_overlap={skipped}, pruned_runs={pruned}"
             )
         )

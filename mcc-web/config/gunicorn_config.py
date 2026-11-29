@@ -45,10 +45,15 @@ keepalive = 2
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 VENV_DIR = Path('/data/appl/mcc/venv')  # Geteiltes venv
 
-# Prüfe ob wir in Produktion sind
-if os.environ.get('MCC_ENV') == 'production' or '/data/appl/mcc' in str(PROJECT_DIR):
-    LOG_DIR = Path('/data/var/mcc/logs')
-    PIDFILE = '/data/var/mcc/tmp/mcc-web.pid'
+# Production paths: Docker sets MCC_DATA_DIR; host prod uses /data/appl/mcc in PROJECT_DIR.
+_mcc_data = os.environ.get("MCC_DATA_DIR")
+if _mcc_data:
+    _data = Path(_mcc_data)
+    LOG_DIR = _data / "logs"
+    PIDFILE = str(_data / "tmp" / "mcc-web.pid")
+elif os.environ.get("MCC_ENV") == "production" or "/data/appl/mcc" in str(PROJECT_DIR):
+    LOG_DIR = Path("/data/var/mcc/logs")
+    PIDFILE = "/data/var/mcc/tmp/mcc-web.pid"
 else:
     # Entwicklung: lokale Verzeichnisse (konsistent mit settings.py LOGS_DIR)
     LOG_DIR = PROJECT_DIR / "data" / "logs"

@@ -200,7 +200,7 @@ Install a **single** OS cron tick:
 Equivalent crontab entry:
 
 ```cron
-* * * * * cd /data/appl/mcc/mcc-web && /data/appl/mcc/venv/bin/python manage.py run_scheduler >> /data/var/mcc/logs/mcc_scheduler.log 2>&1
+* * * * * cd /data/appl/mcc/mcc-web && ./scripts/mcc-docker.sh manage run_scheduler >> /data/var/mcc/logs/mcc_scheduler.log 2>&1
 ```
 
 Jobs (enable/disable, schedule, shell path, arguments) are edited in the Admin UI without code changes.

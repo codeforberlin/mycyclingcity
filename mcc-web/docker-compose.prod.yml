@@ -1,4 +1,5 @@
 # Production override. Do not publish PostgreSQL or Redis on the host network.
+# Code from the image only (no .:/app bind-mount). Host data tree still mounted.
 # Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 services:
@@ -11,13 +12,21 @@ services:
     restart: unless-stopped
 
   web:
-    volumes: !reset []
+    volumes: !override
+      - /data/var/mcc:/data/var/mcc
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/games/mcc/luanti:/data/games/mcc/luanti
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro
     restart: unless-stopped
     environment:
       DB_CONN_MAX_AGE: "60"
 
   asgi:
-    volumes: !reset []
+    volumes: !override
+      - /data/var/mcc:/data/var/mcc
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
     restart: unless-stopped
     environment:
       DB_CONN_MAX_AGE: "0"

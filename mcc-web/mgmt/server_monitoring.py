@@ -154,13 +154,14 @@ def get_health_checks():
         'checks': {}
     }
     
-    # Database check
+    # Database check (vendor-neutral ping)
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
+        vendor = connection.vendor
         checks['checks']['database'] = {
             'status': 'ok',
-            'message': 'Database connection successful'
+            'message': f'Database connection successful ({vendor})'
         }
     except Exception as e:
         checks['checks']['database'] = {

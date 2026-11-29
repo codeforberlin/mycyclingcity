@@ -1,6 +1,6 @@
 # Deploy (production): Git/NAS dev `luanti_mod/` → rsync to `/data/appl/mcc/mcc-web/luanti_mod/`
 # (`scripts/sync_luanti_mod.sh`, `deploy_production.py`). Game loads via symlinks only:
-# `/data/games/mcc/luanti/games/mycyclingcity/mods/mcc_*` → `…/mcc-web/luanti_mod/mcc_*` (`link_luanti_mods.sh`).
+# Prod: `link_luanti_mods.sh` copies `mcc_*` into games/mycyclingcity/mods (source: mcc-web/luanti_mod).
 # Manual dev symlink example:
 # After shop/locale changes: bump `version` in mcc_bridge/mod.conf so clients refresh mod media.
 # Client translation cache: delete `~/.minetest/client/mod_storage.sqlite` (and/or
@@ -10,6 +10,7 @@
 # Bridge debug (server log only), in minetest.conf / Luanti server config:
 #   mcc_bridge.debug = session,shop,http,command   # or true / all
 #   mcc_bridge.debug_heartbeat = false              # set true to log /heartbeat/ (very noisy)
+#   mcc_bridge.inventory_backup_sync_seconds = 60 # periodic DB push (0=off); deduped vs. event sync
 # After change: luanti_server.sh restart; tail -f luanti-server.log | grep 'mcc_bridge:debug'
 #   ln -sfn "$(pwd)/mcc_bridge" /data/games/mcc/luanti/games/mycyclingcity/mods/mcc_bridge
 #   ln -sfn "$(pwd)/mcc_texture_painter" /data/games/mcc/luanti/games/mycyclingcity/mods/mcc_texture_painter

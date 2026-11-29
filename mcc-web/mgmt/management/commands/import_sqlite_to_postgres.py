@@ -9,7 +9,7 @@
 Import the production SQLite database into PostgreSQL (one-time cutover).
 
 Automatic fixes:
-- Remap legacy auth permissions (api.event → eventboard.event)
+- Remap legacy auth permissions (api event models → eventboard)
 - Recreate historical content types for django_admin_log rows
 - Append django_session rows from SQLite (not included in dumpdata)
 - Defer PostgreSQL foreign keys and mute model signals during loaddata
@@ -21,9 +21,10 @@ Typical production run (Gunicorn stopped first):
     export DB_ENGINE=postgresql
     python manage.py import_sqlite_to_postgres --confirm
 
-Dry run (export + cleaned fixture only):
+Prepare only (fixture export; no PostgreSQL load). If psycopg is not installed yet,
+use DB_ENGINE=sqlite for this step only:
 
-    python manage.py import_sqlite_to_postgres --prepare-only
+    DB_ENGINE=sqlite python manage.py import_sqlite_to_postgres --prepare-only
 """
 
 from pathlib import Path
@@ -125,7 +126,12 @@ class Command(BaseCommand):
                 skip_verify=options["skip_verify"],
             )
         except MigrationVerificationError as exc:
-            raise CommandError(str(exc)) from exc
+            raise CommandError(
+                f"{exc}\n"
+                "If loaddata already finished, the PostgreSQL data may still be usable — "
+                "try ./scripts/mcc-docker.sh start before re-running --confirm "
+                "(that would drop public and reload)."
+            ) from exc
 
         stats = result.get("prepare_stats", {})
         self.stdout.write(

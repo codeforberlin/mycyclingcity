@@ -71,7 +71,9 @@ def resolve_working_directory(job: ScheduledJob) -> Path:
         cwd = Path(job.working_directory.strip())
         if not cwd.is_absolute():
             cwd = Path(settings.BASE_DIR) / cwd
-        return cwd.resolve()
+        resolved = cwd.resolve()
+        if resolved.is_dir():
+            return resolved
     return Path(settings.BASE_DIR).resolve()
 
 

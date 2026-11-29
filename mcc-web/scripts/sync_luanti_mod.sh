@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Rsync Luanti mod *files* from NAS dev into the deployed mcc-web tree.
-# Game server loads them via symlinks only (see link_luanti_mods.sh).
+# Game server: link_luanti_mods.sh (copy on prod, symlink on DEV).
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MCC_WEB_DIR="${MCC_WEB_DIR:-$(cd "$SCRIPT_DIR/.." && pwd -P)}"
+MCC_WEB_DIR="${MCC_WEB_DIR:-$(cd "$SCRIPT_DIR/.." && pwd -P)}"  # physical (versioned) tree for rsync target
 
 resolve_abs() {
     readlink -f "$1" 2>/dev/null || realpath "$1" 2>/dev/null || echo "$1"

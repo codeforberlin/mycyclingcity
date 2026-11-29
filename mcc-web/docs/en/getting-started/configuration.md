@@ -59,6 +59,8 @@ POSTGRES_PORT=5432
 REDIS_URL=redis://127.0.0.1:6379/0
 ```
 
+Generate `POSTGRES_PASSWORD` once: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` (see [docker.md — Compose first-time setup](docker.md#compose-first-time-setup-dev-and-production)).
+
 Inside Compose, `POSTGRES_HOST=postgres`. Start PostgreSQL and Redis with `docker compose up -d` in `mcc-web/`. The data volume lives in local Docker storage, not on the NAS share.
 
 ### SQLite

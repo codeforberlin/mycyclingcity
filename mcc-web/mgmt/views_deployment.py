@@ -28,8 +28,19 @@ logger = logging.getLogger(__name__)
 BACKUP_KINDS = {
     "database": {
         "subdir": "database",
-        "patterns": ("db_backup_*.sqlite3", "db_backup_*.db", "*.sqlite3", "*.db", "*.sqlite3.gz", "*.db.gz"),
-        "suffixes": (".sqlite3", ".db", ".sqlite3.gz", ".db.gz"),
+        "patterns": (
+            "db_backup_*.sqlite3",
+            "db_backup_*.dump",
+            "db_backup_*.sql.gz",
+            "db_backup_*.db",
+            "*.sqlite3",
+            "*.dump",
+            "*.db",
+            "*.sqlite3.gz",
+            "*.db.gz",
+            "*.sql.gz",
+        ),
+        "suffixes": (".sqlite3", ".db", ".sqlite3.gz", ".db.gz", ".dump", ".sql.gz"),
         "label": _("Datenbank-Backups"),
     },
     "minecraft": {
@@ -248,21 +259,20 @@ def create_backup(request):
         return JsonResponse({"error": "Only POST requests allowed"}, status=405)
 
     try:
-        from utils.backup_database import create_backup as backup_func, get_database_path
+        from utils.backup_database import create_database_backup, database_is_ready
 
         project_dir = Path(settings.BASE_DIR)
-        db_path = get_database_path(project_dir)
-        if not db_path:
+        if not database_is_ready(project_dir):
             return JsonResponse(
                 {
                     "success": False,
-                    "error": _("Could not determine database path"),
+                    "error": _("Database is not available for backup"),
                 },
                 status=500,
             )
 
         backup_dir = get_kind_dir("database")
-        backup_path = backup_func(db_path, backup_dir, compress=False)
+        backup_path = create_database_backup(project_dir, backup_dir, compress=False)
 
         if not backup_path:
             return JsonResponse(

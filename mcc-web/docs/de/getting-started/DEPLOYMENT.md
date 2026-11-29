@@ -245,9 +245,9 @@ python utils/deploy_production.py
 |-----|--------|
 | NAS-Dev (Git) | `mcc-web/luanti_mod/` — Entwicklung in Cursor |
 | PROD | **`/data/appl/mcc/mcc-web/luanti_mod/`** — echte Mod-Dateien (rsync beim Deploy) |
-| Luanti | **`/data/games/mcc/luanti/games/mycyclingcity/mods/`** — `mcc_*` nur Symlinks nach `…/mcc-web/luanti_mod/mcc_*` |
+| Luanti | **`/data/games/mcc/luanti/games/mycyclingcity/mods/`** — `mcc_*` als **Kopien** (Prod-Default) oder Symlinks auf `…/mcc-web/luanti_mod/mcc_*` (DEV) |
 
-`deploy_production.py` führt `scripts/sync_luanti_mod.sh` (NAS → `mcc-web/luanti_mod`) und danach `link_luanti_mods.sh` aus. `luanti_server.sh` aktualisiert beim Start nur die Symlinks.
+`deploy_production.py` führt `scripts/sync_luanti_mod.sh` (NAS → `mcc-web/luanti_mod`) und danach `link_luanti_mods.sh` aus (`MCC_LUANTI_MODS_DEPLOY_MODE=copy` wenn `/data/games/mcc/luanti` existiert). `luanti_server.sh` aktualisiert die Spiel-Mods beim Start erneut.
 
 Quelle überschreiben: `MCC_LUANTI_MODS_SYNC_SRC=/pfad/nas/.../mcc-web/luanti_mod`
 
@@ -262,17 +262,27 @@ MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/link_luanti_mo
 
 Für den **einmaligen** Datenbankwechsel (nicht für normale Releases) steht ein eigenes Management-Command bereit. Es behebt typische Altlasten automatisch:
 
-- Gruppenrechte auf das entfernte Modell `api.event` werden auf `eventboard.event` umgebogen
-- Historische Content-Types für alte Admin-Logzeilen (`api.event`, `mgmt.applicationlog`, `game.session`)
+- Gruppenrechte auf verschobene Event-Modelle (`api.event`, `api.groupeventstatus`, …) werden auf `eventboard.*` umgebogen
+- Historische Content-Types für alte Admin-Logzeilen (ehem. `api.*` Event-Modelle, `mgmt.applicationlog`, `game.session`)
 - `django_session`-Zeilen werden direkt aus SQLite ergänzt (stehen nicht im `dumpdata`)
 - PostgreSQL-FKs werden während `loaddata` aufgeschoben; Modell-Signale werden stummgeschaltet
+
+**Voraussetzung venv (einmalig nach Upgrade auf 1.8.x):**
+
+```bash
+/data/appl/mcc/venv/bin/pip install -r /data/appl/mcc/mcc-web/requirements.txt
+```
+
+(`deploy_production.py` führt diesen Schritt ab 1.8.0 standardmäßig mit aus. Für PostgreSQL werden u. a. `psycopg[binary]` und `channels-redis` benötigt.)
 
 **Vorbereitung (ohne PostgreSQL zu löschen):**
 
 ```bash
 cd /data/appl/mcc/mcc-web
 source /data/appl/mcc/venv/bin/activate
-export DB_ENGINE=postgresql   # Ziel; SQLite-Pfad bleibt DATA_DIR/db/db.sqlite3
+# Solange die .env noch sqlite nutzt, reicht das. Sonst einmalig:
+# DB_ENGINE=sqlite python manage.py import_sqlite_to_postgres --prepare-only
+export DB_ENGINE=postgresql   # wenn .env bereits postgresql und psycopg installiert ist
 python manage.py import_sqlite_to_postgres --prepare-only
 ```
 

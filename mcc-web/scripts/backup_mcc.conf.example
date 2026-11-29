@@ -16,13 +16,15 @@ SSH_PORT="22"
 
 # Zielverzeichnis auf dem Remote-Server
 # Backups werden in diesem Verzeichnis gespeichert:
-# - ${REMOTE_BACKUP_DIR}/backups/  -> Datenbank-Backups
+# - ${REMOTE_BACKUP_DIR}/backups/database/  -> Datenbank-Backups (SQLite oder pg_dump .dump)
 # - ${REMOTE_BACKUP_DIR}/media/    -> Media-Dateien
 REMOTE_BACKUP_DIR="/backup/mcc"
 
 # Optional: Lokale Backup-Pfade überschreiben (Standard: /data/var/mcc)
 # BACKUP_SOURCE_BASE="/data/var/mcc"
-# BACKUP_DB_PATH="${BACKUP_SOURCE_BASE}/db/db.sqlite3"
+# BACKUP_DB_DIR="${BACKUP_SOURCE_BASE}/backups/database"
+# MCC_WEB_DIR="/data/appl/mcc/mcc-web"
+# MCC_PYTHON="/data/appl/mcc/venv/bin/python"
 # BACKUP_MEDIA_PATH="${BACKUP_SOURCE_BASE}/media"
 # BACKUP_LOCAL_DIR="${BACKUP_SOURCE_BASE}/backups"
 

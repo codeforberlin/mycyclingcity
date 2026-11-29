@@ -23,6 +23,10 @@ from mgmt.services.sqlite_postgres_migration import (
             ],
             [["add_event", "eventboard", "event"]],
         ),
+        (
+            [["change_groupeventstatus", "api", "groupeventstatus"]],
+            [["change_groupeventstatus", "eventboard", "groupeventstatus"]],
+        ),
     ],
 )
 def test_rewrite_permission_natural_keys(before, after):

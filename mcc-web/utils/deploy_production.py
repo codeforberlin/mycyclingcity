@@ -213,7 +213,8 @@ def run_command(
     cwd: Optional[Path] = None,
     check: bool = True,
     capture_output: bool = False,
-    python_exe: Optional[str] = None
+    python_exe: Optional[str] = None,
+    timeout: Optional[float] = None,
 ) -> Tuple[int, str, str]:
     """
     Run a shell command and return the result.
@@ -238,7 +239,8 @@ def run_command(
             cwd=cwd,
             capture_output=capture_output,
             text=True,
-            check=check
+            check=check,
+            timeout=timeout,
         )
         stdout = result.stdout if capture_output else ""
         stderr = result.stderr if capture_output else ""
@@ -247,6 +249,33 @@ def run_command(
         if capture_output:
             return e.returncode, e.stdout or "", e.stderr or ""
         raise
+
+
+def install_python_dependencies(project_dir: Path, python_exe: str) -> bool:
+    """Sync venv packages from requirements.txt (psycopg, channels-redis, …)."""
+    requirements = project_dir / "requirements.txt"
+    if not requirements.is_file():
+        print_warning(f"requirements.txt not found: {requirements}")
+        return True
+
+    print_info("Installing Python dependencies from requirements.txt...")
+    try:
+        exit_code, stdout, stderr = run_command(
+            [python_exe, "-m", "pip", "install", "-r", str(requirements)],
+            cwd=project_dir,
+            check=False,
+            capture_output=True,
+            timeout=600,
+        )
+        if exit_code == 0:
+            print_success("Python dependencies installed")
+            return True
+        combined = (stderr or stdout or "").strip()
+        print_error(f"pip install failed: {combined[-2000:]}")
+        return False
+    except Exception as exc:
+        print_error(f"pip install failed: {exc}")
+        return False
 
 
 def check_django_environment(project_dir: Path, python_exe: Optional[str] = None) -> bool:
@@ -330,49 +359,36 @@ def check_django_environment(project_dir: Path, python_exe: Optional[str] = None
         return False
 
 
-def backup_database(project_dir: Path, db_path: Path, backup_dir: Optional[Path] = None) -> Optional[Path]:
+def backup_database(project_dir: Path, python_exe: Optional[str] = None) -> Optional[Path]:
     """
-    Create a backup of the database before migration.
-    
-    Args:
-        project_dir: Project root directory
-        db_path: Path to the database file
-        backup_dir: Directory for backups (default: project_dir/backups)
-    
-    Returns:
-        Path to the backup file, or None if backup failed or not needed
+    Create a database backup before migration (SQLite copy or PostgreSQL pg_dump).
     """
-    if not db_path.exists():
-        print_info("No existing database found - skipping backup")
+    if python_exe is None:
+        python_exe = get_python_executable(project_dir)
+    backup_script = project_dir / "utils" / "backup_database.py"
+    if not backup_script.is_file():
+        print_error(f"Backup script not found: {backup_script}")
         return None
-    
-    if backup_dir is None:
-        # Prüfe ob wir in Produktion sind
-        if '/data/appl/mcc' in str(project_dir) or os.environ.get('MCC_ENV') == 'production':
-            backup_dir = Path('/data/var/mcc/backups/database')
-        else:
-            # Entwicklung: lokales Verzeichnis (konsistent mit data/ Struktur)
-            backup_dir = project_dir / 'data' / 'backups' / 'database'
-    
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    backup_filename = f"db_backup_{timestamp}.sqlite3"
-    backup_path = backup_dir / backup_filename
-    
     try:
-        print_info(f"Creating database backup: {backup_path}")
-        shutil.copy2(db_path, backup_path)
-        
-        # Also backup WAL and SHM files if they exist
-        wal_path = Path(str(db_path) + '-wal')
-        shm_path = Path(str(db_path) + '-shm')
-        
-        if wal_path.exists():
-            shutil.copy2(wal_path, backup_dir / f"{backup_filename}-wal")
-        if shm_path.exists():
-            shutil.copy2(shm_path, backup_dir / f"{backup_filename}-shm")
-        
+        print_info("Creating database backup (engine-specific)...")
+        exit_code, stdout, stderr = run_command(
+            [
+                python_exe,
+                str(backup_script),
+                "--project-dir",
+                str(project_dir),
+                "--keep-days",
+                "0",
+                "--print-path",
+            ],
+            cwd=project_dir,
+            check=False,
+            capture_output=True,
+        )
+        if exit_code != 0:
+            print_error(f"Failed to create database backup: {stderr or stdout}")
+            return None
+        backup_path = Path(stdout.strip().splitlines()[-1])
         print_success(f"Database backed up to {backup_path}")
         return backup_path
     except Exception as e:
@@ -381,45 +397,29 @@ def backup_database(project_dir: Path, db_path: Path, backup_dir: Optional[Path]
 
 
 def check_database_exists(project_dir: Path, python_exe: Optional[str] = None) -> bool:
-    """
-    Check if database file exists.
-    
-    Args:
-        project_dir: Project root directory
-        python_exe: Python executable to use
-    
-    Returns:
-        True if database exists, False otherwise
-    """
+    """True when SQLite file exists or PostgreSQL is reachable."""
     try:
         if python_exe is None:
             python_exe = get_python_executable(project_dir)
-        
-        # Use Python to check database existence
-        # Clear sys.path to avoid conflicts with old installations
         check_script = f"""
 import os
 import sys
 from pathlib import Path
-# Clear sys.path and only keep the current project directory
-# This prevents conflicts with old installations at /data/games/mcc/mcc-web
 project_dir = Path('{project_dir}').resolve()
 sys.path = [str(project_dir)] + [p for p in sys.path if '/data/games/mcc' not in p and str(project_dir) not in p]
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 import django
 django.setup()
-from django.conf import settings
-db_path = Path(settings.DATABASES['default']['NAME'])
-print('EXISTS' if db_path.exists() else 'NOT_EXISTS')
+from utils.backup_database import database_is_ready
+print('EXISTS' if database_is_ready(project_dir) else 'NOT_EXISTS')
 """
         exit_code, stdout, stderr = run_command(
-            [python_exe, '-c', check_script],
+            [python_exe, "-c", check_script],
             cwd=project_dir,
             check=False,
-            capture_output=True
+            capture_output=True,
         )
-        
-        if exit_code == 0 and 'EXISTS' in stdout:
+        if exit_code == 0 and "EXISTS" in stdout:
             return True
         return False
     except Exception:
@@ -627,7 +627,7 @@ def sync_luanti_mod(project_dir: Path) -> bool:
 
 
 def link_luanti_mods(project_dir: Path) -> bool:
-    """Create symlinks under games/mycyclingcity/mods -> mcc-web/luanti_mod."""
+    """Deploy mods into games/mycyclingcity/mods (copy prod, symlink DEV)."""
     script = project_dir / "scripts" / "link_luanti_mods.sh"
     if not script.is_file():
         print_warning(f"Luanti mod linker missing: {script}")
@@ -906,6 +906,7 @@ def deploy(
     fake_initial: bool = False,
     skip_luanti_mods: bool = False,
     skip_luanti_mod_sync: bool = False,
+    skip_pip_install: bool = False,
 ) -> bool:
     """
     Main deployment function.
@@ -944,8 +945,17 @@ def deploy(
         print_error(str(e))
         return False
     
-    # Step 1: Check Django environment
-    print_step(1, 6, "Checking Django environment")
+    # Step 1: Python dependencies (psycopg, redis, …)
+    print_step(1, 10, "Installing Python dependencies")
+    if not skip_pip_install:
+        if not install_python_dependencies(project_dir, python_exe):
+            print_error("Dependency install failed — fix pip output above and retry")
+            return False
+    else:
+        print_info("Skipping pip install (--skip-pip-install)")
+
+    # Step 2: Check Django environment
+    print_step(2, 10, "Checking Django environment")
     if not check_django_environment(project_dir, python_exe=python_exe):
         print_error("\n" + "="*60)
         print_error("Django environment check failed!")
@@ -970,41 +980,14 @@ def deploy(
         return False
     
     # Step 2: Database backup
-    print_step(2, 6, "Database backup")
+    print_step(3, 10, "Database backup")
     db_exists = check_database_exists(project_dir, python_exe=python_exe)
     
     if db_exists and not skip_backup:
         try:
-            # Get database path using Python
-            # Clear sys.path to avoid conflicts with old installations
-            get_db_path_script = f"""
-import os
-import sys
-from pathlib import Path
-# Clear sys.path and only keep the current project directory
-# This prevents conflicts with old installations at /data/games/mcc/mcc-web
-project_dir = Path('{project_dir}').resolve()
-sys.path = [str(project_dir)] + [p for p in sys.path if '/data/games/mcc' not in p and str(project_dir) not in p]
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
-import django
-django.setup()
-from django.conf import settings
-print(settings.DATABASES['default']['NAME'])
-"""
-            exit_code, stdout, stderr = run_command(
-                [python_exe, '-c', get_db_path_script],
-                cwd=project_dir,
-                check=False,
-                capture_output=True
-            )
-            
-            if exit_code == 0:
-                db_path = Path(stdout.strip())
-                backup_path = backup_database(project_dir, db_path)
-                if backup_path is None and db_exists:
-                    print_warning("Backup failed, but continuing...")
-            else:
-                print_warning(f"Could not determine database path: {stderr}")
+            backup_path = backup_database(project_dir, python_exe=python_exe)
+            if backup_path is None and db_exists:
+                print_warning("Backup failed, but continuing...")
         except Exception as e:
             print_warning(f"Could not create backup: {e}")
             response = input("Continue without backup? (yes/no): ")
@@ -1017,14 +1000,14 @@ print(settings.DATABASES['default']['NAME'])
         print_info("No existing database - initial deployment")
     
     # Step 3: Run migrations
-    print_step(3, 6, "Running database migrations")
+    print_step(4, 10, "Running database migrations")
     if not run_migrations(project_dir, fake_initial=fake_initial, python_exe=python_exe):
         print_error("Migration failed - deployment aborted")
         return False
     sync_preset_auth_groups(project_dir, python_exe=python_exe)
 
     # Step 4: Collect static files
-    print_step(4, 6, "Collecting static files")
+    print_step(5, 10, "Collecting static files")
     if not skip_static:
         if not collect_static_files(project_dir, clear=clear_static, python_exe=python_exe):
             print_error("Static file collection failed - deployment aborted")
@@ -1033,31 +1016,31 @@ print(settings.DATABASES['default']['NAME'])
         print_info("Skipping static file collection (--skip-static flag)")
     
     # Step 5: Ensure media directories
-    print_step(5, 7, "Ensuring media directories")
+    print_step(6, 10, "Ensuring media directories")
     ensure_media_directories(project_dir, python_exe=python_exe)  # Non-critical, don't fail on error
     
     # Step 6: Compile messages
-    print_step(6, 7, "Compiling translation messages")
+    print_step(7, 10, "Compiling translation messages")
     if not skip_compilemessages:
         compile_messages(project_dir, python_exe=python_exe)  # Non-critical, don't fail on error
     else:
         print_info("Skipping message compilation (--skip-compilemessages flag)")
     
     # Step 7: Luanti mods — files to mcc-web/luanti_mod, symlinks in game mods dir
-    print_step(7, 9, "Syncing Luanti mod files from NAS dev")
+    print_step(8, 10, "Syncing Luanti mod files from NAS dev")
     if skip_luanti_mods or skip_luanti_mod_sync:
         print_info("Skipping Luanti mod file sync")
     else:
         sync_luanti_mod(project_dir)  # non-critical
 
-    print_step(8, 9, "Linking Luanti mods (game symlinks)")
+    print_step(9, 10, "Linking Luanti mods (game symlinks)")
     if skip_luanti_mods:
         print_info("Skipping Luanti mod symlinks (--skip-luanti-mods flag)")
     else:
         link_luanti_mods(project_dir)  # non-critical
 
     # Step 9: Validate deployment
-    print_step(9, 9, "Validating deployment")
+    print_step(10, 10, "Validating deployment")
     if not validate_deployment(project_dir, python_exe=python_exe):
         print_warning("Validation had issues, but deployment completed")
 
@@ -1146,6 +1129,12 @@ Examples:
         help='Skip rsync of luanti_mod from NAS dev (still link symlinks unless --skip-luanti-mods)',
     )
 
+    parser.add_argument(
+        '--skip-pip-install',
+        action='store_true',
+        help='Skip pip install -r requirements.txt',
+    )
+
     args = parser.parse_args()
     
     # Default to project root
@@ -1175,6 +1164,7 @@ Examples:
             fake_initial=args.fake_initial,
             skip_luanti_mods=args.skip_luanti_mods,
             skip_luanti_mod_sync=args.skip_luanti_mod_sync,
+            skip_pip_install=args.skip_pip_install,
         )
         return 0 if success else 1
     except KeyboardInterrupt:

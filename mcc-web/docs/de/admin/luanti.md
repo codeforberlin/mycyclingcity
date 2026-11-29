@@ -182,7 +182,7 @@ Mod-Pfad im Repo: `mcc-web/luanti_mod/mcc_bridge/`
 
 Deploy:
 
-Produktion: Mod-**Dateien** unter `/data/appl/mcc/mcc-web/luanti_mod/` (rsync via `scripts/sync_luanti_mod.sh`). Spielverzeichnis: nur Symlinks (`link_luanti_mods.sh`).
+Produktion: Mod-**Dateien** unter `/data/appl/mcc/mcc-web/luanti_mod/` (rsync via `scripts/sync_luanti_mod.sh`). Spielverzeichnis: **`link_luanti_mods.sh` kopiert** nach `games/mycyclingcity/mods/` (Default auf Prod), kein Symlink auf `mcc-web-1.x.y`.
 
 ```bash
 MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/sync_luanti_mod.sh
@@ -191,15 +191,11 @@ MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/link_luanti_mo
 
 Manuell (nur falls nötig):
 
-```bash
-ln -sfn /data/appl/mcc/mcc-web/luanti_mod/mcc_bridge /data/games/mcc/luanti/games/mycyclingcity/mods/mcc_bridge
-```
-
-In `minetest.conf`:
+In `minetest.conf` (Prod: `scripts/minetest_prod.conf`, Gunicorn **8001**):
 
 ```
 secure.http_mods = mcc_bridge
-mcc_bridge.base_url = http://127.0.0.1:8000
+mcc_bridge.base_url = http://127.0.0.1:8001
 mcc_bridge.server_id = luanti-1
 mcc_bridge.shared_secret = <gleich wie MCC_LUANTI_HTTP_SHARED_SECRET>
 ```
@@ -223,7 +219,7 @@ Config-Pull: `GET/POST /api/luanti/station/config/` mit Header `X-Station-Key`.
 
 ## Spiel mycyclingcity
 
-Das Spiel liegt unter `/data/games/mcc/luanti/games/mycyclingcity`, nicht im Git. Basis-Mods (`default`, `stairs`, `wool`, `doors`, `walls`, `beds`, `vessels`, `xpanes`, `worldedit`, `areas`) sind Kopien. `mcc_bridge`, `mcc_plan` und `mcc_texture_painter` sind Symlinks auf `mcc-web/luanti_mod/` (`link_luanti_mods.sh`). `mcc_migrator` liegt nur während der Umstellung unter `worlds/<kopie>/worldmods/` (nicht im Spiel `mycyclingcity`).
+Das Spiel liegt unter `/data/games/mcc/luanti/games/mycyclingcity`, nicht im Git. Basis-Mods (`default`, `stairs`, `wool`, `doors`, `walls`, `beds`, `vessels`, `xpanes`, `worldedit`, `areas`) sind Kopien. `mcc_bridge`, `mcc_plan` und `mcc_texture_painter` werden per Deploy ins Spielverzeichnis kopiert (`link_luanti_mods.sh`, Modus `copy`). Dev optional Symlink: `MCC_LUANTI_MODS_DEPLOY_MODE=symlink`. `mcc_migrator` liegt nur während der Umstellung unter `worlds/<kopie>/worldmods/` (nicht im Spiel `mycyclingcity`).
 
 Die Zielwelt ist `/data/games/mcc/luanti/worlds/mycyclingcity_prod`. Anlegen einmalig: `world.mt` wie unten, dann kurz `luantiserver --world …/mycyclingcity_prod --config …/scripts/minetest_prod.conf` starten (legt `map.sqlite` an). Start im Betrieb:
 

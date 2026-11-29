@@ -105,7 +105,7 @@ This checklist ensures that all important aspects for a professional production 
 ### 14. Documentation
 - [ ] Deployment process documented
 - [ ] Rollback procedure documented
-- [ ] Backup restoration documented
+- [ ] Backup restoration documented (`docs/de/admin/database_backup_restore.md`)
 - [ ] Support contact information documented
 
 ## Emergency Procedures

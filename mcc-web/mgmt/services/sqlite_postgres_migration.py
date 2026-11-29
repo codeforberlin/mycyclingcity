@@ -36,12 +36,19 @@ from django.db import connection
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_delete, pre_save
 
 # Models removed from Django state but still referenced in SQLite dumps / admin log.
+# api → eventboard table renames (migration 0012); SQLite dumps still use api.* in permissions.
 PERMISSION_MODEL_REMAP: dict[tuple[str, str], tuple[str, str]] = {
     ("api", "event"): ("eventboard", "event"),
+    ("api", "eventhistory"): ("eventboard", "eventhistory"),
+    ("api", "groupeventstatus"): ("eventboard", "groupeventstatus"),
+    ("api", "leafgroupeventcontribution"): ("eventboard", "leafgroupeventcontribution"),
 }
 
 HISTORICAL_CONTENT_TYPES: tuple[tuple[str, str], ...] = (
     ("api", "event"),
+    ("api", "eventhistory"),
+    ("api", "groupeventstatus"),
+    ("api", "leafgroupeventcontribution"),
     ("mgmt", "applicationlog"),
     ("game", "session"),
 )
@@ -49,7 +56,13 @@ HISTORICAL_CONTENT_TYPES: tuple[tuple[str, str], ...] = (
 DUMP_EXCLUDES = ("contenttypes", "auth.permission", "sessions")
 
 VERIFY_SKIP_TABLES = frozenset(
-    {"django_migrations", "django_content_type", "auth_permission"}
+    {
+        "django_migrations",
+        "django_content_type",
+        "auth_permission",
+        # SQLite may list duplicate api+eventboard rows per logical perm after remap; semantics checked separately.
+        "auth_group_permissions",
+    }
 )
 
 
@@ -168,10 +181,9 @@ def append_sqlite_sessions(objects: list[dict[str, Any]], sqlite_path: Path) -> 
     return len(rows)
 
 
-def clean_fixture_objects(
-    objects: list[dict[str, Any]], sqlite_path: Path
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    stats = defaultdict(int)
+def sanitize_fixture_permissions(objects: list[dict[str, Any]]) -> int:
+    """Rewrite api→eventboard permission natural keys on auth groups/users (idempotent)."""
+    rewritten = 0
     for obj in objects:
         fields = obj.get("fields", {})
         for name in ("permissions", "user_permissions"):
@@ -180,7 +192,15 @@ def clean_fixture_objects(
             updated, changed = rewrite_permission_natural_keys(fields[name])
             if changed:
                 fields[name] = updated
-                stats["permission_lists_rewritten"] += 1
+                rewritten += 1
+    return rewritten
+
+
+def clean_fixture_objects(
+    objects: list[dict[str, Any]], sqlite_path: Path
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    stats = defaultdict(int)
+    stats["permission_lists_rewritten"] = sanitize_fixture_permissions(objects)
     stats["sessions_appended"] = append_sqlite_sessions(objects, sqlite_path)
     stats["fixture_objects"] = len(objects)
     return objects, dict(stats)
@@ -295,9 +315,16 @@ def deferred_postgres_foreign_keys():
 
 
 def load_fixture_into_postgres(fixture_path: Path) -> None:
-    with deferred_postgres_foreign_keys():
-        with mute_model_signals():
-            call_command("loaddata", str(fixture_path), verbosity=1)
+    objects = read_fixture(fixture_path)
+    sanitize_fixture_permissions(objects)
+    tmp_path = fixture_path.with_name(f"{fixture_path.stem}.sanitized{fixture_path.suffix}")
+    write_fixture(objects, tmp_path)
+    try:
+        with deferred_postgres_foreign_keys():
+            with mute_model_signals():
+                call_command("loaddata", str(tmp_path), verbosity=1)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def sqlite_table_counts(sqlite_path: Path) -> dict[str, int]:
@@ -366,8 +393,9 @@ def verify_semantic(sqlite_path: Path) -> dict[str, Any]:
         JOIN django_content_type ct ON ct.id = p.content_type_id
         """
     ):
-        if (app, model) == ("api", "event"):
-            app, model = "eventboard", "event"
+        replacement = PERMISSION_MODEL_REMAP.get((app, model))
+        if replacement is not None:
+            app, model = replacement
         src_perms.add((name, app, model, code))
 
     dst_perms: set[tuple[str, str, str, str]] = set()
@@ -376,14 +404,24 @@ def verify_semantic(sqlite_path: Path) -> dict[str, Any]:
             ct = perm.content_type
             dst_perms.add((group.name, ct.app_label, ct.model, perm.codename))
 
-    admin_ok = False
-    if User.objects.filter(username="admin", is_superuser=True, is_staff=True, is_active=True).exists():
-        src_hash = con.execute(
-            "SELECT password FROM auth_user WHERE username = ?", ("admin",)
-        ).fetchone()
-        if src_hash:
-            dst_hash = User.objects.get(username="admin").password
-            admin_ok = src_hash[0] == dst_hash
+    admin_ok = True
+    superusers = con.execute(
+        "SELECT username, password FROM auth_user WHERE is_superuser=1 ORDER BY username"
+    ).fetchall()
+    for username, src_hash in superusers:
+        try:
+            dst_user = User.objects.get(username=username)
+        except User.DoesNotExist:
+            admin_ok = False
+            break
+        if not (
+            dst_user.is_superuser
+            and dst_user.is_staff
+            and dst_user.is_active
+            and dst_user.password == src_hash
+        ):
+            admin_ok = False
+            break
 
     return {
         "ok": (
@@ -409,13 +447,13 @@ def run_full_import(
     source_fixture: Path | None = None,
     skip_verify: bool = False,
 ) -> dict[str, Any]:
-    assert_postgresql_target()
     if not sqlite_path.is_file():
         raise MigrationVerificationError(f"SQLite database not found: {sqlite_path}")
 
     result: dict[str, Any] = {"sqlite_path": str(sqlite_path), "fixture_path": str(fixture_path)}
 
     if load_only:
+        assert_postgresql_target()
         if not fixture_path.is_file():
             raise MigrationVerificationError(f"Fixture not found: {fixture_path}")
         result["prepare_stats"] = {"fixture_objects": len(read_fixture(fixture_path))}
@@ -429,6 +467,7 @@ def run_full_import(
         result["phase"] = "prepare_only"
         return result
 
+    assert_postgresql_target()
     reset_public_schema()
     result["historical_content_types"] = ensure_historical_content_types()
     load_fixture_into_postgres(fixture_path)

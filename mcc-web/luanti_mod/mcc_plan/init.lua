@@ -66,6 +66,13 @@ local function bridge_mod()
     return rawget(_G, "mcc_bridge")
 end
 
+local function bridge_sync_inventory(player)
+    local bridge = bridge_mod()
+    if bridge and bridge.sync_player_inventory_now then
+        bridge.sync_player_inventory_now(player)
+    end
+end
+
 local function plan_world_name()
     local bridge = bridge_mod()
     if bridge and bridge.mcc_world_name then
@@ -757,6 +764,8 @@ local function give_item_to_player(placer, stack)
             core.add_item(pos, left)
         end
     end
+    -- Programmatic add_item does not fire on_player_inventory_action; push to Django.
+    bridge_sync_inventory(placer)
 end
 
 -- Mineclonia/Luanti HUD wraps long infotext — keep one line (~40 chars typical usable width).
@@ -951,13 +960,7 @@ function mcc_plan.remove_hologram_at(pos, digger, opts)
         if not stack then
             stack = ItemStack(shop_target .. " 1")
         end
-        local inv = digger:get_inventory()
-        if inv then
-            local left = inv:add_item("main", stack)
-            if not left:is_empty() then
-                core.add_item(pos, left)
-            end
-        end
+        give_item_to_player(digger, stack)
     end
     if register_api then
         local pname = digger and digger:is_player() and digger:get_player_name() or nil
@@ -1851,13 +1854,6 @@ local function send_status_to_chat(name)
         core.chat_send_player(name, line .. " · Auto-Umw.: " .. auto_st)
     end)
     return true, "Planung: " .. st .. " · Auto-Umw.: " .. auto_st .. " — Zoneninfo …"
-end
-
-local function bridge_sync_inventory(player)
-    local bridge = bridge_mod()
-    if bridge and bridge.sync_player_inventory_now then
-        bridge.sync_player_inventory_now(player)
-    end
 end
 
 --- Remove plan-meta stacks from main inventory. mode: "wield", "all", or stack count limit for "all".

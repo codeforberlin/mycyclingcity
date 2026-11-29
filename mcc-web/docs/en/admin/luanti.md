@@ -163,24 +163,18 @@ Repo path: `mcc-web/luanti_mod/mcc_bridge/`
 
 Deploy:
 
-Production: mod **files** at `/data/appl/mcc/mcc-web/luanti_mod/` (`sync_luanti_mod.sh`). Game dir: symlinks only (`link_luanti_mods.sh`).
+Production: mod **files** at `/data/appl/mcc/mcc-web/luanti_mod/` (`sync_luanti_mod.sh`). Game dir: **`link_luanti_mods.sh` copies** into `games/mycyclingcity/mods/` (prod default).
 
 ```bash
 MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/sync_luanti_mod.sh
 MCC_WEB_DIR=/data/appl/mcc/mcc-web /data/appl/mcc/mcc-web/scripts/link_luanti_mods.sh
 ```
 
-Manual (only if needed):
-
-```bash
-ln -sfn /data/appl/mcc/mcc-web/luanti_mod/mcc_bridge /data/games/mcc/luanti/games/mycyclingcity/mods/mcc_bridge
-```
-
-In `minetest.conf`:
+In `minetest.conf` (prod: `scripts/minetest_prod.conf`, Gunicorn **8001**):
 
 ```
 secure.http_mods = mcc_bridge
-mcc_bridge.base_url = http://127.0.0.1:8000
+mcc_bridge.base_url = http://127.0.0.1:8001
 mcc_bridge.server_id = luanti-1
 mcc_bridge.shared_secret = <same as MCC_LUANTI_HTTP_SHARED_SECRET>
 ```
@@ -213,7 +207,7 @@ Config pull: `GET/POST /api/luanti/station/config/` with header `X-Station-Key`.
 
 ## Game mycyclingcity
 
-The game lives at `/data/games/mcc/luanti/games/mycyclingcity`, not in git. Base mods (`default`, `stairs`, `wool`, `doors`, `walls`, `beds`, `vessels`, `xpanes`, `worldedit`, `areas`) are copies. `mcc_bridge`, `mcc_plan`, and `mcc_texture_painter` are symlinks to `mcc-web/luanti_mod/` (`link_luanti_mods.sh`). `mcc_migrator` lives only under `worlds/<copy>/worldmods/` during conversion (not in the `mycyclingcity` game tree).
+The game lives at `/data/games/mcc/luanti/games/mycyclingcity`, not in git. Base mods (`default`, `stairs`, `wool`, `doors`, `walls`, `beds`, `vessels`, `xpanes`, `worldedit`, `areas`) are copies. `mcc_bridge`, `mcc_plan`, and `mcc_texture_painter` are copied into the game tree on deploy (`link_luanti_mods.sh`, mode `copy`). Dev optional symlink: `MCC_LUANTI_MODS_DEPLOY_MODE=symlink`. `mcc_migrator` lives only under `worlds/<copy>/worldmods/` during conversion (not in the `mycyclingcity` game tree).
 
 The target world is `/data/games/mcc/luanti/worlds/mycyclingcity_prod`. Create once: `world.mt` as below, then run `luantiserver --world …/mycyclingcity_prod --config …/scripts/minetest_prod.conf` briefly (creates `map.sqlite`). Normal start:
 

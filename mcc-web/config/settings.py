@@ -428,6 +428,10 @@ MCC_SCHEDULER_RUN_RETENTION_DAYS = config(
 MCC_SCHEDULER_RUN_MAX_PER_JOB = config(
     'MCC_SCHEDULER_RUN_MAX_PER_JOB', default=50, cast=int
 )
+# run_backup_mcc in Docker: only local pg_dump/SQLite (SSH/rsync via host cron as mccweb).
+MCC_BACKUP_CONTAINER_LOCAL_ONLY = config(
+    'MCC_BACKUP_CONTAINER_LOCAL_ONLY', default=True, cast=bool
+)
 # Shell job executables must resolve under one of these roots (defense in depth).
 MCC_SCHEDULER_SHELL_ROOTS = [
     BASE_DIR,
@@ -743,10 +747,14 @@ MCC_LUANTI_BIN_NAME = config('MCC_LUANTI_BIN_NAME', default='luantiserver')
 MCC_LUANTI_STOP_WAIT = config('MCC_LUANTI_STOP_WAIT', default=30, cast=int)
 # Luanti Admin start/stop: host script, or compose_host (chroot on host from web container).
 MCC_LUANTI_CONTROL_BACKEND = config('MCC_LUANTI_CONTROL_BACKEND', default='auto')
-MCC_LUANTI_HOST_MCC_WEB = config('MCC_LUANTI_HOST_MCC_WEB', default='')
+MCC_LUANTI_HOST_MCC_WEB = config(
+    'MCC_LUANTI_HOST_MCC_WEB',
+    default='/data/appl/mcc/mcc-web' if str(DATA_DIR) == '/data/var/mcc' else '',
+)
 MCC_LUANTI_CHROOT_IMAGE = config('MCC_LUANTI_CHROOT_IMAGE', default='debian:bookworm-slim')
 MCC_LUANTI_DOCKER_PRIVILEGED = config('MCC_LUANTI_DOCKER_PRIVILEGED', default=True, cast=bool)
-MCC_LUANTI_HOST_RUN_USER = config('MCC_LUANTI_HOST_RUN_USER', default='roland')
+# Host account for Luanti Control via compose chroot (runuser). Empty: use process env / getpass (mcc-docker sets id -un).
+MCC_LUANTI_HOST_RUN_USER = config('MCC_LUANTI_HOST_RUN_USER', default='')
 # On session start, push this city preset (DB-editable; default Tag/daytime world state).
 MCC_LUANTI_SESSION_BOOTSTRAP_ENABLED = config(
     'MCC_LUANTI_SESSION_BOOTSTRAP_ENABLED', default=True, cast=bool

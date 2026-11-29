@@ -14,6 +14,7 @@ Luanti server control backends for Admin GUI.
 
 from __future__ import annotations
 
+import getpass
 import os
 import shlex
 import subprocess
@@ -63,21 +64,28 @@ def _path_from_findmnt(bind_target: Path) -> Path | None:
 
 
 def _host_mcc_web_dir() -> Path | None:
-    override = getattr(settings, "MCC_LUANTI_HOST_MCC_WEB", "") or ""
+    """Host path to mcc-web for chroot luanti_server.sh (not in-container /app)."""
+    override = (getattr(settings, "MCC_LUANTI_HOST_MCC_WEB", "") or "").strip()
     if override:
         return Path(override)
+
     base = Path(settings.BASE_DIR)
-    if not (base / "scripts" / "luanti_server.sh").is_file():
-        return None
     from_findmnt = _path_from_findmnt(base)
     if from_findmnt is not None:
         return from_findmnt
-    app_dir = getattr(settings, "APP_DIR", None) or os.environ.get("MCC_APP_DIR", "")
-    if app_dir:
-        return Path(app_dir) / "mcc-web"
+
+    # Prod web image: CODE_DIR is /app; host checkout is outside the container.
     if Path("/.dockerenv").exists():
         return Path("/data/appl/mcc/mcc-web")
-    if "/data/appl/mcc" in str(base):
+
+    app_dir = Path(getattr(settings, "APP_DIR", "") or "")
+    # Only /data/appl/mcc + symlink mcc-web — not APP_DIR=/app + "mcc-web".
+    if app_dir.parts and str(app_dir).startswith("/data/appl/mcc"):
+        host_web = app_dir / "mcc-web"
+        if (host_web / "scripts" / "luanti_server.sh").is_file():
+            return host_web
+
+    if (base / "scripts" / "luanti_server.sh").is_file():
         return base
     return None
 
@@ -171,6 +179,17 @@ def _compose_host_env_file() -> Path | None:
     return None
 
 
+def luanti_host_run_user() -> str:
+    """POSIX user on the host for runuser inside chroot (cbm-srv1: mccweb, not a fixed dev name)."""
+    explicit = str(getattr(settings, "MCC_LUANTI_HOST_RUN_USER", "") or "").strip()
+    if explicit:
+        return explicit
+    from_env = os.environ.get("MCC_LUANTI_HOST_RUN_USER", "").strip()
+    if from_env:
+        return from_env
+    return getpass.getuser()
+
+
 def _compose_host_inner(action: str, host_web: Path, host_script: Path) -> str:
     exports = _luanti_env_inline()
     skip_prepare = " MCC_LUANTI_SKIP_PREPARE=1" if action in ("stop", "restart") else ""
@@ -186,7 +205,7 @@ def _compose_exec_luanti_cmd(action: str) -> list[str] | None:
     if host_web is None:
         return None
     host_script = host_web / "scripts" / "luanti_server.sh"
-    run_user = str(getattr(settings, "MCC_LUANTI_HOST_RUN_USER", "roland") or "roland")
+    run_user = luanti_host_run_user()
     inner = _compose_host_inner(action, host_web, host_script)
     return [
         *_compose_prefix(),
@@ -218,7 +237,7 @@ def _compose_host_docker_cmd(action: str) -> list[str] | None:
         return None
     docker_bin = getattr(settings, "MCC_DOCKER_BIN", "docker")
     image = getattr(settings, "MCC_LUANTI_CHROOT_IMAGE", "debian:bookworm-slim")
-    run_user = str(getattr(settings, "MCC_LUANTI_HOST_RUN_USER", "roland") or "roland")
+    run_user = luanti_host_run_user()
     inner = _compose_host_inner(action, host_web, host_script)
     privileged = bool(getattr(settings, "MCC_LUANTI_DOCKER_PRIVILEGED", True))
     cmd: list[str] = [docker_bin, "run", "--rm"]

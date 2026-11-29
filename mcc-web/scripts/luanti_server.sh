@@ -167,7 +167,7 @@ link_game_mods_from_deploy() {
     local linker="$PROJECT_DIR/scripts/link_luanti_mods.sh"
     if [ -f "$linker" ]; then
         MCC_WEB_DIR="$PROJECT_DIR" bash "$linker" || {
-            echo "Warning: Luanti mod symlinks not updated (see link_luanti_mods.sh)" >&2
+            echo "Warning: Luanti game mods not updated (see link_luanti_mods.sh)" >&2
         }
     fi
 }
@@ -232,11 +232,9 @@ start_server() {
     # Proper daemonize when started from short-lived Docker helper (Admin / compose_host).
     if [ "${MCC_LUANTI_START_DETACH:-}" = "setsid" ]; then
         if command -v start-stop-daemon >/dev/null 2>&1; then
-            start-stop-daemon --start --background --oknodo --quiet \
-                --pidfile "$PIDFILE" --make-pidfile \
-                --chdir "$SERVER_DIR" \
-                --output "$LOG_FILE" --error "$LOG_FILE" \
-                --exec "$bin" -- --world "$world_path" --config "$CONFIG_FILE"
+            # procps/debian: -O redirects stdout+stderr (--error is not supported).
+            start-stop-daemon -S -b -o -q -m -p "$PIDFILE" -d "$SERVER_DIR" -O "$LOG_FILE" \
+                -x "$bin" -- --world "$world_path" --config "$CONFIG_FILE"
         else
             nohup "$bin" --world "$world_path" --config "$CONFIG_FILE" \
                 </dev/null >>"$LOG_FILE" 2>&1 &
