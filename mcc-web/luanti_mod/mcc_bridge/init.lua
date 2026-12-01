@@ -929,6 +929,10 @@ local function apply_bridge_commands(commands)
                 local msg = tostring(cmd.message or "")
                 if msg ~= "" then
                     core.chat_send_player(pname, msg)
+                    core.log(
+                        "action",
+                        "[mcc_bridge] CHAT_PLAYER player=" .. pname .. " len=" .. tostring(#msg)
+                    )
                 end
             elseif t == "VERIFY_PLAN_GHOST_SHOP" then
                 local names = cmd.item_names

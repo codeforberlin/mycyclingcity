@@ -378,6 +378,75 @@ def set_session_mode(session: LuantiSession, new_mode: str, *, save_inventory=No
     return session
 
 
+def remaining_session_minutes(session: LuantiSession) -> int:
+    """Ceiling of minutes left until ends_at (at least 1 while session is still active)."""
+    if session.ends_at is None:
+        return 0
+    now = timezone.now()
+    if session.ends_at <= now:
+        return 0
+    remaining = max(0, int((session.ends_at - now).total_seconds()))
+    return max(1, (remaining + 59) // 60)
+
+
+def _push_session_player_chat(session: LuantiSession, message: str) -> None:
+    try:
+        from luanti.consumers import LuantiEventConsumer
+
+        msg = (message or "").strip()
+        if not msg:
+            return
+        LuantiEventConsumer.push_to_all_sync(
+            {
+                "type": "CHAT_PLAYER",
+                "player": session.login_name,
+                "message": msg,
+            }
+        )
+    except Exception:
+        pass
+
+
+def _push_session_extended_chat(session: LuantiSession, *, added_minutes: int) -> None:
+    rem = remaining_session_minutes(session)
+    _push_session_player_chat(
+        session,
+        (
+            f"Session verlängert (+{added_minutes} Min.) — noch ca. {rem} Minuten."
+            f" / Session extended (+{added_minutes} min) — ~{rem} min left."
+        ),
+    )
+
+
+def _push_session_reduced_chat(session: LuantiSession, *, subtracted_minutes: int) -> None:
+    rem = remaining_session_minutes(session)
+    _push_session_player_chat(
+        session,
+        (
+            f"Session verkürzt (−{subtracted_minutes} Min.) — noch ca. {rem} Minuten."
+            f" / Session shortened (−{subtracted_minutes} min) — ~{rem} min left."
+        ),
+    )
+
+
+def _push_session_paused_chat(session: LuantiSession) -> None:
+    remaining = session.remaining_seconds
+    if remaining is None:
+        _push_session_player_chat(
+            session,
+            "Session pausiert — Spielzeit steht. / Session paused — timer frozen.",
+        )
+        return
+    rem_min = max(1, (int(remaining) + 59) // 60)
+    _push_session_player_chat(
+        session,
+        (
+            f"Session pausiert — noch ca. {rem_min} Minuten, wenn fortgesetzt."
+            f" / Session paused — ~{rem_min} min left when resumed."
+        ),
+    )
+
+
 def extend_session(session: LuantiSession, minutes: int | None = None) -> LuantiSession:
     if session.status != LuantiSession.STATUS_ACTIVE:
         raise SessionError("not_active")
@@ -401,6 +470,9 @@ def extend_session(session: LuantiSession, minutes: int | None = None) -> Luanti
     session.duration_minutes = remaining
     session.end_warning_sent_at = None
     session.save(update_fields=["ends_at", "duration_minutes", "end_warning_sent_at"])
+    effective_add = max(1, int((new_end - base).total_seconds() // 60))
+    if effective_add > 0:
+        _push_session_extended_chat(session, added_minutes=effective_add)
     return session
 
 
@@ -415,6 +487,7 @@ def reduce_session(session: LuantiSession, minutes: int | None = None) -> Luanti
         sub = account_time_step_minutes(session.account)
     sub = max(1, int(sub))
     now = timezone.now()
+    old_end = session.ends_at
     new_end = session.ends_at - timedelta(minutes=sub)
     lo, _ = account_duration_bounds(session.account)
     # Remaining floor: at least 1 minute, or account min if still above start+min... 
@@ -435,6 +508,9 @@ def reduce_session(session: LuantiSession, minutes: int | None = None) -> Luanti
     session.duration_minutes = remaining
     session.end_warning_sent_at = None
     session.save(update_fields=["ends_at", "duration_minutes", "end_warning_sent_at"])
+    effective_sub = max(1, int((old_end - new_end).total_seconds() // 60))
+    if effective_sub > 0:
+        _push_session_reduced_chat(session, subtracted_minutes=effective_sub)
     return session
 
 
@@ -455,6 +531,7 @@ def pause_session(session: LuantiSession) -> LuantiSession:
     session.save(
         update_fields=["status", "paused_at", "remaining_seconds", "ends_at"]
     )
+    _push_session_paused_chat(session)
     return session
 
 

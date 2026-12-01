@@ -49,6 +49,7 @@ def test_heartbeat_drains_queued_city_preset(api_client, settings):
     from luanti.consumers import LuantiEventConsumer
     from luanti.models import LuantiPendingCommand
 
+    LuantiEventConsumer.connections.clear()
     assert LuantiEventConsumer.push_to_all_sync(
         {"type": "RUN_CITY_PRESET", "slug": "daytime", "steps": [{"op": "set_time", "value": 6000}]}
     ) == 1
@@ -64,6 +65,34 @@ def test_heartbeat_drains_queued_city_preset(api_client, settings):
     assert len(data["commands"]) == 1
     assert data["commands"][0]["slug"] == "daytime"
     assert LuantiPendingCommand.objects.filter(delivered_at__isnull=True).count() == 0
+
+
+@pytest.mark.django_db
+@override_settings(
+    MCC_LUANTI_HTTP_SHARED_SECRET="test-secret",
+    MCC_LUANTI_ALLOWED_SERVER_IDS=["luanti-1"],
+)
+def test_push_to_all_enqueues_even_with_ws_connection(db):
+    """mcc_bridge polls commands via HTTP; WS must not skip the DB queue."""
+    from luanti.consumers import LuantiEventConsumer
+    from luanti.models import LuantiPendingCommand
+
+    class _FakeConsumer:
+        def send_json(self, _msg):
+            return None
+
+    LuantiEventConsumer.connections.clear()
+    LuantiPendingCommand.objects.all().delete()
+    LuantiEventConsumer.connections["luanti-1"] = _FakeConsumer()
+    try:
+        assert LuantiEventConsumer.push_to_all_sync(
+            {"type": "CHAT_PLAYER", "player": "Kid1", "message": "Session verlängert."}
+        ) == 1
+        pending = LuantiPendingCommand.objects.filter(delivered_at__isnull=True)
+        assert pending.count() == 1
+        assert pending.first().payload.get("type") == "CHAT_PLAYER"
+    finally:
+        LuantiEventConsumer.connections.clear()
 
 
 @pytest.mark.django_db

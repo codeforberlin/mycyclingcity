@@ -323,6 +323,57 @@ def test_extend_clears_end_warning(account):
 
 
 @pytest.mark.django_db
+def test_extend_notifies_player_via_bridge(account, monkeypatch):
+    session = start_session(account=account, duration=20)
+    pushed = []
+
+    def _push(msg):
+        pushed.append(msg)
+        return 1
+
+    monkeypatch.setattr("luanti.consumers.LuantiEventConsumer.push_to_all_sync", _push)
+    extend_session(session, minutes=5)
+    assert len(pushed) == 1
+    assert pushed[0]["type"] == "CHAT_PLAYER"
+    assert pushed[0]["player"] == account.login_name
+    assert "+5 Min." in pushed[0]["message"]
+    assert "noch ca." in pushed[0]["message"]
+
+
+@pytest.mark.django_db
+def test_reduce_notifies_player_via_bridge(account, monkeypatch):
+    session = start_session(account=account, duration=30)
+    pushed = []
+
+    def _push(msg):
+        pushed.append(msg)
+        return 1
+
+    monkeypatch.setattr("luanti.consumers.LuantiEventConsumer.push_to_all_sync", _push)
+    reduce_session(session, minutes=5)
+    assert len(pushed) == 1
+    assert pushed[0]["type"] == "CHAT_PLAYER"
+    assert "−5 Min." in pushed[0]["message"] or "-5 Min." in pushed[0]["message"]
+    assert "noch ca." in pushed[0]["message"]
+
+
+@pytest.mark.django_db
+def test_pause_notifies_player_via_bridge(account, monkeypatch):
+    session = start_session(account=account, duration=25)
+    pushed = []
+
+    def _push(msg):
+        pushed.append(msg)
+        return 1
+
+    monkeypatch.setattr("luanti.consumers.LuantiEventConsumer.push_to_all_sync", _push)
+    pause_session(session)
+    assert len(pushed) == 1
+    assert pushed[0]["type"] == "CHAT_PLAYER"
+    assert "pausiert" in pushed[0]["message"].lower() or "paused" in pushed[0]["message"].lower()
+
+
+@pytest.mark.django_db
 def test_config_fallback_bounds(db):
     cfg = LuantiIntegrationConfig.get_config()
     cfg.session_min_minutes = 7

@@ -99,20 +99,19 @@ class LuantiEventConsumer(AsyncJsonWebsocketConsumer):
 
     @classmethod
     def push_to_all_sync(cls, message: dict) -> int:
-        """Push to WS bridges; if none connected, enqueue for HTTP poll."""
-        count = 0
+        """Enqueue for HTTP heartbeat (mcc_bridge). Optionally mirror over live WS."""
+        from luanti.services.command_queue import enqueue_command
+
+        msg = message if isinstance(message, dict) else {"raw": message}
+        enqueue_command(msg)
+        ws_count = 0
         for server_id, consumer in list(cls.connections.items()):
             try:
                 from asgiref.sync import async_to_sync
 
-                async_to_sync(consumer.send_json)(message)
-                count += 1
+                async_to_sync(consumer.send_json)(msg)
+                ws_count += 1
             except Exception as exc:
                 logger.warning("luanti ws push failed server=%s error=%s", server_id, exc)
-        if count == 0:
-            from luanti.services.command_queue import enqueue_command
-
-            enqueue_command(message if isinstance(message, dict) else {"raw": message})
-            # Treat queued delivery as success so Admin shows a positive result.
-            return 1
-        return count
+        # mcc_bridge delivers commands only via /heartbeat/ poll — queue is authoritative.
+        return max(ws_count, 1)
