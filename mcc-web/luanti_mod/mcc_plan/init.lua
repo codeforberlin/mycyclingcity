@@ -1487,27 +1487,55 @@ local function require_plan_session(name)
     return true
 end
 
-local function plan_wield_hud_text(stack)
-    if not stack or stack:is_empty() or not mcc_plan.stack_has_plan_meta(stack) then
+local function wield_stack_display_label(stack)
+    if not stack or stack:is_empty() then
         return ""
     end
     local meta = stack:get_meta()
-    if not meta then
+    if meta then
+        local display = tostring(meta:get_string("mcc_shop_display_name") or ""):match("^%s*(.-)%s*$") or ""
+        if display ~= "" then
+            return display
+        end
+        local desc = meta:get_string("description")
+        if desc and desc ~= "" then
+            return (tostring(desc):match("^([^\n]+)") or desc)
+        end
+    end
+    local def = core.registered_items[stack:get_name()]
+    if def and def.description and def.description ~= "" then
+        return (tostring(def.description):match("^([^\n]+)") or def.description)
+    end
+    return plan_stack_short_label(stack:get_name())
+end
+
+local function plan_wield_hud_text(name, stack)
+    if not stack or stack:is_empty() then
         return ""
     end
-    local display = tostring(meta:get_string("mcc_shop_display_name") or ""):match("^%s*(.-)%s*$") or ""
-    if display == "" then
-        local target = meta:get_string("mcc_target_name")
-        if target == "" then
-            target = stack:get_name()
+    if mcc_plan.stack_has_plan_meta(stack) then
+        local meta = stack:get_meta()
+        if not meta then
+            return ""
         end
-        display = plan_stack_short_label(target)
+        local display = tostring(meta:get_string("mcc_shop_display_name") or ""):match("^%s*(.-)%s*$") or ""
+        if display == "" then
+            local target = meta:get_string("mcc_target_name")
+            if target == "" then
+                target = stack:get_name()
+            end
+            display = plan_stack_short_label(target)
+        end
+        local velos = meta:get_string("mcc_buy_price_velos")
+        if velos == "" then
+            velos = "?"
+        end
+        return string.format("Plan: %s · Umwandlung %s Velos", display, velos)
     end
-    local velos = meta:get_string("mcc_buy_price_velos")
-    if velos == "" then
-        velos = "?"
+    if get_stored_mode(name) == "build" then
+        return wield_stack_display_label(stack)
     end
-    return string.format("Plan: %s · Umwandlung %s Velos", display, velos)
+    return ""
 end
 
 local function remove_wield_hud(name, player)
@@ -1525,7 +1553,7 @@ function mcc_plan.refresh_wield_hud(name)
         remove_wield_hud(name, player)
         return
     end
-    local text = plan_wield_hud_text(player:get_wielded_item())
+    local text = plan_wield_hud_text(name, player:get_wielded_item())
     if text == "" then
         remove_wield_hud(name, player)
         return
