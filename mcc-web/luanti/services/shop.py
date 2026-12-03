@@ -112,6 +112,14 @@ def _normalize_stack_meta(raw: dict | None) -> dict:
     return out
 
 
+def bulk_set_shop_buy_price_velos(*, queryset, buy_price_velos: int) -> int:
+    """Set buy_price_velos on selected shop items (admin bulk action)."""
+    price = max(1, int(buy_price_velos or 1))
+    if not queryset.exists():
+        return 0
+    return queryset.update(buy_price_velos=price)
+
+
 def purchase_grant_meta(
     *,
     wallet: Group,

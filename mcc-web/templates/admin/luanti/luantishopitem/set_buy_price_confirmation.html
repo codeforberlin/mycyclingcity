@@ -1,0 +1,59 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block title %}{{ title }}{% endblock %}
+
+{% block content %}
+<h1>{{ title }}</h1>
+
+<p>
+  {% blocktrans count counter=selected_count %}
+  Ein Artikel erhält einen neuen Kaufpreis.
+  {% plural %}
+  {{ counter }} Artikel erhalten einen neuen Kaufpreis.
+  {% endblocktrans %}
+</p>
+
+{% if queryset %}
+<ul style="max-height: 14rem; overflow: auto; margin: 1rem 0; padding-left: 1.25rem;">
+  {% for obj in queryset %}
+  <li>
+    <code>{{ obj.item_name }}</code> — {{ obj.category }}
+    <span class="muted">({% trans "aktuell" %}: {{ obj.buy_price_velos }} {% trans "Velos" %})</span>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<form method="post">
+  {% csrf_token %}
+  <input type="hidden" name="post" value="yes">
+  <input type="hidden" name="action" value="{{ admin_action_name }}">
+  <input type="hidden" name="select_across" value="{{ select_across }}">
+  <input type="hidden" name="index" value="{{ index }}">
+  {% for obj in queryset %}
+  <input type="hidden" name="{{ action_checkbox_name }}" value="{{ obj.pk }}">
+  {% endfor %}
+
+  <fieldset class="module aligned" style="margin: 1rem 0;">
+    <div class="form-row">
+      <label for="id_buy_price_velos">{% trans "Neuer Kaufpreis (Velos)" %}:</label>
+      <input
+        type="number"
+        name="buy_price_velos"
+        id="id_buy_price_velos"
+        min="1"
+        step="1"
+        required
+        value="5"
+        style="max-width: 8rem;"
+      >
+    </div>
+  </fieldset>
+
+  <div class="submit-row" style="margin-top: 1rem;">
+    <input type="submit" class="default" value="{% trans "Preis setzen" %}">
+    <a href="{{ cancel_url }}" class="button cancel-link" style="margin-left: 0.5rem;">{% trans "Abbrechen" %}</a>
+  </div>
+</form>
+{% endblock %}

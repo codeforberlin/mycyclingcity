@@ -20,6 +20,7 @@ from luanti.services.shop_plan_ghost import (
     plan_ghost_hint_for_item_name,
     plan_ghost_hint_html,
 )
+from luanti.services.shop import bulk_set_shop_buy_price_velos
 from luanti.services.shop_icon import registry_item_map
 
 from luanti.models import (
@@ -365,7 +366,7 @@ class LuantiShopItemAdmin(admin.ModelAdmin):
         "sort_order",
     )
     list_filter = ("enabled", "category", RegistryPlaceDigListFilter)
-    actions = ("action_move_to_category",)
+    actions = ("action_set_buy_price_velos", "action_move_to_category")
     inlines = [LuantiShopItemLabelInline]
     readonly_fields = ("admin_plan_ghost_readonly", "admin_registry_place_dig_readonly")
     search_fields = (
@@ -481,6 +482,53 @@ class LuantiShopItemAdmin(admin.ModelAdmin):
         if "admin_registry_place_dig_readonly" not in fields:
             fields.append("admin_registry_place_dig_readonly")
         return fields
+
+    @admin.action(description=_("Kaufpreis (Velos) setzen…"))
+    def action_set_buy_price_velos(self, request, queryset):
+        """Bulk set buy_price_velos for filtered/selected shop items."""
+        changelist_url = reverse("admin:luanti_luantishopitem_changelist")
+        if request.POST.get("post") != "yes":
+            context = {
+                **self.admin_site.each_context(request),
+                "title": _("Kaufpreis für Shop-Artikel setzen"),
+                "queryset": queryset,
+                "selected_count": queryset.count(),
+                "action_checkbox_name": ACTION_CHECKBOX_NAME,
+                "admin_action_name": self.action_set_buy_price_velos.__name__,
+                "select_across": request.POST.get("select_across", "0"),
+                "index": request.POST.get("index", "0"),
+                "cancel_url": changelist_url,
+            }
+            return TemplateResponse(
+                request,
+                "admin/luanti/luantishopitem/set_buy_price_confirmation.html",
+                context,
+            )
+
+        raw_price = (request.POST.get("buy_price_velos") or "").strip()
+        if not raw_price.isdigit():
+            self.message_user(
+                request,
+                _("Ungültiger Kaufpreis — bitte eine ganze Zahl ≥ 1 eingeben."),
+                level=messages.ERROR,
+            )
+            return HttpResponseRedirect(changelist_url)
+        price = max(1, int(raw_price))
+        updated = bulk_set_shop_buy_price_velos(queryset=queryset, buy_price_velos=price)
+        if updated:
+            self.message_user(
+                request,
+                _("%(n)s Artikel auf %(price)s Velos gesetzt.")
+                % {"n": updated, "price": price},
+                messages.SUCCESS,
+            )
+        else:
+            self.message_user(
+                request,
+                _("Keine Artikel ausgewählt."),
+                level=messages.WARNING,
+            )
+        return HttpResponseRedirect(changelist_url)
 
     @admin.action(description=_("In andere Kategorie verschieben…"))
     def action_move_to_category(self, request, queryset):
