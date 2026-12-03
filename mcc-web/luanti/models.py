@@ -670,7 +670,31 @@ class LuantiRegisteredItem(models.Model):
     )
     description = models.CharField(max_length=256, blank=True, verbose_name=_("Beschreibung"))
     kind = models.CharField(max_length=16, default="item", verbose_name=_("Art"))
+    registry_type = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        verbose_name=_("Registry-Typ"),
+        help_text=_("Luanti def.type (node, craft, tool)."),
+    )
     drawtype = models.CharField(max_length=32, blank=True, verbose_name=_("Drawtype"))
+    raw_groups = models.JSONField(default=dict, blank=True, verbose_name=_("Dig-Gruppen"))
+    diggable = models.BooleanField(
+        null=True,
+        blank=True,
+        verbose_name=_("Diggable (Registry)"),
+        help_text=_("Rohwert def.diggable; nur für Nodes."),
+    )
+    is_placeable = models.BooleanField(
+        default=False,
+        verbose_name=_("Platzierbar"),
+        help_text=_("Node und nicht not_in_creative_inventory (Creative-Placement)."),
+    )
+    is_diggable = models.BooleanField(
+        default=False,
+        verbose_name=_("Mit Hand abbaubar"),
+        help_text=_("Abgeleitet aus Dig-Gruppen und Spielerhand (:)."),
+    )
     inventory_image = models.CharField(max_length=128, blank=True, verbose_name=_("Inventarbild"))
     wield_image = models.CharField(max_length=128, blank=True, verbose_name=_("Wield-Bild"))
     not_in_creative_inventory = models.BooleanField(

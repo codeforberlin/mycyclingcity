@@ -154,18 +154,19 @@ python utils/deploy_production.py --skip-compilemessages
 
 The deployment script performs the following steps in order:
 
-1. **Environment Check**: Validates Django environment
-2. **Database Backup**: Creates backup of existing database (if exists)
-   - Backups are stored in `backups/` directory
-   - Includes database file and WAL/SHM files
-   - Timestamped: `db_backup_YYYYMMDD_HHMMSS.sqlite3`
-3. **Database Migration**: Runs Django migrations
-   - Initializes database if it doesn't exist
-   - Updates schema if database exists
-4. **Static Files**: Collects static files using `collectstatic`
-   - Required for production (Apache serves from `staticfiles/`)
-5. **Translations**: Uses pre-compiled translation files (`.mo`) from the archive. If missing, compiles them as fallback (`.po` → `.mo`)
-6. **Validation**: Performs basic validation checks
+1. **Python dependencies**: `pip install -r requirements.txt` (host venv)
+2. **Django environment check**
+3. **Docker infrastructure**: `mcc-docker.sh start` for **postgres** and **redis** (when `docker-compose.yml` is present)
+4. **Database backup** (PostgreSQL `pg_dump` or SQLite file, depending on config)
+5. **Migrations** including `setup_luanti_preset_groups`
+6. **Static files** (`collectstatic`)
+7. **Media directories**
+8. **Translations** (`compilemessages`, optional)
+9. **Luanti mod sync**
+10. **Luanti game-directory symlinks**
+11. **Docker application**: full stack `start` and **restart** of **web**/**asgi**
+12. **Luanti game server**: `luanti_server.sh restart`
+13. **Validation**
 
 ### Safety Features
 
@@ -184,6 +185,10 @@ The deployment script performs the following steps in order:
 | `--skip-compilemessages` | Skip translation compilation |
 | `--clear-static` | Clear existing static files before collecting |
 | `--fake-initial` | Mark initial migrations as applied without running |
+| `--skip-docker` | Skip Docker steps (host only; then run `mcc-web.sh restart` manually) |
+| `--docker-build` | Run `mcc-docker.sh build` before start (prod without bind-mount) |
+| `--skip-luanti-mods` | Skip mod sync and symlinks |
+| `--skip-luanti-server-restart` | Skip `luanti_server.sh restart` |
 
 ## Complete Deployment Workflow
 
@@ -214,22 +219,18 @@ ln -s mcc-web-* mcc-web
 # 4. Navigate to application directory
 cd mcc-web
 
-# 5. Activate virtual environment (located outside the software)
-source /data/appl/mcc/venv/bin/activate
+# 5. Run deployment script (venv Python; required after every release unpack)
+# From 1.8.x: pip install, Docker postgres/redis, migrate, static, Luanti mod sync,
+# mcc-docker.sh start/restart (web/asgi), luanti_server.sh restart
+cd /data/appl/mcc/mcc-web
+/data/appl/mcc/venv/bin/python utils/deploy_production.py
 
-# 6. Install/update dependencies (if needed)
-pip install -r requirements.txt
+# Production without code bind-mount (e.g. cbm-srv1): rebuild images
+# /data/appl/mcc/venv/bin/python utils/deploy_production.py --docker-build
 
-# 7. Run deployment script (includes Luanti mod symlinks)
-python utils/deploy_production.py
-
-# 8. Start application server (script)
-# Minecraft workers/server are no longer started here (game runtime: Luanti).
-/data/appl/mcc/mcc-web/scripts/mcc-web.sh start
-
-# 9. Luanti (after mod changes in the archive): restart game server
-# `mcc-web.sh stop` also stops Luanti (session save); start remains separate:
-/data/appl/mcc/mcc-web/scripts/luanti_server.sh restart
+# Host Gunicorn only (no Docker):
+# /data/appl/mcc/venv/bin/python utils/deploy_production.py --skip-docker
+# ./scripts/mcc-web.sh restart
 ```
 
 ### Luanti mods

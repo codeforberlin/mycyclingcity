@@ -177,6 +177,7 @@ mcc_bridge.debug_logf = function(channel, fmt, ...)
 end
 
 local mod_availability = dofile(modpath .. "/mod_availability.lua")
+local registry_export = dofile(modpath .. "/registry_export.lua")
 mcc_bridge.has_plan_mod = mod_availability.has_plan_mod
 mcc_bridge.has_texture_painter_mod = mod_availability.has_texture_painter_mod
 mcc_bridge.plan_api = mod_availability.plan_api
@@ -1019,7 +1020,6 @@ local function apply_bridge_commands(commands)
                         local drawtype = ""
                         local inventory_image = ""
                         local wield_image = ""
-                        local not_in_creative = false
                         if type(def) == "table" then
                             if def.description then
                                 desc = tostring(def.description):gsub("\n", " "):sub(1, 200)
@@ -1033,25 +1033,22 @@ local function apply_bridge_commands(commands)
                             if def.wield_image then
                                 wield_image = tostring(def.wield_image):sub(1, 128)
                             end
-                            local groups = def.groups
-                            if type(groups) == "table" then
-                                local nic = groups.not_in_creative_inventory
-                                if type(nic) == "number" and nic >= 1 then
-                                    not_in_creative = true
-                                elseif nic == true then
-                                    not_in_creative = true
-                                end
-                            end
                         end
+                        local extra = registry_export.registry_row_extra(name, def, kind)
                         local plan_ghost_status, plan_ghost_detail = plan_ghost_for_kind(name, kind)
                         batch[#batch + 1] = {
                             name = name,
                             description = desc,
                             kind = kind,
+                            type = extra.type,
                             drawtype = drawtype,
                             inventory_image = inventory_image,
                             wield_image = wield_image,
-                            not_in_creative_inventory = not_in_creative,
+                            not_in_creative_inventory = extra.not_in_creative_inventory,
+                            groups = extra.groups,
+                            diggable = extra.diggable,
+                            is_placeable = extra.is_placeable,
+                            is_diggable = extra.is_diggable,
                             plan_ghost_status = plan_ghost_status,
                             plan_ghost_detail = plan_ghost_detail,
                         }

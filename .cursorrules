@@ -74,15 +74,32 @@ This is a **Mono-Repo** containing two main sub-projects:
 - **Build Environments**: `heltec_wifi_lora_32_V3`, `heltec_wifi_lora_32_V2`, `wemos_d1_mini32`, `test_mode`, `native`
 
 ### Python/Django
-- **Virtual Environment (canonical)**: `/data/appl/mcc/venv` — **always** use this venv for Django/`mcc-web` on this workstation (not `mcc-web/venv`, not ad-hoc `python3` from PATH unless the user explicitly requests another interpreter).
-  - Examples: `/data/appl/mcc/venv/bin/python`, `/data/appl/mcc/venv/bin/pytest`, `source /data/appl/mcc/venv/bin/activate`
-  - Covers: local PROD under `/data/appl/mcc/mcc-web`, NAS dev tree checks (`migrate`, `pytest`, `utils/deploy_production.py`), and Gunicorn workers (same venv).
-- **Project Path**: `/data/appl/mcc/mcc-web` (production; often a symlink to a versioned dir)
-- **Development Path**: `mcc-web/` (relative to repo root)
+- **Virtual Environment (canonical)**: `/data/appl/mcc/venv` — use for host-side ops (migrate on host, `deploy_production.py`, one-off `manage.py` against `127.0.0.1` Postgres). Not for running Gunicorn/Daphne on the host in DEV.
+  - Examples: `/data/appl/mcc/venv/bin/python`, `source /data/appl/mcc/venv/bin/activate`
+- **Project Path**: `/data/appl/mcc/mcc-web` (deployed tree; often a symlink to a versioned dir)
+- **Development Path**: `mcc-web/` (relative to repo root; Compose bind-mounts this tree to `/app` in containers)
 - **Settings (source of truth for app config)**: `mcc-web/config/settings.py`
 - **Secrets / env-diff only**: `.env` via `python-decouple`
   - Production: `/data/appl/mcc/.env`
-  - Development: `mcc-web/.env`
+  - Development: `mcc-web/.env` (Compose); full secrets for containers also via mount `/data/appl/mcc/.env`
+
+### DEV runtime: Docker Compose (CRITICAL, from 2025-12-02)
+
+On the dev workstation, **mcc-web is always run in Docker containers** — not via host `runserver` or `scripts/mcc-web.sh` Gunicorn.
+
+| Service | Container | Role |
+|---------|-----------|------|
+| `web` | `mcc-web-web-1` | **Gunicorn** `:8001` → app code from bind-mount `mcc-web/` → `/app` |
+| `asgi` | `mcc-web-asgi-1` | Daphne `:8002` (Luanti/Minecraft WebSockets) |
+| `postgres` | `mcc-web-postgres-1` | PostgreSQL (`127.0.0.1:5432`) |
+| `redis` | `mcc-web-redis-1` | Redis |
+| `luanti-host` | sidecar | privileged host bridge for Luanti start/stop |
+
+- **Stack control**: `mcc-web/scripts/mcc-docker.sh` (`start` \| `stop` \| `restart` \| `status` \| `logs` \| `manage` …)
+- **After code/template/Python deploy on DEV**: `./scripts/mcc-docker.sh restart` (or `start` if stopped). Prefer **restart** over `reload` (SIGHUP) when templates or in-process caches must be fresh.
+- **Do not** start host Gunicorn on `:8001` in DEV (port conflict with the `web` container).
+- **Luanti game server** remains on the **host** (`scripts/luanti_server.sh`); mod deploy via `deploy_production.py` / `sync_luanti_mod.sh` unchanged.
+- **In-container Django**: `./scripts/mcc-docker.sh manage <command>` (e.g. `migrate`, `shell`) when the app context must match Gunicorn (`POSTGRES_HOST=postgres`, container env).
 
 ### Deployment hosts & agent access
 
@@ -132,7 +149,7 @@ This project prioritizes hardware compatibility. When making changes:
 
 ### Testing
 - **ESP32**: Run `pio test -e native` for unit tests
-- **Django**: Run `pytest api/tests/` or `make test` in `mcc-web/`
+- **Django (DEV)**: PostgreSQL test DB `test_mcc` — Postgres from Compose (`docker compose up -d postgres`). Run `./scripts/run_pytest.sh` or `pytest` from `mcc-web/` (host venv OK; DB at `127.0.0.1:5432`). Optional: `./scripts/mcc-docker.sh manage pytest …` if you need exact container env.
 - **CI/CD**: GitHub Actions workflows for automated testing
 
 ## File Organization
@@ -155,24 +172,36 @@ pio device monitor                  # Open serial monitor
 pio test -e native                  # Run unit tests
 ```
 
-### Django Development
+### Django Development (DEV — Docker)
 ```bash
 cd mcc-web
-/data/appl/mcc/venv/bin/python manage.py runserver   # Dev server
-/data/appl/mcc/venv/bin/pytest api/tests/            # Tests (or luanti/tests/, etc.)
-/data/appl/mcc/venv/bin/python manage.py migrate    # Migrations
+./scripts/mcc-docker.sh start          # postgres, redis, web (Gunicorn), asgi
+./scripts/mcc-docker.sh status
+./scripts/mcc-docker.sh restart        # after code changes
+./scripts/mcc-docker.sh manage migrate
+./scripts/run_pytest.sh [paths]        # host pytest vs Compose Postgres
 ```
 
-### Production deploy (`mcc-web`) — Gunicorn (CRITICAL)
+### Deploy (`mcc-web`) — Gunicorn (CRITICAL)
 
-After syncing or deploying **`mcc-web`** to production (e.g. `/data/appl/mcc/mcc-web` / versioned dir), **always perform a full Gunicorn restart** — do **not** rely on `reload` (SIGHUP) alone. Templates, Python code, and in-process caches must be picked up reliably.
+Distinguish **DEV (Docker)** vs **host/cbm-srv1 (classic Gunicorn)**:
+
+**DEV (this workstation, Compose):** after rsync/sync or editing under `mcc-web/`, restart app containers:
 
 ```bash
-/data/appl/mcc/mcc-web/scripts/mcc-web.sh restart
+cd mcc-web && ./scripts/mcc-docker.sh restart
 ```
 
-Use `status` to verify afterward. Optional: run `/data/appl/mcc/venv/bin/python utils/deploy_production.py` from the production tree before restart (migrate, backup).
+**Production / versioned tree** (`/data/appl/mcc/mcc-web`): after unpacking a release tarball, run **one** script from the deployed tree (includes Docker + Luanti when `docker-compose.yml` is present):
 
-**Luanti Lua/mod changes** (`mcc-web/luanti_mod/` in NAS dev; PROD: rsync to `/data/appl/mcc/mcc-web/luanti_mod` via `scripts/sync_luanti_mod.sh` / `deploy_production.py`; game dir `/data/games/mcc/luanti/mods/` symlinks only via `link_luanti_mods.sh`) require **`luanti_server.sh restart`**, not Gunicorn.
+```bash
+cd /data/appl/mcc/mcc-web && /data/appl/mcc/venv/bin/python utils/deploy_production.py
+```
 
-When the user asks to **deploy** web changes, include this restart in the same turn unless they explicitly forbid it.
+Use `--docker-build` on hosts without a dev bind-mount (e.g. cbm-srv1). Host-only Gunicorn: `--skip-docker` then `./scripts/mcc-web.sh restart`.
+
+On DEV with Docker, quick code picks up via **`mcc-docker.sh restart`** after NAS rsync; full release flow still uses `deploy_production.py` (host migrate against `127.0.0.1` Postgres).
+
+**Luanti Lua/mod changes** (`mcc-web/luanti_mod/` in NAS dev; PROD: rsync via `deploy_production.py`; game dir `/data/games/mcc/luanti/mods/` via `link_luanti_mods.sh`) — `deploy_production.py` runs **`luanti_server.sh restart`** unless `--skip-luanti-server-restart`.
+
+When the user asks to **deploy** web changes on DEV, include **`mcc-docker.sh restart`** in the same turn unless they explicitly forbid it.

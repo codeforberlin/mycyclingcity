@@ -362,6 +362,24 @@
     </form>
     <form method="post" style="margin-bottom:12px;">
       {% csrf_token %}
+      <input type="hidden" name="action" value="check_shop_place_dig">
+      <input type="hidden" name="q" value="{{ registry_query }}">
+      <input type="hidden" name="mod" value="{{ registry_mod }}">
+      <input type="hidden" name="only_missing" value="{% if registry_only_missing %}1{% else %}0{% endif %}">
+      <p class="muted" style="margin:0 0 0.5rem;">
+        {% trans "Nach Registry-Update (Bridge-Heartbeat, wenige Sekunden warten): aktive Shop-Artikel gegen Platzieren, Hand-Abbau und Abbau-Werkzeug in der Registry prüfen." %}
+      </p>
+      <div class="reg-filter-check" style="margin-bottom:0.5rem;">
+        <label>
+          <input type="hidden" name="check_all_shop" value="0">
+          <input type="checkbox" name="check_all_shop" value="1">
+          {% trans "Auch deaktivierte Shop-Artikel prüfen" %}
+        </label>
+      </div>
+      <button type="submit">{% trans "Shop-Artikel: Platzieren &amp; Abbau prüfen" %}</button>
+    </form>
+    <form method="post" style="margin-bottom:12px;">
+      {% csrf_token %}
       <input type="hidden" name="action" value="verify_plan_ghost_shop">
       <input type="hidden" name="q" value="{{ registry_query }}">
       <input type="hidden" name="mod" value="{{ registry_mod }}">

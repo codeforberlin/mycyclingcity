@@ -33,8 +33,8 @@ test-clean:
 	python manage.py reset_mileage_data --confirm
 
 test-pytest:
-	@echo "Running tests with pytest..."
-	pytest api/tests/ --verbose
+	@echo "Running tests with pytest (PostgreSQL — start: docker compose up -d postgres)..."
+	pytest --verbose
 
 test-coverage:
 	@echo "Running tests with coverage..."

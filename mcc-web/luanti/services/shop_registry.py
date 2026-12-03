@@ -20,6 +20,30 @@ def registry_count() -> int:
     return LuantiRegisteredItem.objects.count()
 
 
+def normalize_raw_groups(raw: object) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, val in raw.items():
+        if not isinstance(key, str):
+            continue
+        if isinstance(val, bool):
+            if val:
+                out[key] = 1
+        elif isinstance(val, (int, float)):
+            out[key] = int(val)
+    return out
+
+
+def _parse_diggable(raw: dict) -> bool | None:
+    if "diggable" not in raw:
+        return None
+    val = raw.get("diggable")
+    if val is None:
+        return None
+    return bool(val)
+
+
 @transaction.atomic
 def replace_registry_items(
     items: list[dict],
@@ -47,6 +71,11 @@ def replace_registry_items(
         inventory_image = str(raw.get("inventory_image") or "")[:128]
         wield_image = str(raw.get("wield_image") or "")[:128]
         not_in_creative = bool(raw.get("not_in_creative_inventory"))
+        registry_type = str(raw.get("type") or raw.get("registry_type") or "")[:16]
+        raw_groups = normalize_raw_groups(raw.get("groups"))
+        diggable = _parse_diggable(raw)
+        is_placeable = bool(raw.get("is_placeable"))
+        is_diggable = bool(raw.get("is_diggable"))
         plan_ghost = str(raw.get("plan_ghost_status") or "").strip()[:16]
         if plan_ghost not in VALID_PLAN_GHOST_STATUSES:
             plan_ghost = ""
@@ -54,10 +83,15 @@ def replace_registry_items(
         defaults = {
             "description": desc,
             "kind": kind,
+            "registry_type": registry_type,
             "drawtype": drawtype,
             "inventory_image": inventory_image,
             "wield_image": wield_image,
             "not_in_creative_inventory": not_in_creative,
+            "raw_groups": raw_groups,
+            "diggable": diggable,
+            "is_placeable": is_placeable,
+            "is_diggable": is_diggable,
             "updated_at": now,
         }
         if plan_ghost:

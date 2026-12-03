@@ -1349,6 +1349,20 @@ def luanti_shop_ops(request):
             else:
                 messages.warning(request, _("Bridge nicht erreichbar / kein Dump eingeordnet."))
             return _luanti_shop_ops_redirect(request)
+        if action == "check_shop_place_dig":
+            from luanti.services.shop_item_check import (
+                collect_shop_item_check,
+                post_shop_item_check_messages,
+            )
+
+            enabled_only = (request.POST.get("check_all_shop") or "") != "1"
+            result = collect_shop_item_check(enabled_only=enabled_only)
+            post_shop_item_check_messages(
+                request,
+                result,
+                enabled_only=enabled_only,
+            )
+            return _luanti_shop_ops_redirect(request)
         if action == "verify_plan_ghost_shop":
             sent, n_items = request_plan_ghost_verify_shop()
             if sent:

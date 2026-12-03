@@ -297,7 +297,37 @@ start() {
     # shellcheck disable=SC2086
     compose up -d $STACK_SERVICES
     echo -e "${GREEN}✓ Stack started${NC}"
-    status
+    # deploy_production.py starts postgres+redis only before migrate; do not fail on missing web
+    if [[ " $STACK_SERVICES " == *" web "* ]]; then
+        status
+    else
+        echo -e "${BLUE}Compose project (directory: $COMPOSE_DIR)${NC}"
+        compose ps
+        echo ""
+        echo -e "${GREEN}✓ Started: $STACK_SERVICES (web status check skipped)${NC}"
+        log_line "INFO" "start ok (web not in STACK_SERVICES)"
+    fi
+}
+
+wait_infra() {
+    require_compose
+    local max_wait="${MCC_DOCKER_INFRA_WAIT_SEC:-120}"
+    local deadline=$((SECONDS + max_wait))
+    echo -e "${BLUE}Waiting for PostgreSQL (max ${max_wait}s)...${NC}"
+    log_line "INFO" "wait_infra start (max ${max_wait}s)"
+    while (( SECONDS < deadline )); do
+        if compose ps --status running --services postgres 2>/dev/null | grep -qx postgres; then
+            if compose exec -T postgres pg_isready -q 2>/dev/null; then
+                echo -e "${GREEN}✓ PostgreSQL is ready${NC}"
+                log_line "INFO" "postgres ready"
+                return 0
+            fi
+        fi
+        sleep 2
+    done
+    echo -e "${RED}✗ PostgreSQL not ready within ${max_wait}s${NC}" >&2
+    log_line "ERROR" "postgres wait timeout"
+    return 1
 }
 
 stop() {
@@ -442,6 +472,7 @@ usage() {
     echo "  logs -f [SERVICE]  Follow logs"
     echo "  run ARGS            docker compose run (with compose.env + prod override on cbm-srv1)"
     echo "  manage ARGS         python manage.py in web (exec if running, else compose run --no-deps)"
+    echo "  wait-infra          Wait until postgres accepts connections (deploy / cold start)"
     echo "  restore-db ARGS     DB restore (utils/restore_database.py) via compose run — web must be stopped"
     echo ""
     echo "Environment:"
@@ -466,6 +497,9 @@ case "${1:-}" in
         ;;
     start)
         start
+        ;;
+    wait-infra)
+        wait_infra
         ;;
     stop)
         if [[ "${2:-}" == "all" ]]; then

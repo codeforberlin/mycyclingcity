@@ -10,12 +10,17 @@
 Production deployment script for MCC-Web application.
 
 This script handles:
+- Docker infrastructure (PostgreSQL / Redis) and app containers (web / asgi)
 - Database backup (before migration)
 - Database initialization or migration
 - Static files collection
 - Translation compilation
+- Luanti mod sync and game server restart
 - Safety checks and validations
 """
+
+# Total numbered steps printed by deploy() (keep in sync with print_step calls).
+DEPLOY_STEP_COUNT = 13
 
 import os
 import sys
@@ -62,6 +67,39 @@ def print_step(step: int, total: int, message: str) -> None:
     print(f"\n{Colors.BOLD}[{step}/{total}]{Colors.RESET} {message}")
 
 
+# Stale checkout paths that must not shadow the active project on sys.path.
+_LEGACY_DJANGO_PATH_PREFIXES = ("/data/games/mcc/mcc-web",)
+
+
+def _quote_for_python_single_quoted(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def django_subprocess_sys_path_snippet(project_dir: Path) -> str:
+    """
+    Python source for ``python -c`` helpers: pin project_dir, drop legacy trees only.
+
+    Do not filter paths containing ``project_dir`` — that removes venv site-packages
+    under ``<project_dir>/venv/``.
+    """
+    proj = _quote_for_python_single_quoted(str(project_dir.resolve()))
+    legacy_repr = ", ".join(repr(p) for p in _LEGACY_DJANGO_PATH_PREFIXES)
+    return f"""
+project_dir = Path('{proj}').resolve()
+_legacy = ({legacy_repr},)
+
+def _is_legacy_sys_path(entry):
+    if not entry:
+        return False
+    return any(entry == leg or entry.startswith(leg + os.sep) for leg in _legacy)
+
+sys.path[:] = [p for p in sys.path if not _is_legacy_sys_path(p)]
+_pd = str(project_dir)
+if _pd not in sys.path:
+    sys.path.insert(0, _pd)
+"""
+
+
 def find_python_executable(project_dir: Path, verbose: bool = False) -> Optional[str]:
     """
     Find the Python executable from virtual environment.
@@ -79,6 +117,12 @@ def find_python_executable(project_dir: Path, verbose: bool = False) -> Optional
     Returns:
         Path to Python executable, or None if not found
     """
+    invoked = Path(sys.executable)
+    if invoked.is_file() and (invoked.parent.parent / "pyvenv.cfg").is_file():
+        if verbose:
+            print_info(f"Using interpreter that started deploy_production.py: {invoked}")
+        return str(invoked)
+
     # Prüfe ob wir in Produktion sind
     if '/data/appl/mcc' in str(project_dir) or os.environ.get('MCC_ENV') == 'production':
         venv_dir = Path('/data/appl/mcc/venv')
@@ -405,8 +449,7 @@ def check_database_exists(project_dir: Path, python_exe: Optional[str] = None) -
 import os
 import sys
 from pathlib import Path
-project_dir = Path('{project_dir}').resolve()
-sys.path = [str(project_dir)] + [p for p in sys.path if '/data/games/mcc' not in p and str(project_dir) not in p]
+{django_subprocess_sys_path_snippet(project_dir)}
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 import django
 django.setup()
@@ -659,6 +702,350 @@ def link_luanti_mods(project_dir: Path) -> bool:
         return False
 
 
+def docker_cli_available() -> bool:
+    """Return True when the docker CLI is on PATH."""
+    return shutil.which("docker") is not None
+
+
+def docker_manage_via_container(project_dir: Path) -> bool:
+    """
+    True when Django management commands must run inside the web container.
+
+    On cbm-srv1 (docker-compose.prod.yml) Postgres has no host port; host manage.py
+    would hit 127.0.0.1 and the wrong instance or fail auth.
+    """
+    flag = os.environ.get("MCC_DEPLOY_MANAGE_VIA_DOCKER", "").strip().lower()
+    if flag in ("0", "false", "no"):
+        return False
+    if flag in ("1", "true", "yes"):
+        return True
+    if os.environ.get("MCC_DOCKER_PROD_OVERRIDE", "").strip() == "1":
+        return True
+    try:
+        host = os.uname().nodename
+    except AttributeError:
+        host = ""
+    if host == "cbm-srv1":
+        return True
+    if (project_dir / "docker-compose.prod.yml").is_file() and flag == "":
+        # Prod override file present and Docker deploy — caller should set explicit flags on DEV.
+        pass
+    return False
+
+
+def docker_deploy_enabled(project_dir: Path) -> bool:
+    """
+    Whether this deployment should start/restart the mcc-docker Compose stack.
+
+    Default: enabled when docker-compose.yml is present and docker is installed.
+    Set MCC_DEPLOY_USE_DOCKER=0 to force host-only (legacy mcc-web.sh).
+    """
+    flag = os.environ.get("MCC_DEPLOY_USE_DOCKER", "").strip().lower()
+    compose_file = project_dir / "docker-compose.yml"
+    has_stack = compose_file.is_file() and docker_cli_available()
+    if flag in ("0", "false", "no"):
+        return False
+    if flag in ("1", "true", "yes"):
+        return has_stack
+    return has_stack
+
+
+def _emit_subprocess_tail(output: str, max_lines: int = 40) -> None:
+    lines = [ln for ln in (output or "").splitlines() if ln.strip()]
+    for line in lines[-max_lines:]:
+        print_info(f"  {line}")
+
+
+def run_mcc_docker_sh(
+    project_dir: Path,
+    subcommand: str,
+    *subargs: str,
+    extra_env: Optional[dict[str, str]] = None,
+    timeout: float = 600,
+) -> bool:
+    """Run scripts/mcc-docker.sh <subcommand> [args...] in project_dir."""
+    script = project_dir / "scripts" / "mcc-docker.sh"
+    if not script.is_file():
+        print_error(f"mcc-docker.sh not found: {script}")
+        return False
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    try:
+        result = subprocess.run(
+            ["bash", str(script), subcommand, *subargs],
+            cwd=project_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        _emit_subprocess_tail(combined)
+        if result.returncode == 0:
+            print_success(f"mcc-docker.sh {subcommand}")
+            return True
+        print_error(f"mcc-docker.sh {subcommand} failed (exit {result.returncode})")
+        if combined.strip():
+            _emit_subprocess_tail(combined, max_lines=25)
+        return False
+    except subprocess.TimeoutExpired:
+        print_error(f"mcc-docker.sh {subcommand} timed out after {timeout}s")
+        return False
+    except Exception as exc:
+        print_error(f"mcc-docker.sh {subcommand}: {exc}")
+        return False
+
+
+def ensure_docker_infra(project_dir: Path) -> bool:
+    """Start Postgres and Redis before host-side migrate/collectstatic."""
+    print_info("Starting Docker services: postgres, redis")
+    if not run_mcc_docker_sh(
+        project_dir,
+        "start",
+        extra_env={"MCC_DOCKER_STACK_SERVICES": "postgres redis"},
+        timeout=300,
+    ):
+        return False
+    return run_mcc_docker_sh(project_dir, "wait-infra", timeout=150)
+
+
+def run_mcc_docker_manage(
+    project_dir: Path,
+    *manage_args: str,
+    timeout: float = 600,
+) -> Tuple[int, str, str]:
+    """Run mcc-docker.sh manage <manage.py args>."""
+    script = project_dir / "scripts" / "mcc-docker.sh"
+    if not script.is_file():
+        return 1, "", f"mcc-docker.sh not found: {script}"
+    try:
+        result = subprocess.run(
+            ["bash", str(script), "manage", *manage_args],
+            cwd=project_dir,
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return result.returncode, result.stdout or "", result.stderr or ""
+    except subprocess.TimeoutExpired:
+        return 1, "", f"manage {' '.join(manage_args)} timed out"
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def check_database_exists_docker(project_dir: Path) -> bool:
+    shell_cmd = (
+        "from utils.backup_database import database_is_ready; "
+        "from pathlib import Path; "
+        "print('EXISTS' if database_is_ready(Path('/app')) else 'NOT_EXISTS')"
+    )
+    code, stdout, stderr = run_mcc_docker_manage(
+        project_dir, "shell", "-c", shell_cmd, timeout=180
+    )
+    if code != 0:
+        if stderr.strip():
+            print_warning(stderr.strip()[:400])
+        return False
+    return "EXISTS" in stdout
+
+
+def backup_database_docker(project_dir: Path) -> bool:
+    print_info("Creating database backup via Docker (manage run_backup_mcc)...")
+    code, stdout, stderr = run_mcc_docker_manage(
+        project_dir, "run_backup_mcc", timeout=900
+    )
+    combined = (stdout or "") + (stderr or "")
+    _emit_subprocess_tail(combined)
+    if code == 0:
+        print_success("Database backup completed (run_backup_mcc)")
+        return True
+    print_error(f"Docker backup failed: {stderr or stdout or 'unknown error'}")
+    return False
+
+
+def run_migrations_docker(
+    project_dir: Path, fake_initial: bool = False
+) -> bool:
+    print_info("Running database migrations (mcc-docker.sh manage migrate)...")
+    args = ["migrate", "--noinput"]
+    if fake_initial:
+        args.append("--fake-initial")
+    code, stdout, stderr = run_mcc_docker_manage(project_dir, *args, timeout=900)
+    combined = (stdout or "") + (stderr or "")
+    _emit_subprocess_tail(combined, max_lines=35)
+    if code == 0:
+        print_success("Migrations completed successfully")
+        return True
+    print_error(f"Migrations failed with exit code {code}")
+    if stderr.strip():
+        _emit_subprocess_tail(stderr, max_lines=20)
+    return False
+
+
+def sync_preset_auth_groups_docker(project_dir: Path) -> bool:
+    print_info("Syncing Minecraft/Luanti preset auth groups (Docker)...")
+    ok = True
+    for command_name in ("setup_minecraft_preset_groups", "setup_luanti_preset_groups"):
+        code, stdout, stderr = run_mcc_docker_manage(
+            project_dir, command_name, timeout=300
+        )
+        if code == 0:
+            print_success(f"{command_name} completed")
+            if stdout.strip():
+                for line in stdout.strip().splitlines()[:6]:
+                    print_info(f"  {line}")
+        else:
+            ok = False
+            print_warning(f"{command_name} failed (exit {code})")
+            if stderr.strip():
+                print_warning(stderr.strip()[:500])
+    return ok
+
+
+def collect_static_files_docker(project_dir: Path, clear: bool = False) -> bool:
+    print_info("Collecting static files (Docker)...")
+    args = ["collectstatic", "--noinput"]
+    if clear:
+        args.append("--clear")
+    code, stdout, stderr = run_mcc_docker_manage(project_dir, *args, timeout=600)
+    if code == 0:
+        print_success("Static files collected successfully")
+        return True
+    print_error(f"Static file collection failed with exit code {code}")
+    if stderr:
+        print(stderr[:1500])
+    return False
+
+
+def compile_messages_docker(project_dir: Path) -> bool:
+    print_info("Compiling translation messages (Docker)...")
+    code, stdout, stderr = run_mcc_docker_manage(
+        project_dir,
+        "compilemessages",
+        "--locale",
+        "de",
+        "--locale",
+        "en",
+        timeout=300,
+    )
+    if code == 0:
+        print_success("Translation messages compiled in container")
+        return True
+    if "no Django translation files found" in (stderr or "").lower():
+        print_warning("No translation files to compile (non-critical)")
+        return True
+    err = (stderr or "") + (stdout or "")
+    if "msgfmt" in err.lower() or "gettext" in err.lower():
+        print_warning("msgfmt missing in web image — using .mo files baked into the image/archive")
+        return True
+    print_warning(f"compilemessages had issues: {stderr or stdout}")
+    return True
+
+
+def ensure_media_directories_docker(project_dir: Path) -> bool:
+    shell_cmd = (
+        "from pathlib import Path; from django.conf import settings; "
+        "media_root = Path(settings.MEDIA_ROOT); "
+        "required_dirs = ['firmware', 'group_logos', 'player_avatars', 'tracks']; "
+        "created = []; "
+        "[(dir_path.mkdir(parents=True, exist_ok=True), created.append(subdir)) "
+        "for subdir in required_dirs "
+        "for dir_path in [media_root / subdir] if not dir_path.exists()]; "
+        "print('CREATED:' + ','.join(created) if created else 'EXISTS')"
+    )
+    code, stdout, stderr = run_mcc_docker_manage(
+        project_dir, "shell", "-c", shell_cmd, timeout=120
+    )
+    if code != 0:
+        print_warning(f"Could not ensure media directories: {stderr or stdout}")
+        return True
+    if "CREATED:" in stdout:
+        created = stdout.split("CREATED:", 1)[1].strip()
+        print_success(f"Created media directories: {created}")
+    else:
+        print_info("Media directories already exist")
+    return True
+
+
+def validate_deployment_docker(project_dir: Path) -> bool:
+    print_info("Validating deployment (Docker)...")
+    # One-liner only: ``with`` is invalid in ``shell -c`` (Python 3.11+).
+    shell_cmd = (
+        "from pathlib import Path; "
+        "from django.conf import settings; "
+        "from django.db import connection; "
+        "cur = connection.cursor(); cur.execute('SELECT 1'); cur.close(); "
+        "sr = Path(settings.STATIC_ROOT); "
+        "print('STATIC_OK:' + str(sr) if sr.exists() else 'STATIC_MISSING:' + str(sr)); "
+        "print('DB_OK')"
+    )
+    code, stdout, stderr = run_mcc_docker_manage(
+        project_dir, "shell", "-c", shell_cmd, timeout=120
+    )
+    if code != 0:
+        print_error(f"Deployment validation failed: {stderr or stdout}")
+        return False
+    if "DB_OK" in stdout:
+        print_success("Database connection validated")
+    if "STATIC_OK:" in stdout:
+        static_path = stdout.split("STATIC_OK:", 1)[1].strip().splitlines()[0]
+        print_success(f"Static files directory exists: {static_path}")
+    elif "STATIC_MISSING:" in stdout:
+        static_path = stdout.split("STATIC_MISSING:", 1)[1].strip().splitlines()[0]
+        print_warning(f"Static files directory not found: {static_path}")
+    return True
+
+
+def deploy_docker_application(
+    project_dir: Path, *, build: bool = False, images_already_built: bool = False
+) -> bool:
+    """Build (optional), bring stack up, restart web/asgi workers."""
+    if build and not images_already_built:
+        print_info("Building Docker images...")
+        if not run_mcc_docker_sh(project_dir, "build", timeout=1800):
+            print_warning("Docker build failed — continuing with start/restart")
+    if not run_mcc_docker_sh(project_dir, "start", timeout=600):
+        return False
+    return run_mcc_docker_sh(project_dir, "restart", timeout=300)
+
+
+def restart_luanti_game_server(project_dir: Path) -> bool:
+    """Restart the host Luanti game server (picks up mod deploy)."""
+    script = project_dir / "scripts" / "luanti_server.sh"
+    if not script.is_file():
+        print_warning(f"Luanti server script missing: {script}")
+        return True
+    print_info("Restarting Luanti game server...")
+    try:
+        result = subprocess.run(
+            ["bash", str(script), "restart"],
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if result.stdout.strip():
+            _emit_subprocess_tail(result.stdout, max_lines=20)
+        if result.returncode == 0:
+            print_success("Luanti game server restarted")
+            return True
+        print_warning(f"luanti_server.sh restart failed (exit {result.returncode})")
+        if result.stderr.strip():
+            _emit_subprocess_tail(result.stderr, max_lines=15)
+        return False
+    except subprocess.TimeoutExpired:
+        print_warning("luanti_server.sh restart timed out")
+        return False
+    except Exception as exc:
+        print_warning(f"luanti_server.sh restart error: {exc}")
+        return False
+
+
 def collect_static_files(project_dir: Path, clear: bool = False, python_exe: Optional[str] = None) -> bool:
     """
     Collect static files using Django's collectstatic command.
@@ -786,10 +1173,7 @@ def ensure_media_directories(project_dir: Path, python_exe: Optional[str] = None
 import os
 import sys
 from pathlib import Path
-# Clear sys.path and only keep the current project directory
-# This prevents conflicts with old installations at /data/games/mcc/mcc-web
-project_dir = Path('{project_dir}').resolve()
-sys.path = [str(project_dir)] + [p for p in sys.path if '/data/games/mcc' not in p and str(project_dir) not in p]
+{django_subprocess_sys_path_snippet(project_dir)}
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 import django
 django.setup()
@@ -852,10 +1236,7 @@ def validate_deployment(project_dir: Path, python_exe: Optional[str] = None) -> 
 import os
 import sys
 from pathlib import Path
-# Clear sys.path and only keep the current project directory
-# This prevents conflicts with old installations at /data/games/mcc/mcc-web
-project_dir = Path('{project_dir}').resolve()
-sys.path = [str(project_dir)] + [p for p in sys.path if '/data/games/mcc' not in p and str(project_dir) not in p]
+{django_subprocess_sys_path_snippet(project_dir)}
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 import django
 django.setup()
@@ -907,6 +1288,9 @@ def deploy(
     skip_luanti_mods: bool = False,
     skip_luanti_mod_sync: bool = False,
     skip_pip_install: bool = False,
+    skip_docker: bool = False,
+    docker_build: bool = False,
+    skip_luanti_server_restart: bool = False,
 ) -> bool:
     """
     Main deployment function.
@@ -930,7 +1314,27 @@ def deploy(
     
     print(f"\n{Colors.BOLD}=== MCC-Web Production Deployment ==={Colors.RESET}\n")
     print_info(f"Project directory: {project_dir}")
-    
+
+    use_docker = docker_deploy_enabled(project_dir) and not skip_docker
+    manage_in_docker = use_docker and docker_manage_via_container(project_dir)
+    docker_images_built = False
+    if skip_docker:
+        print_info("Docker steps disabled (--skip-docker)")
+    elif manage_in_docker:
+        print_info(
+            "Runtime: Docker Compose; Django DB/static via mcc-docker.sh manage "
+            "(MCC Postgres not on host 127.0.0.1)"
+        )
+    elif use_docker:
+        print_info("Runtime: Docker Compose (scripts/mcc-docker.sh)")
+    else:
+        print_info(
+            "Runtime: host (no docker-compose.yml or docker CLI); "
+            "restart app manually via scripts/mcc-web.sh"
+        )
+
+    total = DEPLOY_STEP_COUNT
+
     # Find Python executable early
     print_info("Searching for Python executable...")
     try:
@@ -946,7 +1350,7 @@ def deploy(
         return False
     
     # Step 1: Python dependencies (psycopg, redis, …)
-    print_step(1, 10, "Installing Python dependencies")
+    print_step(1, total, "Installing Python dependencies")
     if not skip_pip_install:
         if not install_python_dependencies(project_dir, python_exe):
             print_error("Dependency install failed — fix pip output above and retry")
@@ -955,7 +1359,7 @@ def deploy(
         print_info("Skipping pip install (--skip-pip-install)")
 
     # Step 2: Check Django environment
-    print_step(2, 10, "Checking Django environment")
+    print_step(2, total, "Checking Django environment")
     if not check_django_environment(project_dir, python_exe=python_exe):
         print_error("\n" + "="*60)
         print_error("Django environment check failed!")
@@ -978,16 +1382,39 @@ def deploy(
             print_info(f"  source venv/bin/activate")
             print_info(f"  pip install -r requirements.txt")
         return False
-    
-    # Step 2: Database backup
-    print_step(3, 10, "Database backup")
-    db_exists = check_database_exists(project_dir, python_exe=python_exe)
+
+    # Step 3: Docker infrastructure (before DB backup / migrate)
+    print_step(3, total, "Docker infrastructure (PostgreSQL / Redis)")
+    if use_docker:
+        if not ensure_docker_infra(project_dir):
+            print_error("Docker infrastructure failed — cannot reach PostgreSQL for migrations")
+            return False
+        if manage_in_docker:
+            print_info("Building web/asgi images before migrate (code from image, no bind-mount)...")
+            if not run_mcc_docker_sh(project_dir, "build", timeout=1800):
+                print_error("Docker build failed before migrate — fix build output and retry")
+                return False
+            docker_images_built = True
+    else:
+        print_info("Skipped (host runtime or --skip-docker)")
+
+    # Step 4: Database backup
+    print_step(4, total, "Database backup")
+    if manage_in_docker:
+        db_exists = check_database_exists_docker(project_dir)
+    else:
+        db_exists = check_database_exists(project_dir, python_exe=python_exe)
     
     if db_exists and not skip_backup:
         try:
-            backup_path = backup_database(project_dir, python_exe=python_exe)
-            if backup_path is None and db_exists:
-                print_warning("Backup failed, but continuing...")
+            if manage_in_docker:
+                backup_ok = backup_database_docker(project_dir)
+                if not backup_ok:
+                    print_warning("Backup failed, but continuing...")
+            else:
+                backup_path = backup_database(project_dir, python_exe=python_exe)
+                if backup_path is None and db_exists:
+                    print_warning("Backup failed, but continuing...")
         except Exception as e:
             print_warning(f"Could not create backup: {e}")
             response = input("Continue without backup? (yes/no): ")
@@ -999,49 +1426,90 @@ def deploy(
     else:
         print_info("No existing database - initial deployment")
     
-    # Step 3: Run migrations
-    print_step(4, 10, "Running database migrations")
-    if not run_migrations(project_dir, fake_initial=fake_initial, python_exe=python_exe):
-        print_error("Migration failed - deployment aborted")
-        return False
-    sync_preset_auth_groups(project_dir, python_exe=python_exe)
+    # Step 5: Run migrations
+    print_step(5, total, "Running database migrations")
+    if manage_in_docker:
+        if not run_migrations_docker(project_dir, fake_initial=fake_initial):
+            print_error("Migration failed - deployment aborted")
+            return False
+        sync_preset_auth_groups_docker(project_dir)
+    else:
+        if not run_migrations(project_dir, fake_initial=fake_initial, python_exe=python_exe):
+            print_error("Migration failed - deployment aborted")
+            return False
+        sync_preset_auth_groups(project_dir, python_exe=python_exe)
 
-    # Step 4: Collect static files
-    print_step(5, 10, "Collecting static files")
+    # Step 6: Collect static files
+    print_step(6, total, "Collecting static files")
     if not skip_static:
-        if not collect_static_files(project_dir, clear=clear_static, python_exe=python_exe):
+        if manage_in_docker:
+            ok_static = collect_static_files_docker(project_dir, clear=clear_static)
+        else:
+            ok_static = collect_static_files(
+                project_dir, clear=clear_static, python_exe=python_exe
+            )
+        if not ok_static:
             print_error("Static file collection failed - deployment aborted")
             return False
     else:
         print_info("Skipping static file collection (--skip-static flag)")
     
-    # Step 5: Ensure media directories
-    print_step(6, 10, "Ensuring media directories")
-    ensure_media_directories(project_dir, python_exe=python_exe)  # Non-critical, don't fail on error
-    
-    # Step 6: Compile messages
-    print_step(7, 10, "Compiling translation messages")
+    # Step 7: Ensure media directories
+    print_step(7, total, "Ensuring media directories")
+    if manage_in_docker:
+        ensure_media_directories_docker(project_dir)
+    else:
+        ensure_media_directories(project_dir, python_exe=python_exe)
+
+    # Step 8: Compile messages
+    print_step(8, total, "Compiling translation messages")
     if not skip_compilemessages:
-        compile_messages(project_dir, python_exe=python_exe)  # Non-critical, don't fail on error
+        if manage_in_docker:
+            compile_messages_docker(project_dir)
+        else:
+            compile_messages(project_dir, python_exe=python_exe)
     else:
         print_info("Skipping message compilation (--skip-compilemessages flag)")
     
-    # Step 7: Luanti mods — files to mcc-web/luanti_mod, symlinks in game mods dir
-    print_step(8, 10, "Syncing Luanti mod files from NAS dev")
+    # Step 9–10: Luanti mods — files to mcc-web/luanti_mod, symlinks in game mods dir
+    print_step(9, total, "Syncing Luanti mod files from NAS dev")
     if skip_luanti_mods or skip_luanti_mod_sync:
         print_info("Skipping Luanti mod file sync")
     else:
         sync_luanti_mod(project_dir)  # non-critical
 
-    print_step(9, 10, "Linking Luanti mods (game symlinks)")
+    print_step(10, total, "Linking Luanti mods (game symlinks)")
     if skip_luanti_mods:
         print_info("Skipping Luanti mod symlinks (--skip-luanti-mods flag)")
     else:
         link_luanti_mods(project_dir)  # non-critical
 
-    # Step 9: Validate deployment
-    print_step(10, 10, "Validating deployment")
-    if not validate_deployment(project_dir, python_exe=python_exe):
+    # Step 11: Docker application workers
+    print_step(11, total, "Docker application (Gunicorn / ASGI)")
+    if use_docker:
+        need_build = docker_build and not docker_images_built
+        if not deploy_docker_application(
+            project_dir, build=need_build, images_already_built=docker_images_built
+        ):
+            print_error("Docker application start/restart failed")
+            return False
+    else:
+        print_info("Run manually: ./scripts/mcc-web.sh restart (or start)")
+
+    # Step 12: Luanti game server on host
+    print_step(12, total, "Luanti game server restart")
+    if skip_luanti_mods or skip_luanti_server_restart:
+        print_info("Skipped (--skip-luanti-mods or --skip-luanti-server-restart)")
+    else:
+        restart_luanti_game_server(project_dir)  # non-critical
+
+    # Step 13: Validate deployment
+    print_step(13, total, "Validating deployment")
+    if manage_in_docker:
+        valid = validate_deployment_docker(project_dir)
+    else:
+        valid = validate_deployment(project_dir, python_exe=python_exe)
+    if not valid:
         print_warning("Validation had issues, but deployment completed")
 
     print(f"\n{Colors.GREEN}{Colors.BOLD}=== Deployment completed successfully! ==={Colors.RESET}\n")
@@ -1049,12 +1517,16 @@ def deploy(
     # Print summary
     print(f"{Colors.BOLD}Summary:{Colors.RESET}")
     print(f"  - Database: {'Migrated' if db_exists else 'Initialized'}")
+    if use_docker:
+        print("  - Docker: postgres/redis + web/asgi (mcc-docker.sh)")
     if not skip_static:
         print(f"  - Static files: Collected")
     if not skip_compilemessages:
         print(f"  - Translations: Compiled")
     if not skip_luanti_mods:
         print(f"  - Luanti mods: Files in {project_dir / 'luanti_mod'}; symlinks in game mods dir")
+    if not skip_luanti_mods and not skip_luanti_server_restart:
+        print("  - Luanti server: restart attempted")
     
     return True
 
@@ -1066,17 +1538,18 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Full deployment (initial or update)
-  python utils/deploy_production.py
+  # Full deployment after unpacking the release tarball (Docker + Luanti)
+  cd /data/appl/mcc/mcc-web
+  /data/appl/mcc/venv/bin/python utils/deploy_production.py
+
+  # Production image rebuild (no dev bind-mount; e.g. cbm-srv1)
+  /data/appl/mcc/venv/bin/python utils/deploy_production.py --docker-build
+
+  # Host-only legacy (no Docker steps)
+  python utils/deploy_production.py --skip-docker
 
   # Skip backup (not recommended)
   python utils/deploy_production.py --skip-backup
-
-  # Clear static files before collecting
-  python utils/deploy_production.py --clear-static
-
-  # Skip static file collection
-  python utils/deploy_production.py --skip-static
         """
     )
     
@@ -1135,6 +1608,24 @@ Examples:
         help='Skip pip install -r requirements.txt',
     )
 
+    parser.add_argument(
+        '--skip-docker',
+        action='store_true',
+        help='Skip Docker infrastructure and mcc-docker.sh start/restart (host Gunicorn only)',
+    )
+
+    parser.add_argument(
+        '--docker-build',
+        action='store_true',
+        help='Run mcc-docker.sh build before start/restart (required on prod without code bind-mount)',
+    )
+
+    parser.add_argument(
+        '--skip-luanti-server-restart',
+        action='store_true',
+        help='Skip scripts/luanti_server.sh restart after mod deploy',
+    )
+
     args = parser.parse_args()
     
     # Default to project root
@@ -1165,6 +1656,9 @@ Examples:
             skip_luanti_mods=args.skip_luanti_mods,
             skip_luanti_mod_sync=args.skip_luanti_mod_sync,
             skip_pip_install=args.skip_pip_install,
+            skip_docker=args.skip_docker,
+            docker_build=args.docker_build,
+            skip_luanti_server_restart=args.skip_luanti_server_restart,
         )
         return 0 if success else 1
     except KeyboardInterrupt:

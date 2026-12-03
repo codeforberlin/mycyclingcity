@@ -10,6 +10,12 @@ from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 
+from luanti.services.shop_place_dig import (
+    dig_tool_label_for_registry,
+    groups_summary_for_admin,
+    place_dig_bool_html,
+    place_dig_hint_for_item_name,
+)
 from luanti.services.shop_plan_ghost import (
     plan_ghost_hint_for_item_name,
     plan_ghost_hint_html,
@@ -321,6 +327,35 @@ class LuantiShopCategoryAdmin(admin.ModelAdmin):
         )
 
 
+class RegistryPlaceDigListFilter(admin.SimpleListFilter):
+    title = _("Registry Platzierung/Abbau")
+    parameter_name = "registry_place_dig"
+
+    def lookups(self, request, model_admin):
+        return (
+            ("not_placeable", _("Nicht platzierbar")),
+            ("not_diggable", _("Nicht mit Hand abbaubar")),
+            ("missing", _("Nicht in Registry")),
+        )
+
+    def queryset(self, request, queryset):
+        value = self.value()
+        if not value:
+            return queryset
+        names = list(queryset.values_list("item_name", flat=True).distinct())
+        reg_map = registry_item_map(names)
+        if value == "missing":
+            missing = [n for n in names if n not in reg_map]
+            return queryset.filter(item_name__in=missing)
+        if value == "not_placeable":
+            bad = [n for n in names if (reg := reg_map.get(n)) and not reg.is_placeable]
+            return queryset.filter(item_name__in=bad)
+        if value == "not_diggable":
+            bad = [n for n in names if (reg := reg_map.get(n)) and not reg.is_diggable]
+            return queryset.filter(item_name__in=bad)
+        return queryset
+
+
 @admin.register(LuantiShopItem)
 class LuantiShopItemAdmin(admin.ModelAdmin):
     list_display = (
@@ -329,13 +364,16 @@ class LuantiShopItemAdmin(admin.ModelAdmin):
         "category",
         "buy_price_velos",
         "admin_plan_ghost_column",
+        "admin_registry_placeable",
+        "admin_registry_diggable",
+        "admin_registry_dig_tool",
         "enabled",
         "sort_order",
     )
-    list_filter = ("enabled", "category")
+    list_filter = ("enabled", "category", RegistryPlaceDigListFilter)
     actions = ("action_move_to_category",)
     inlines = [LuantiShopItemLabelInline]
-    readonly_fields = ("admin_plan_ghost_readonly",)
+    readonly_fields = ("admin_plan_ghost_readonly", "admin_registry_place_dig_readonly")
     search_fields = (
         "item_name",
         "display_name",
@@ -368,6 +406,38 @@ class LuantiShopItemAdmin(admin.ModelAdmin):
             self._plan_ghost_reg_map = self._registry_map_for_objects(cl.result_list)
         return response
 
+    @admin.display(description=_("Platzierbar"))
+    def admin_registry_placeable(self, obj: LuantiShopItem):
+        reg_map = getattr(self, "_plan_ghost_reg_map", None) or {}
+        if not reg_map:
+            reg_map = registry_item_map([obj.item_name])
+        hint = place_dig_hint_for_item_name(obj.item_name, reg_map)
+        return place_dig_bool_html(
+            hint.get("is_placeable"),
+            detail=str(hint.get("place_dig_detail") or ""),
+        )
+
+    @admin.display(description=_("Abbau-Werkzeug"))
+    def admin_registry_dig_tool(self, obj: LuantiShopItem):
+        reg_map = getattr(self, "_plan_ghost_reg_map", None) or {}
+        if not reg_map:
+            reg_map = registry_item_map([obj.item_name])
+        hint = place_dig_hint_for_item_name(obj.item_name, reg_map)
+        label = str(hint.get("dig_tool_label") or "—")
+        detail = str(hint.get("place_dig_detail") or "")
+        return format_html('<span title="{}">{}</span>', detail, label)
+
+    @admin.display(description=_("Hand-abbau"))
+    def admin_registry_diggable(self, obj: LuantiShopItem):
+        reg_map = getattr(self, "_plan_ghost_reg_map", None) or {}
+        if not reg_map:
+            reg_map = registry_item_map([obj.item_name])
+        hint = place_dig_hint_for_item_name(obj.item_name, reg_map)
+        return place_dig_bool_html(
+            hint.get("is_diggable"),
+            detail=str(hint.get("place_dig_detail") or ""),
+        )
+
     @admin.display(description=_("Plan-Hologramm"))
     def admin_plan_ghost_column(self, obj: LuantiShopItem):
         reg_map = getattr(self, "_plan_ghost_reg_map", None) or {}
@@ -389,10 +459,33 @@ class LuantiShopItemAdmin(admin.ModelAdmin):
             detail,
         )
 
+    @admin.display(description=_("Registry: Platzierung/Abbau"))
+    def admin_registry_place_dig_readonly(self, obj: LuantiShopItem):
+        if not obj or not obj.item_name:
+            return "—"
+        reg_map = registry_item_map([obj.item_name])
+        hint = place_dig_hint_for_item_name(obj.item_name, reg_map)
+        detail = hint.get("place_dig_detail") or ""
+        groups = hint.get("groups_summary") or ""
+        dig_tool = str(hint.get("dig_tool_label") or "—")
+        return format_html(
+            "{} / {} / <strong>{}</strong><br><span class=\"muted\" style=\"font-size:0.85em;\">{}</span>",
+            place_dig_bool_html(hint.get("is_placeable"), detail=str(detail)),
+            place_dig_bool_html(hint.get("is_diggable"), detail=str(detail)),
+            dig_tool,
+            format_html(
+                "{}<br>{}",
+                detail,
+                groups,
+            ),
+        )
+
     def get_fields(self, request, obj=None):
         fields = list(super().get_fields(request, obj))
         if "admin_plan_ghost_readonly" not in fields:
             fields.append("admin_plan_ghost_readonly")
+        if "admin_registry_place_dig_readonly" not in fields:
+            fields.append("admin_registry_place_dig_readonly")
         return fields
 
     @admin.action(description=_("In andere Kategorie verschieben…"))
@@ -750,14 +843,39 @@ class LuantiRegisteredItemAdmin(admin.ModelAdmin):
     list_display = (
         "item_name",
         "kind",
+        "registry_type",
+        "is_placeable",
+        "is_diggable",
+        "admin_dig_tool_hint",
+        "admin_groups_summary",
         "drawtype",
         "plan_ghost_status",
         "plan_ghost_checked_at",
         "updated_at",
     )
     search_fields = ("item_name", "description")
-    list_filter = ("kind", "plan_ghost_status")
-    readonly_fields = ("plan_ghost_checked_at", "updated_at")
+    list_filter = (
+        "kind",
+        "registry_type",
+        "is_placeable",
+        "is_diggable",
+        "plan_ghost_status",
+    )
+    readonly_fields = (
+        "plan_ghost_checked_at",
+        "updated_at",
+        "admin_dig_tool_hint",
+        "admin_groups_summary",
+        "raw_groups",
+    )
+
+    @admin.display(description=_("Abbau-Werkzeug"))
+    def admin_dig_tool_hint(self, obj: LuantiRegisteredItem) -> str:
+        return dig_tool_label_for_registry(obj)
+
+    @admin.display(description=_("Gruppen"))
+    def admin_groups_summary(self, obj: LuantiRegisteredItem) -> str:
+        return groups_summary_for_admin(obj)
 
 
 @admin.register(LuantiCityPreset)

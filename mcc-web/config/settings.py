@@ -228,9 +228,17 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.0/ref/settings/#databases
 
-# sqlite keeps the current production host working until DB_ENGINE=postgresql is set.
-# Development Compose and mcc-web/.env set postgresql.
-DB_ENGINE = config('DB_ENGINE', default='sqlite')
+# DB_ENGINE: explicit in .env, or postgresql when POSTGRES_PASSWORD is set (DEV/Compose).
+_db_engine_cfg = str(config('DB_ENGINE', default='')).strip().lower()
+if _db_engine_cfg in ('postgresql', 'postgres'):
+    DB_ENGINE = 'postgresql'
+elif _db_engine_cfg == 'sqlite':
+    DB_ENGINE = 'sqlite'
+elif config('POSTGRES_PASSWORD', default=''):
+    DB_ENGINE = 'postgresql'
+else:
+    DB_ENGINE = 'sqlite'
+
 if DB_ENGINE == 'postgresql':
     DATABASES = {
         'default': {
@@ -242,6 +250,9 @@ if DB_ENGINE == 'postgresql':
             'PORT': config('POSTGRES_PORT', default='5432'),
             'CONN_MAX_AGE': config('DB_CONN_MAX_AGE', default=0, cast=int),
             'CONN_HEALTH_CHECKS': True,
+            'TEST': {
+                'NAME': config('POSTGRES_TEST_DB', default='test_mcc'),
+            },
         }
     }
 else:
