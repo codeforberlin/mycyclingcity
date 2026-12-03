@@ -11,7 +11,7 @@ from django.db import transaction
 from django.db.models import F
 
 from api.models import Group, GroupVeloTransfer
-from luanti.services.wallet import candidate_wallet_groups
+from luanti.services.wallet import descendant_leaf_groups
 
 
 class ConsolidateError(Exception):
@@ -62,7 +62,7 @@ def preview_transfers(
 
 
 def leaf_ids_under_top(top: Group) -> list[int]:
-    return [g.pk for g in candidate_wallet_groups(top)]
+    return [g.pk for g in descendant_leaf_groups(top)]
 
 
 @transaction.atomic

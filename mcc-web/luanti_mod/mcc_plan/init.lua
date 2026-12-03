@@ -1089,6 +1089,21 @@ function mcc_plan.finalize_node(pos, opts)
     core.set_node(pos, { name = target, param2 = param2 })
     meta = core.get_meta(pos)
     meta:set_string("infotext", "")
+    local purchase = opts.purchase_meta
+    if type(purchase) == "table" then
+        for k, v in pairs(purchase) do
+            meta:set_string(tostring(k), tostring(v))
+        end
+        local bridge = rawget(_G, "mcc_bridge")
+        if bridge and bridge.note_node_purchase_meta then
+            bridge.note_node_purchase_meta(
+                pos,
+                purchase,
+                opts.player_name or opts.login_name,
+                target
+            )
+        end
+    end
     return true
 end
 
@@ -1410,6 +1425,8 @@ function mcc_plan.materialize_block(entry)
     local ok = mcc_plan.finalize_node(pos, {
         target_name = target,
         param2 = p2,
+        purchase_meta = entry.purchase_meta,
+        login_name = entry.login_name,
     })
     if not ok then
         local cur = core.get_node(pos)
@@ -1487,6 +1504,19 @@ local function require_plan_session(name)
     return true
 end
 
+local function wield_description_line_ignored(line)
+    if not line or line == "" then
+        return true
+    end
+    if line:find("MCC%-Shop%-Kauf", 1, true) then
+        return true
+    end
+    if line:find("^Planung ·", 1, false) then
+        return true
+    end
+    return false
+end
+
 local function wield_stack_display_label(stack)
     if not stack or stack:is_empty() then
         return ""
@@ -1499,7 +1529,10 @@ local function wield_stack_display_label(stack)
         end
         local desc = meta:get_string("description")
         if desc and desc ~= "" then
-            return (tostring(desc):match("^([^\n]+)") or desc)
+            local first = tostring(desc):match("^([^\n]+)") or desc
+            if not wield_description_line_ignored(first) then
+                return first
+            end
         end
     end
     local def = core.registered_items[stack:get_name()]
@@ -1758,6 +1791,7 @@ local function run_autoconvert_tick(name)
         }, function(ok2, data2)
             autoconvert_pending[name] = nil
             if ok2 and data2 and data2.ok then
+                apply_convert_blocks_from_response(data2)
                 local conv = tonumber(data2.converted) or 0
                 if conv > 0 then
                     autoconvert_throttled_chat(
@@ -1772,6 +1806,21 @@ local function run_autoconvert_tick(name)
             end
         end)
     end)
+end
+
+local function apply_convert_blocks_from_response(data2)
+    if type(data2) ~= "table" or data2.ok ~= true then
+        return
+    end
+    local blocks = data2.blocks
+    if type(blocks) ~= "table" or #blocks == 0 then
+        return
+    end
+    mcc_plan.materialize_blocks_staggered(blocks, {
+        layer_delay = tonumber(data2.layer_delay),
+        block_delay = tonumber(data2.block_delay) or 0,
+        fx_stagger = data2.fx_stagger,
+    })
 end
 
 local function convert_success_chat_message(converted, fx_stagger)
@@ -1834,6 +1883,7 @@ function mcc_plan.run_convert(player_name, max_count, done_cb)
             z = feet.z,
         }, function(ok2, data2)
             if ok2 and data2 and data2.ok then
+                apply_convert_blocks_from_response(data2)
                 local conv = tonumber(data2.converted) or 0
                 local msg = convert_success_chat_message(conv, data2.fx_stagger)
                 poll_summary(player_name)

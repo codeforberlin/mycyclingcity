@@ -163,8 +163,37 @@ find_orphan_pids() {
     done
 }
 
+resolve_nas_dev_mcc_web_dir() {
+    local candidate
+    for candidate in \
+        "/nas/public/dev/mycyclingcity/mcc-web" \
+        "/home/roland/nas/public/dev/mycyclingcity/mcc-web"; do
+        if [ -f "$candidate/scripts/link_luanti_mods.sh" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 link_game_mods_from_deploy() {
     local linker="$PROJECT_DIR/scripts/link_luanti_mods.sh"
+    local syncer="$PROJECT_DIR/scripts/sync_luanti_mod.sh"
+    local nas_web=""
+    # Release trees under /data/appl/mcc/* lag behind NAS dev; refresh before copy-to-game.
+    case "$PROJECT_DIR" in
+        /data/appl/mcc/*)
+            if nas_web="$(resolve_nas_dev_mcc_web_dir)"; then
+                linker="$nas_web/scripts/link_luanti_mods.sh"
+                syncer="$nas_web/scripts/sync_luanti_mod.sh"
+            fi
+            if [ -f "$syncer" ]; then
+                MCC_WEB_DIR="$PROJECT_DIR" bash "$syncer" || {
+                    echo "Warning: Luanti mod sync from NAS dev failed (see sync_luanti_mod.sh)" >&2
+                }
+            fi
+            ;;
+    esac
     if [ -f "$linker" ]; then
         MCC_WEB_DIR="$PROJECT_DIR" bash "$linker" || {
             echo "Warning: Luanti game mods not updated (see link_luanti_mods.sh)" >&2

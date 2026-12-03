@@ -1,6 +1,8 @@
 # Deploy (production): Git/NAS dev `luanti_mod/` → rsync to `/data/appl/mcc/mcc-web/luanti_mod/`
 # (`scripts/sync_luanti_mod.sh`, `deploy_production.py`). Game loads via symlinks only:
 # Prod: `link_luanti_mods.sh` copies `mcc_*` into games/mycyclingcity/mods (source: mcc-web/luanti_mod).
+# DEV host: `link_luanti_mods.sh` prefers `/nas/public/dev/mycyclingcity/mcc-web/luanti_mod` when
+# `MCC_WEB_DIR` is under `/data/appl/mcc/*` (override: `MCC_LUANTI_MODS_FROM_NAS_DEV=0`).
 # Manual dev symlink example:
 # After shop/locale changes: bump `version` in mcc_bridge/mod.conf so clients refresh mod media.
 # Client translation cache: delete `~/.minetest/client/mod_storage.sqlite` (and/or

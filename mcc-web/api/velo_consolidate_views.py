@@ -19,7 +19,7 @@ from api.services.velo_consolidate import (
     leaf_ids_under_top,
     preview_transfers,
 )
-from luanti.services.wallet import candidate_wallet_groups
+from luanti.services.wallet import descendant_leaf_groups
 
 TRANSFER_PERM = "api.transfer_group_velos"
 
@@ -89,7 +89,7 @@ def _scoped_top_groups(user):
 def _scoped_leaf_groups(top_groups):
     leaf_groups = []
     for top in top_groups:
-        for leaf in candidate_wallet_groups(top):
+        for leaf in descendant_leaf_groups(top):
             leaf_groups.append({"top": top, "leaf": leaf})
     return leaf_groups
 

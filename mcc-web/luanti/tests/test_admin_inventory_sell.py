@@ -15,8 +15,8 @@ from luanti.models import (
     LuantiPlayerInventory,
     LuantiShopCategory,
     LuantiShopItem,
-    LuantiShopPurchaseCredit,
 )
+from luanti.services.shop import purchase_grant_meta
 from luanti.services.admin_inventory_sell import (
     AdminInventorySellError,
     admin_sell_inventory_slots,
@@ -35,6 +35,7 @@ def sell_setup(db):
         group_type=gtype,
         luanti_username="SellKid",
         velos_spendable=10,
+        refund_pool_velos=15,
     )
     account = LuantiAccount.objects.create(
         login_name="SellKid",
@@ -49,11 +50,9 @@ def sell_setup(db):
         buy_price_velos=5,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(
-        group=wallet, item_name=item.item_name, quantity=3
-    )
     inv = get_or_create_inventory(account, LuantiAccount.MODE_BUILD)
-    inv.payload = [{"slot": 1, "name": "mcl_core:dirt", "count": 2}]
+    meta = purchase_grant_meta(wallet=wallet, buy_price_velos=5)
+    inv.payload = [{"slot": 1, "name": "mcl_core:dirt", "count": 2, "meta": meta}]
     inv.save(update_fields=["payload"])
     return account, wallet, item, inv
 
@@ -63,18 +62,19 @@ def test_shop_sell_without_session(sell_setup):
     account, wallet, _item, _inv = sell_setup
     wallet.refresh_from_db()
     before_velos = int(wallet.velos_spendable)
+    meta = purchase_grant_meta(wallet=wallet, buy_price_velos=5)
     result = shop_sell(
         login_name=account.login_name,
         item_name="mcl_core:dirt",
         quantity=1,
         client_tx_id="test-no-session-sell",
         require_active_build_session=False,
+        stack_meta=meta,
     )
     wallet.refresh_from_db()
     assert result["refunded"] == 5
     assert wallet.velos_spendable == before_velos + 5
-    credit = LuantiShopPurchaseCredit.objects.get(group=wallet, item_name="mcl_core:dirt")
-    assert credit.quantity == 2
+    assert wallet.refund_pool_velos == 10
 
 
 @pytest.mark.django_db
@@ -96,8 +96,7 @@ def test_admin_sell_reduces_inventory_and_credits(sell_setup, monkeypatch):
     assert inv.payload == []
     wallet.refresh_from_db()
     assert wallet.velos_spendable == 20
-    credit = LuantiShopPurchaseCredit.objects.get(group=wallet, item_name="mcl_core:dirt")
-    assert credit.quantity == 1
+    assert wallet.refund_pool_velos == 5
 
 
 @pytest.mark.django_db
@@ -144,17 +143,11 @@ def test_admin_sell_wrong_mode_raises(sell_setup):
 
 @pytest.mark.django_db
 def test_admin_sell_top_pool_locked_rejected(sell_setup, monkeypatch):
-    account, wallet, item, inv = sell_setup
-    gtype = wallet.group_type
-    top = Group.objects.create(
-        name="SellTOP",
-        group_type=gtype,
-        luanti_shop_sell_own_wallet_credit_only=True,
-    )
-    wallet.parent = top
-    wallet.save(update_fields=["parent"])
-    LuantiShopPurchaseCredit.objects.filter(group=wallet).delete()
-    LuantiShopPurchaseCredit.objects.create(group=top, item_name=item.item_name, quantity=5)
+    _account, wallet, _item, inv = sell_setup
+    inv.payload = [{"slot": 1, "name": "mcl_core:dirt", "count": 1}]
+    inv.save(update_fields=["payload"])
+    wallet.refund_pool_velos = 0
+    wallet.save(update_fields=["refund_pool_velos"])
     monkeypatch.setattr(
         "luanti.services.session_control.push_account_inventory",
         lambda _inv: False,
@@ -171,12 +164,15 @@ def test_admin_sell_top_pool_locked_rejected(sell_setup, monkeypatch):
 @pytest.mark.django_db(transaction=False)
 def test_sell_hint_outside_transaction(sell_setup):
     """GET inventory preview must not use select_for_update (no open atomic block)."""
-    account, _wallet, _item, _inv = sell_setup
+    account, wallet, _item, _inv = sell_setup
     from luanti.services.shop import sell_hint_for_inventory_name
 
+    meta = purchase_grant_meta(wallet=wallet, buy_price_velos=5)
     hint = sell_hint_for_inventory_name(
         login_name=account.login_name,
         inventory_name="mcl_core:dirt",
+        stack_meta=meta,
+        stack_count=2,
     )
     assert hint.get("sellable") is True
 

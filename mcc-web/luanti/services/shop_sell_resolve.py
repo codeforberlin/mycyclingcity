@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from api.models import Group
-from luanti.models import LuantiShopItem, LuantiShopPurchaseCredit
+from luanti.models import LuantiShopItem
 from luanti.services.mcl_map import resolve_name
 
 # Dug block → shop row that may hold the purchase credit.
@@ -64,34 +64,16 @@ def resolve_shop_item_for_inventory_name(
     *,
     group: Group | None = None,
 ) -> LuantiShopItem | None:
-    """Resolve a sell-zone stack to a shop row / purchase-credit item_name.
+    """Resolve inventory item_name (incl. dig-drop aliases) to a shop row.
 
-    When both cobble and stone exist in the shop, selling dug cobble must consume
-    stone credit if that is where the wallet has balance (stone buy → dig → cobble).
-    """
+    Refund eligibility uses stack meta + ``Group.refund_pool_velos``, not per-item credits.
+  """
+    del group  # kept for API compatibility
     names = credit_item_name_candidates(inventory_name)
     if not names:
         return None
-    items_by_name: dict[str, LuantiShopItem] = {}
     for candidate in names:
         item = _ENABLED_SHOP_QS.filter(item_name=candidate).order_by("id").first()
-        if item:
-            items_by_name[candidate] = item
-    if not items_by_name:
-        return None
-
-    if group is not None:
-        credit_rows = LuantiShopPurchaseCredit.objects.filter(
-            group=group, item_name__in=items_by_name.keys()
-        )
-        available = {row.item_name: int(row.quantity) for row in credit_rows}
-        for candidate in names:
-            item = items_by_name.get(candidate)
-            if item and available.get(item.item_name, 0) > 0:
-                return item
-
-    for candidate in names:
-        item = items_by_name.get(candidate)
         if item:
             return item
     return None

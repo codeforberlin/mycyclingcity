@@ -4,16 +4,20 @@
 from __future__ import annotations
 
 from django.db import transaction
-from django.db.models import F
-
 from api.models import Group
 from config.logger_utils import get_logger
 from luanti.models import (
     LuantiAccount,
     LuantiRegisteredItem,
     LuantiShopItem,
-    LuantiShopPurchaseCredit,
     LuantiShopTransaction,
+)
+from luanti.services.refund_pool import (
+    RefundPoolError,
+    assert_leaf_shop_wallet,
+    credit_purchase,
+    refund_sale,
+    resolve_top_group_id,
 )
 from luanti.services.shop_sell_resolve import resolve_shop_item_for_inventory_name
 
@@ -52,23 +56,8 @@ def _assert_shop_plan_session(session) -> None:
         raise ShopError("shop_plan_requires_plan")
 
 
-def _purchase_credit_holder_chain_full(wallet: Group) -> list[Group]:
-    """Wallet first, then parents (ignores TOP sell restriction)."""
-    chain: list[Group] = []
-    seen: set[int] = set()
-    current: Group | None = wallet
-    while current is not None and current.pk not in seen:
-        chain.append(current)
-        seen.add(current.pk)
-        parent_id = current.parent_id
-        if not parent_id:
-            break
-        current = Group.objects.filter(pk=parent_id).first()
-    return chain
-
-
 def luanti_shop_sell_own_wallet_restricted(wallet: Group | None) -> bool:
-    """True when a TOP ancestor restricts sell to own-wallet purchase credit only."""
+    """Legacy flag; item meta + leaf refund pool replace parent credit rows."""
     if wallet is None:
         return False
     current: Group | None = wallet
@@ -84,134 +73,274 @@ def luanti_shop_sell_own_wallet_restricted(wallet: Group | None) -> bool:
 
 
 def purchase_credit_holder_chain(wallet: Group) -> list[Group]:
-    """Wallet first, then parents unless TOP blocks pooled parent credit."""
-    chain = _purchase_credit_holder_chain_full(wallet)
-    if luanti_shop_sell_own_wallet_restricted(wallet):
-        return chain[:1]
-    return chain
+    """Legacy helper for tests; only the leaf wallet is used for sell-back now."""
+    return [wallet] if wallet is not None else []
 
 
-def find_purchase_credit(
-    *, wallet: Group, item_name: str, for_update: bool = False
-) -> tuple[LuantiShopPurchaseCredit | None, Group | None]:
-    """First matching credit row along wallet → parent chain."""
-    for holder in purchase_credit_holder_chain(wallet):
-        qs = LuantiShopPurchaseCredit.objects.filter(group=holder, item_name=item_name)
-        if for_update:
-            qs = qs.select_for_update()
-        credit = qs.first()
-        if credit is not None and int(credit.quantity or 0) > 0:
-            return credit, holder
-    return None, None
+def _wallet_hint_fields(wallet: Group | None) -> dict:
+    if wallet is None:
+        return {
+            "wallet_group_name": "",
+            "refund_pool_velos": 0,
+            "top_group_id": None,
+        }
+    return {
+        "wallet_group_name": (wallet.name or "") or "",
+        "refund_pool_velos": int(wallet.refund_pool_velos or 0),
+        "top_group_id": resolve_top_group_id(wallet),
+    }
 
 
-def foreign_purchase_credit_group(*, wallet: Group | None, shop_item_name: str) -> str:
-    """Credit holder outside wallet chain (for sell tooltip when not sellable)."""
-    if wallet is None or not (shop_item_name or "").strip():
-        return ""
-    chain_ids = {g.pk for g in purchase_credit_holder_chain(wallet)}
-    row = (
-        LuantiShopPurchaseCredit.objects.filter(item_name=shop_item_name, quantity__gt=0)
-        .exclude(group_id__in=chain_ids)
-        .select_related("group")
-        .order_by("-quantity")
-        .first()
-    )
-    return (row.group.name if row and row.group else "") or ""
+_PURCHASE_META_KEYS = (
+    "mcc_purchased",
+    "mcc_wallet_id",
+    "mcc_top_group_id",
+    "mcc_buy_price_velos",
+)
 
 
-def _parent_pool_locked_holder(
-    *, wallet: Group | None, item_name: str
-) -> Group | None:
-    if wallet is None or not luanti_shop_sell_own_wallet_restricted(wallet):
-        return None
-    for holder in _purchase_credit_holder_chain_full(wallet)[1:]:
-        row = (
-            LuantiShopPurchaseCredit.objects.filter(
-                group=holder, item_name=item_name, quantity__gt=0
-            )
-            .first()
-        )
-        if row is not None:
-            return holder
-    return None
+def _normalize_stack_meta(raw: dict | None) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    inner = raw.get("meta")
+    if isinstance(inner, dict):
+        return inner
+    out: dict = {}
+    for key in _PURCHASE_META_KEYS:
+        if key in raw:
+            out[key] = raw[key]
+    return out
 
 
-def sell_hint_for_inventory_name(*, login_name: str, inventory_name: str) -> dict:
+def purchase_grant_meta(
+    *,
+    wallet: Group,
+    buy_price_velos: int,
+    item: LuantiShopItem | None = None,
+    lang: str = "de",
+) -> dict:
+    from luanti.services.shop_labels import normalize_language_code, resolve_item_display_name
+
+    top_id = resolve_top_group_id(wallet)
+    meta = {
+        "mcc_purchased": "1",
+        "mcc_wallet_id": str(wallet.pk),
+        "mcc_top_group_id": str(top_id or wallet.pk),
+        "mcc_buy_price_velos": str(int(buy_price_velos)),
+    }
+    if item is not None:
+        lang = normalize_language_code(lang)
+        display_name = resolve_item_display_name(item, lang)
+        if display_name:
+            meta["mcc_shop_display_name"] = display_name[:128]
+    return meta
+
+
+def _item_registry_is_tool(item_name: str) -> bool:
+    row = LuantiRegisteredItem.objects.filter(item_name=item_name).only("registry_type").first()
+    if row is None:
+        return False
+    rtype = (row.registry_type or "").strip().lower()
+    return rtype in {"tool", "wearable"}
+
+
+def _refund_pool_wallet_for_meta(session_wallet: Group, meta: dict) -> tuple[Group, str | None]:
+    """Pfand-Pool der Kauf-Wallet (mcc_wallet_id); Session-Wallet muss gleiche TOP haben."""
+    wallet_meta = str(meta.get("mcc_wallet_id") or "").strip()
+    if not wallet_meta:
+        return session_wallet, None
+    try:
+        purchase_id = int(wallet_meta)
+    except (TypeError, ValueError):
+        return session_wallet, "wrong_wallet"
+    if purchase_id == session_wallet.pk:
+        return session_wallet, None
+    purchase = Group.objects.filter(pk=purchase_id).first()
+    if purchase is None:
+        return session_wallet, "wrong_wallet"
+    session_top = resolve_top_group_id(session_wallet)
+    purchase_top = resolve_top_group_id(purchase)
+    if session_top != purchase_top:
+        return session_wallet, "wrong_top"
+    return purchase, None
+
+
+def _sell_refund_velos(
+    *,
+    wallet: Group,
+    stack_meta: dict,
+    item: LuantiShopItem,
+    quantity: int,
+    wear: int = 0,
+) -> tuple[int, str | None, Group | None]:
+    meta = _normalize_stack_meta(stack_meta)
+    if str(meta.get("mcc_purchased") or "") != "1":
+        return 0, "not_purchased", None
+    pool_wallet, pool_err = _refund_pool_wallet_for_meta(wallet, meta)
+    if pool_err:
+        return 0, pool_err, None
+    wallet_top = str(resolve_top_group_id(wallet) or wallet.pk)
+    stack_top = str(meta.get("mcc_top_group_id") or "").strip()
+    if stack_top and stack_top != wallet_top:
+        return 0, "wrong_top", None
+    if wear > 0 and _item_registry_is_tool(item.item_name):
+        return 0, "tool_worn", None
+    try:
+        unit = int(meta.get("mcc_buy_price_velos") or item.buy_price_velos)
+    except (TypeError, ValueError):
+        unit = int(item.buy_price_velos or 0)
+    unit = max(0, unit)
+    qty = max(0, int(quantity))
+    refund = unit * qty
+    if refund <= 0:
+        return 0, "invalid_refund", None
+    if int(pool_wallet.refund_pool_velos or 0) < refund:
+        return 0, "insufficient_refund_pool", None
+    return refund, None, pool_wallet
+
+
+def sell_hint_for_inventory_name(
+    *,
+    login_name: str,
+    inventory_name: str,
+    stack_meta: dict | None = None,
+    wear: int = 0,
+    stack_count: int = 1,
+) -> dict:
     wallet = resolve_group_for_player(login_name)
-    wallet_name = (wallet.name if wallet else "") or ""
+    base = _wallet_hint_fields(wallet)
     item = resolve_shop_item_for_inventory_name(inventory_name, group=wallet)
     if item is None:
         return {
             "sellable": False,
             "reason": "not_in_shop",
-            "wallet_group_name": wallet_name,
+            **base,
         }
     buy_price = int(item.buy_price_velos or 0)
     if wallet is None:
         return {
             "sellable": False,
-            "reason": "no_credit",
-            "wallet_group_name": wallet_name,
+            "reason": "no_wallet",
             "shop_item_name": item.item_name,
             "buy_price_velos": buy_price,
+            **base,
         }
-    credit, holder = find_purchase_credit(wallet=wallet, item_name=item.item_name)
-    if credit is not None and int(credit.quantity or 0) > 0:
-        credit_name = (holder.name if holder else wallet_name) or wallet_name
-        return {
-            "sellable": True,
-            "reason": "ok",
-            "wallet_group_name": wallet_name,
-            "credit_group_name": credit_name,
-            "credit_available": int(credit.quantity),
-            "shop_item_name": item.item_name,
-            "buy_price_velos": buy_price,
-        }
-    pool_holder = _parent_pool_locked_holder(wallet=wallet, item_name=item.item_name)
-    if pool_holder is not None:
+    meta = _normalize_stack_meta(stack_meta)
+    if not meta:
+        pool = int(wallet.refund_pool_velos or 0)
         return {
             "sellable": False,
-            "reason": "parent_pool_locked",
-            "wallet_group_name": wallet_name,
-            "credit_group_name": (pool_holder.name or "").strip() or str(pool_holder.pk),
+            "reason": "needs_meta",
             "shop_item_name": item.item_name,
             "buy_price_velos": buy_price,
+            "refund_pool_velos": pool,
+            "credit_available": 0,
+            **base,
         }
-    foreign = foreign_purchase_credit_group(wallet=wallet, shop_item_name=item.item_name)
-    reason = "other_group" if foreign else "no_credit"
-    return {
-        "sellable": False,
-        "reason": reason,
-        "wallet_group_name": wallet_name,
-        "credit_group_name": foreign,
+    refund, reason, pool_wallet = _sell_refund_velos(
+        wallet=wallet,
+        stack_meta=meta,
+        item=item,
+        quantity=stack_count,
+        wear=wear,
+    )
+    if reason:
+        extra = {}
+        if pool_wallet is None:
+            pw, _ = _refund_pool_wallet_for_meta(wallet, meta)
+            pool_wallet = pw
+        if pool_wallet is not None:
+            extra["refund_pool_velos"] = int(pool_wallet.refund_pool_velos or 0)
+            if pool_wallet.pk != wallet.pk:
+                extra["credit_group_name"] = pool_wallet.name
+        return {
+            "sellable": False,
+            "reason": reason,
+            "shop_item_name": item.item_name,
+            "buy_price_velos": buy_price,
+            **extra,
+            **base,
+        }
+    unit = int(meta.get("mcc_buy_price_velos") or buy_price)
+    max_qty = refund // unit if unit > 0 else 0
+    hint = {
+        "sellable": True,
+        "reason": "ok",
         "shop_item_name": item.item_name,
-        "buy_price_velos": buy_price,
+        "buy_price_velos": unit,
+        "credit_available": max_qty,
+        "max_refund_velos": refund,
+        **base,
     }
+    if pool_wallet is not None and pool_wallet.pk != wallet.pk:
+        hint["credit_group_name"] = pool_wallet.name
+        hint["refund_pool_velos"] = int(pool_wallet.refund_pool_velos or 0)
+    return hint
 
 
-def build_sell_hints(*, login_name: str, item_names: list) -> dict:
+def build_sell_hints(
+    *,
+    login_name: str,
+    item_names: list | None = None,
+    stacks: list | None = None,
+) -> dict:
     hints: dict[str, dict] = {}
+    wallet = resolve_group_for_player(login_name)
+    if stacks:
+        for raw in stacks:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("item_name") or "").strip()
+            if not name:
+                continue
+            try:
+                count = max(1, int(raw.get("quantity") or raw.get("count") or 1))
+            except (TypeError, ValueError):
+                count = 1
+            try:
+                wear = max(0, int(raw.get("wear") or 0))
+            except (TypeError, ValueError):
+                wear = 0
+            meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else raw
+            hint = sell_hint_for_inventory_name(
+                login_name=login_name,
+                inventory_name=name,
+                stack_meta=meta,
+                wear=wear,
+                stack_count=count,
+            )
+            hints[name] = hint
     seen: set[str] = set()
-    for raw in item_names:
+    for raw in item_names or []:
         name = str(raw or "").strip()
-        if not name or name in seen:
+        if not name or name in seen or name in hints:
             continue
         seen.add(name)
         hints[name] = sell_hint_for_inventory_name(login_name=login_name, inventory_name=name)
-    wallet = resolve_group_for_player(login_name)
     return {
         "ok": True,
         "wallet_group_name": (wallet.name if wallet else "") or "",
+        "refund_pool_velos": int(wallet.refund_pool_velos or 0) if wallet else 0,
+        "top_group_id": resolve_top_group_id(wallet) if wallet else None,
         "hints": hints,
     }
 
 
-def prune_empty_purchase_credit(credit: LuantiShopPurchaseCredit) -> None:
-    """Remove credit rows with no remaining sell-back balance (audit stays in transactions)."""
-    credit.refresh_from_db(fields=["quantity"])
-    if int(credit.quantity or 0) <= 0:
-        credit.delete()
+def _shop_response_balances(group: Group | None) -> dict:
+    if group is None:
+        return {
+            "velos_spendable": 0,
+            "refund_pool_velos": 0,
+            "wallet_group_name": "",
+        }
+    group.refresh_from_db(fields=["velos_spendable", "refund_pool_velos"])
+    return {
+        "velos_spendable": int(group.velos_spendable),
+        "refund_pool_velos": int(group.refund_pool_velos or 0),
+        "wallet_group_name": _wallet_group_name(group),
+        "wallet_group_id": group.pk,
+        "top_group_id": resolve_top_group_id(group),
+    }
 
 
 def build_catalog_payload(*, lang: str | None = None) -> dict:
@@ -431,6 +560,15 @@ def shop_buy(
             item_ref = LuantiShopItem.objects.filter(item_name=tx.item_name).first()
             if item_ref:
                 grant_entry["meta"] = _plan_item_meta(item_ref, lang=lang)
+        elif tx.side == LuantiShopTransaction.SIDE_BUY and group is not None:
+            item_ref = LuantiShopItem.objects.filter(item_name=tx.item_name).first()
+            if item_ref:
+                grant_entry["meta"] = purchase_grant_meta(
+                    wallet=group,
+                    buy_price_velos=int(item_ref.buy_price_velos),
+                    item=item_ref,
+                    lang=lang,
+                )
         _log_shop_buy(
             login_name=login_name,
             item_id=item_id,
@@ -444,8 +582,7 @@ def shop_buy(
         return {
             "ok": True,
             "idempotent": True,
-            "velos_spendable": int(group.velos_spendable) if group else 0,
-            "wallet_group_name": _wallet_group_name(group),
+            **_shop_response_balances(group),
             "grant": [grant_entry],
         }
     item = LuantiShopItem.objects.select_related("category").filter(pk=item_id, enabled=True).first()
@@ -477,8 +614,7 @@ def shop_buy(
         return {
             "ok": True,
             "planning": True,
-            "velos_spendable": int(group.velos_spendable) if group else 0,
-            "wallet_group_name": _wallet_group_name(group),
+            **_shop_response_balances(group),
             "grant": [
                 {
                     "item_name": item.item_name,
@@ -490,22 +626,15 @@ def shop_buy(
 
     _assert_shop_real_session(session)
     group = resolve_group_for_player(login_name)
-    if group is None:
-        raise ShopError("no_group")
-    cost = item.buy_price_velos * quantity
-    group = Group.objects.select_for_update().get(pk=group.pk)
-    if group.velos_spendable < cost:
-        raise ShopError("insufficient_velos")
-    group.velos_spendable = F("velos_spendable") - cost
-    group.save(update_fields=["velos_spendable"])
-    group.refresh_from_db(fields=["velos_spendable"])
-    credit, _ = LuantiShopPurchaseCredit.objects.select_for_update().get_or_create(
-        group=group,
-        item_name=item.item_name,
-        defaults={"quantity": 0},
-    )
-    credit.quantity = F("quantity") + quantity
-    credit.save(update_fields=["quantity"])
+    try:
+        assert_leaf_shop_wallet(group)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
+    cost = int(item.buy_price_velos) * quantity
+    try:
+        group = credit_purchase(group, cost, debit_spendable=True)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
     LuantiShopTransaction.objects.create(
         client_tx_id=client_tx_id,
         side=LuantiShopTransaction.SIDE_BUY,
@@ -524,11 +653,22 @@ def shop_buy(
         side=LuantiShopTransaction.SIDE_BUY,
         velos_delta=-cost,
     )
+    grant_meta = purchase_grant_meta(
+        wallet=group,
+        buy_price_velos=int(item.buy_price_velos),
+        item=item,
+        lang=lang,
+    )
     return {
         "ok": True,
-        "velos_spendable": int(group.velos_spendable),
-        "wallet_group_name": _wallet_group_name(group),
-        "grant": [{"item_name": item.item_name, "count": physical_grant_count(quantity)}],
+        **_shop_response_balances(group),
+        "grant": [
+            {
+                "item_name": item.item_name,
+                "count": physical_grant_count(quantity),
+                "meta": grant_meta,
+            }
+        ],
     }
 
 
@@ -541,6 +681,8 @@ def shop_sell(
     quantity: int,
     client_tx_id: str,
     require_active_build_session: bool = True,
+    stack_meta: dict | None = None,
+    wear: int = 0,
 ) -> dict:
     if LuantiShopTransaction.objects.filter(client_tx_id=client_tx_id).exists():
         tx = LuantiShopTransaction.objects.get(client_tx_id=client_tx_id)
@@ -548,8 +690,7 @@ def shop_sell(
         return {
             "ok": True,
             "idempotent": True,
-            "velos_spendable": int(group.velos_spendable) if group else 0,
-            "wallet_group_name": _wallet_group_name(group),
+            **_shop_response_balances(group),
             "refunded": int(tx.velos_delta),
             "take": [{"item_name": tx.item_name, "count": tx.quantity}],
         }
@@ -566,26 +707,32 @@ def shop_sell(
         if item and not item.category.enabled:
             item = None
     group = resolve_group_for_player(login_name)
-    if group is None:
-        raise ShopError("no_group")
+    try:
+        assert_leaf_shop_wallet(group)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
     group = Group.objects.select_for_update().get(pk=group.pk)
     if item is None and item_name:
         item = resolve_shop_item_for_inventory_name(item_name, group=group)
     if not item:
         raise ShopError("item_not_found")
     quantity = validate_shop_quantity(quantity, item)
-    credit, _credit_holder = find_purchase_credit(
-        wallet=group, item_name=item.item_name, for_update=True
+    refund, reason, pool_wallet = _sell_refund_velos(
+        wallet=group,
+        stack_meta=_normalize_stack_meta(stack_meta),
+        item=item,
+        quantity=quantity,
+        wear=int(wear or 0),
     )
-    if credit is None or int(credit.quantity or 0) < quantity:
-        raise ShopError("insufficient_credit")
-    credit.quantity = F("quantity") - quantity
-    credit.save(update_fields=["quantity"])
-    prune_empty_purchase_credit(credit)
-    refund = item.buy_price_velos * quantity
-    group.velos_spendable = F("velos_spendable") + refund
-    group.save(update_fields=["velos_spendable"])
-    group.refresh_from_db(fields=["velos_spendable"])
+    if reason:
+        code = "insufficient_credit" if reason == "insufficient_refund_pool" else reason
+        raise ShopError(code)
+    pool_wallet = pool_wallet or group
+    try:
+        refund_sale(pool_wallet, refund)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
+    group.refresh_from_db(fields=["velos_spendable", "refund_pool_velos"])
     take_count = physical_grant_count(quantity)
     LuantiShopTransaction.objects.create(
         client_tx_id=client_tx_id,
@@ -598,8 +745,7 @@ def shop_sell(
     )
     return {
         "ok": True,
-        "velos_spendable": int(group.velos_spendable),
-        "wallet_group_name": _wallet_group_name(group),
+        **_shop_response_balances(group),
         "refunded": refund,
         "take": [{"item_name": item.item_name, "count": take_count}],
     }
@@ -613,10 +759,10 @@ def shop_sell_batch(
     client_tx_id: str,
     require_active_build_session: bool = True,
 ) -> dict:
-    """Sell multiple stacks; consume purchase credit partially per item.
+    """Sell multiple stacks against the leaf wallet refund pool.
 
-    ``items`` entries: ``{"item_name": str, "quantity": int}`` — physical item count.
-    Purchase credit is stored in the same physical units as shop buy ``quantity``.
+    ``items`` entries:
+    ``{"item_name": str, "quantity": int, "meta"?: dict, "wear"?: int}``.
     """
     if not client_tx_id:
         raise ShopError("missing_client_tx_id")
@@ -638,8 +784,7 @@ def shop_sell_batch(
         return {
             "ok": True,
             "idempotent": True,
-            "velos_spendable": int(group.velos_spendable) if group else 0,
-            "wallet_group_name": _wallet_group_name(group),
+            **_shop_response_balances(group),
             "refunded_total": sum(c["refunded"] for c in consumed),
             "consumed": consumed,
             "rejected": [],
@@ -649,68 +794,83 @@ def shop_sell_batch(
         session = _active_shop_session(login_name)
         _assert_shop_real_session(session)
     group = resolve_group_for_player(login_name)
-    if group is None:
-        raise ShopError("no_group")
+    try:
+        assert_leaf_shop_wallet(group)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
     group = Group.objects.select_for_update().get(pk=group.pk)
 
     if not isinstance(items, list) or not items:
         raise ShopError("invalid_items")
-
-    # Merge duplicate item_names
-    merged: dict[str, int] = {}
-    for raw in items:
-        if not isinstance(raw, dict):
-            continue
-        name = str(raw.get("item_name") or "").strip()
-        try:
-            qty = max(0, int(raw.get("quantity") or 0))
-        except (TypeError, ValueError):
-            qty = 0
-        if not name or qty <= 0:
-            continue
-        merged[name] = merged.get(name, 0) + qty
 
     consumed: list[dict] = []
     rejected: list[dict] = []
     refunded_total = 0
     line = 0
 
-    for item_name, physical_qty in merged.items():
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        item_name = str(raw.get("item_name") or "").strip()
+        try:
+            physical_qty = max(0, int(raw.get("quantity") or 0))
+        except (TypeError, ValueError):
+            physical_qty = 0
+        if not item_name or physical_qty <= 0:
+            continue
+        try:
+            wear = max(0, int(raw.get("wear") or 0))
+        except (TypeError, ValueError):
+            wear = 0
+        stack_meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else raw
+
         item = resolve_shop_item_for_inventory_name(item_name, group=group)
         if not item:
             rejected.append(
                 {"item_name": item_name, "quantity": physical_qty, "reason": "item_not_found"}
             )
             continue
-        credit, _credit_holder = find_purchase_credit(
-            wallet=group, item_name=item.item_name, for_update=True
+        refund, reason, pool_wallet = _sell_refund_velos(
+            wallet=group,
+            stack_meta=_normalize_stack_meta(stack_meta),
+            item=item,
+            quantity=physical_qty,
+            wear=wear,
         )
-        available = int(credit.quantity) if credit else 0
-        if available <= 0:
+        if reason:
+            reject_reason = (
+                "insufficient_credit"
+                if reason == "insufficient_refund_pool"
+                else reason
+            )
+            rejected.append(
+                {"item_name": item_name, "quantity": physical_qty, "reason": reject_reason}
+            )
+            continue
+        pool_wallet = pool_wallet or group
+        try:
+            refund_sale(pool_wallet, refund)
+            group.refresh_from_db(fields=["velos_spendable", "refund_pool_velos"])
+        except RefundPoolError as exc:
             rejected.append(
                 {
                     "item_name": item_name,
                     "quantity": physical_qty,
-                    "reason": "insufficient_credit",
+                    "reason": (
+                        "insufficient_credit"
+                        if exc.code == "insufficient_refund_pool"
+                        else exc.code
+                    ),
                 }
             )
             continue
-        physical_take = min(physical_qty, available)
-
-        credit.quantity = F("quantity") - physical_take
-        credit.save(update_fields=["quantity"])
-        prune_empty_purchase_credit(credit)
-        refund = item.buy_price_velos * physical_take
-        group.velos_spendable = F("velos_spendable") + refund
-        group.save(update_fields=["velos_spendable"])
-        group.refresh_from_db(fields=["velos_spendable"])
         LuantiShopTransaction.objects.create(
             client_tx_id=f"{prefix}{line}",
             side=LuantiShopTransaction.SIDE_SELL,
             login_name=login_name,
             group=group,
             item_name=item.item_name,
-            quantity=physical_take,
+            quantity=physical_qty,
             velos_delta=refund,
         )
         line += 1
@@ -718,39 +878,73 @@ def shop_sell_batch(
         consumed.append(
             {
                 "item_name": item.item_name,
-                "quantity": physical_take,
-                "physical_count": physical_take,
+                "quantity": physical_qty,
+                "physical_count": physical_qty,
                 "refunded": refund,
             }
         )
-        leftover_phys = physical_qty - physical_take
-        if leftover_phys > 0:
-            rejected.append(
-                {
-                    "item_name": item_name,
-                    "quantity": leftover_phys,
-                    "reason": "insufficient_credit",
-                }
-            )
 
     if line == 0 and not consumed:
-        # No marker txs — still ok response with only rejects (SellGUI style).
-        group.refresh_from_db(fields=["velos_spendable"])
         return {
             "ok": True,
-            "velos_spendable": int(group.velos_spendable),
-            "wallet_group_name": _wallet_group_name(group),
+            **_shop_response_balances(group),
             "refunded_total": 0,
             "consumed": [],
             "rejected": rejected,
         }
 
-    group.refresh_from_db(fields=["velos_spendable"])
     return {
         "ok": True,
-        "velos_spendable": int(group.velos_spendable),
-        "wallet_group_name": _wallet_group_name(group),
+        **_shop_response_balances(group),
         "refunded_total": refunded_total,
         "consumed": consumed,
         "rejected": rejected,
+    }
+
+
+@transaction.atomic
+def shop_craft_pool_consume(
+    *,
+    login_name: str,
+    client_tx_id: str,
+    total_velos: int,
+) -> dict:
+    if not client_tx_id:
+        raise ShopError("missing_client_tx_id")
+    from luanti.services.refund_pool import consume_craft_pool
+
+    if LuantiShopTransaction.objects.filter(client_tx_id=client_tx_id).exists():
+        tx = LuantiShopTransaction.objects.get(client_tx_id=client_tx_id)
+        group = tx.group
+        return {
+            "ok": True,
+            "idempotent": True,
+            **_shop_response_balances(group),
+            "consumed_velos": abs(int(tx.velos_delta)),
+        }
+    group = resolve_group_for_player(login_name)
+    try:
+        assert_leaf_shop_wallet(group)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
+    amount = int(total_velos)
+    if amount <= 0:
+        raise ShopError("invalid_amount")
+    try:
+        group = consume_craft_pool(group, amount)
+    except RefundPoolError as exc:
+        raise ShopError(exc.code) from exc
+    LuantiShopTransaction.objects.create(
+        client_tx_id=client_tx_id,
+        side=LuantiShopTransaction.SIDE_SELL,
+        login_name=login_name,
+        group=group,
+        item_name="__craft__",
+        quantity=0,
+        velos_delta=-amount,
+    )
+    return {
+        "ok": True,
+        **_shop_response_balances(group),
+        "consumed_velos": amount,
     }

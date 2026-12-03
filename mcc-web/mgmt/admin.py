@@ -2096,7 +2096,11 @@ class GroupAdmin(RetryOnDbLockMixin, BaseAdmin):
     list_display = ('name', 'short_name', 'group_type', 'distance_total_display', 'parent_display', 'is_visible', 'color_preview', 'logo_preview')
     list_editable = ('is_visible', 'short_name')
     search_fields = ('name', 'short_name')
-    readonly_fields = ('logo_preview', 'color_preview', 'admin_luanti_shop_sell_policy')
+    readonly_fields = (
+        'logo_preview',
+        'color_preview',
+        'admin_luanti_shop_sell_policy',
+    )
     change_list_template = 'admin/api/group_change_list.html'
     inlines = [GroupMilestoneAchievementInline]
     filter_horizontal = ('managers',)  # Verwende FilteredSelectMultiple Widget für managers-Feld
@@ -2138,7 +2142,19 @@ class GroupAdmin(RetryOnDbLockMixin, BaseAdmin):
                            'um den Hex-Code zu ermitteln.'))
         }),
         (_('Statistiken'), {
-            'fields': ('distance_total', 'velos_total', 'velos_spendable', 'mc_username', 'luanti_username')
+            'fields': (
+                'distance_total',
+                'velos_total',
+                'velos_spendable',
+                'refund_pool_velos',
+                'mc_username',
+                'luanti_username',
+            ),
+            'description': _(
+                'Shop-Pfand-Pool gilt für Luanti-Wallets (TOP-Gruppe oder Leaf unter der TOP); '
+                'wird über Luanti-Shop-Käufe, Verkäufe und Craft gebucht. '
+                'System-Admins können den Wert hier manuell setzen (z. B. Korrektur/Reset).'
+            ),
         }),
         (_('Luanti Shop'), {
             'fields': ('luanti_shop_sell_own_wallet_credit_only',),
@@ -2240,6 +2256,7 @@ class GroupAdmin(RetryOnDbLockMixin, BaseAdmin):
         readonly = list(self.readonly_fields)
         if not request.user.is_superuser:
             readonly.append('managers')
+            readonly.append('refund_pool_velos')
         return readonly
     
     def formfield_for_manytomany(self, db_field, request, **kwargs):

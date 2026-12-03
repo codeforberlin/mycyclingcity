@@ -12,9 +12,9 @@ from api.models import Group, GroupType
 from luanti.services.http_security import sign_payload
 from luanti.models import (
     LuantiAccount,
+    LuantiRegisteredItem,
     LuantiShopCategory,
     LuantiShopItem,
-    LuantiShopPurchaseCredit,
 )
 from luanti.services.session_control import start_session
 from luanti.services.shop import (
@@ -22,8 +22,9 @@ from luanti.services.shop import (
     purchase_credit_holder_chain,
     shop_sell,
     shop_sell_batch,
+    sell_hint_for_inventory_name,
+    purchase_grant_meta,
 )
-from luanti.services.shop import sell_hint_for_inventory_name
 
 
 def _signed(body: dict, server_id: str = "luanti-1") -> dict:
@@ -35,7 +36,7 @@ def _signed(body: dict, server_id: str = "luanti-1") -> dict:
 
 
 @pytest.mark.django_db
-def test_purchase_credit_chain_respects_top_flag(db):
+def test_purchase_credit_chain_legacy_stub(db):
     gtype, _ = GroupType.objects.get_or_create(name="RestrictType")
     top = Group.objects.create(
         name="SchoolTOP",
@@ -49,27 +50,17 @@ def test_purchase_credit_chain_respects_top_flag(db):
         luanti_username="RestrictPlayer",
     )
     assert luanti_shop_sell_own_wallet_restricted(leaf) is False
-    assert [g.pk for g in purchase_credit_holder_chain(leaf)] == [leaf.pk, top.pk]
-
-    top.luanti_shop_sell_own_wallet_credit_only = True
-    top.save(update_fields=["luanti_shop_sell_own_wallet_credit_only"])
-    assert luanti_shop_sell_own_wallet_restricted(leaf) is True
     assert [g.pk for g in purchase_credit_holder_chain(leaf)] == [leaf.pk]
 
 
 @pytest.mark.django_db
-def test_sell_hints_parent_pool_locked(db):
-    gtype, _ = GroupType.objects.get_or_create(name="HintRestrict")
-    top = Group.objects.create(
-        name="TOP-Hint",
-        group_type=gtype,
-        luanti_shop_sell_own_wallet_credit_only=True,
-    )
+def test_sell_hint_requires_purchase_meta(db):
+    gtype, _ = GroupType.objects.get_or_create(name="HintPool")
     leaf = Group.objects.create(
         name="Leaf-Hint",
         group_type=gtype,
-        parent=top,
         luanti_username="HintRestrictPlayer",
+        refund_pool_velos=20,
     )
     LuantiAccount.objects.create(
         login_name="HintRestrictPlayer",
@@ -89,25 +80,134 @@ def test_sell_hints_parent_pool_locked(db):
         buy_price_velos=3,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(group=top, item_name=item.item_name, quantity=5)
     hint = sell_hint_for_inventory_name(
         login_name="HintRestrictPlayer",
         inventory_name="mcl_core:dirt",
     )
     assert hint["sellable"] is False
-    assert hint["reason"] == "parent_pool_locked"
-    assert hint["credit_group_name"] == top.name
+    assert hint["reason"] == "needs_meta"
 
-    LuantiShopPurchaseCredit.objects.create(group=leaf, item_name=item.item_name, quantity=2)
+    meta = purchase_grant_meta(wallet=leaf, buy_price_velos=3)
     hint2 = sell_hint_for_inventory_name(
         login_name="HintRestrictPlayer",
         inventory_name="mcl_core:dirt",
+        stack_meta=meta,
+        stack_count=2,
     )
     assert hint2["sellable"] is True
 
 
 @pytest.mark.django_db
-def test_shop_sell_with_top_pool_credit_when_flag_off(db):
+def test_sell_hint_tool_worn_blocks_wearable_tools(db):
+    gtype, _ = GroupType.objects.get_or_create(name="WearType")
+    leaf = Group.objects.create(
+        name="Leaf-Wear",
+        group_type=gtype,
+        luanti_username="WearPlayer",
+        refund_pool_velos=50,
+    )
+    LuantiAccount.objects.create(
+        login_name="WearPlayer",
+        id_tag="rfid-wear",
+        assigned_to_group=leaf,
+        allowed_modes=["build"],
+    )
+    start_session(
+        account=LuantiAccount.objects.get(login_name="WearPlayer"),
+        mode="build",
+        duration=30,
+    )
+    LuantiRegisteredItem.objects.create(
+        item_name="mcl_tools:pick_iron",
+        kind="tool",
+        registry_type="tool",
+    )
+    cat = LuantiShopCategory.objects.create(slug="tools", name="Tools")
+    LuantiShopItem.objects.create(
+        category=cat,
+        item_name="mcl_tools:pick_iron",
+        buy_price_velos=10,
+        stack_size=1,
+    )
+    meta = purchase_grant_meta(wallet=leaf, buy_price_velos=10, item=None)
+    ok = sell_hint_for_inventory_name(
+        login_name="WearPlayer",
+        inventory_name="mcl_tools:pick_iron",
+        stack_meta=meta,
+        wear=0,
+    )
+    assert ok["sellable"] is True
+    worn = sell_hint_for_inventory_name(
+        login_name="WearPlayer",
+        inventory_name="mcl_tools:pick_iron",
+        stack_meta=meta,
+        wear=1,
+    )
+    assert worn["sellable"] is False
+    assert worn["reason"] == "tool_worn"
+
+
+@pytest.mark.django_db
+def test_shop_sell_top_wallet_uses_leaf_purchase_pool(db):
+    gtype, _ = GroupType.objects.get_or_create(name="SellTopPool")
+    top = Group.objects.create(
+        name="SchoolSellTOP",
+        group_type=gtype,
+        velos_spendable=0,
+        refund_pool_velos=0,
+    )
+    leaf = Group.objects.create(
+        name="ClassSellLeaf",
+        group_type=gtype,
+        parent=top,
+        velos_spendable=5,
+        refund_pool_velos=10,
+    )
+    LuantiAccount.objects.create(
+        login_name="SellTopPlayer",
+        id_tag="rfid-sell-top",
+        assigned_to_group=top,
+        active_wallet=top,
+        wallet_mode=LuantiAccount.WALLET_FIXED,
+        allowed_modes=["build"],
+    )
+    start_session(
+        account=LuantiAccount.objects.get(login_name="SellTopPlayer"),
+        mode="build",
+        duration=30,
+    )
+    cat = LuantiShopCategory.objects.create(slug="stp", name="STP")
+    LuantiShopItem.objects.create(
+        category=cat,
+        item_name="mcl_core:dirt",
+        buy_price_velos=5,
+        stack_size=64,
+    )
+    meta = purchase_grant_meta(wallet=leaf, buy_price_velos=5)
+    from luanti.services.shop import sell_hint_for_inventory_name, shop_sell
+
+    hint = sell_hint_for_inventory_name(
+        login_name="SellTopPlayer",
+        inventory_name="mcl_core:dirt",
+        stack_meta=meta,
+    )
+    assert hint["sellable"] is True
+    result = shop_sell(
+        login_name="SellTopPlayer",
+        item_name="mcl_core:dirt",
+        quantity=1,
+        client_tx_id="sell-top-leaf-pool",
+        stack_meta=meta,
+    )
+    assert result["ok"] is True
+    leaf.refresh_from_db()
+    top.refresh_from_db()
+    assert leaf.refund_pool_velos == 5
+    assert leaf.velos_spendable == 10
+
+
+@pytest.mark.django_db
+def test_shop_sell_wrong_top_rejected(db):
     gtype, _ = GroupType.objects.get_or_create(name="SellOpen")
     top = Group.objects.create(name="TOP-Open", group_type=gtype)
     leaf = Group.objects.create(
@@ -116,6 +216,7 @@ def test_shop_sell_with_top_pool_credit_when_flag_off(db):
         parent=top,
         luanti_username="SellOpenPlayer",
         velos_spendable=0,
+        refund_pool_velos=50,
     )
     LuantiAccount.objects.create(
         login_name="SellOpenPlayer",
@@ -129,131 +230,23 @@ def test_shop_sell_with_top_pool_credit_when_flag_off(db):
         duration=30,
     )
     cat = LuantiShopCategory.objects.create(slug="so", name="SO")
-    item = LuantiShopItem.objects.create(
+    LuantiShopItem.objects.create(
         category=cat,
-        item_name="mcl_core:stone",
-        buy_price_velos=2,
+        item_name="mcl_core:dirt",
+        buy_price_velos=5,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(group=top, item_name=item.item_name, quantity=1)
-    result = shop_sell(
-        login_name="SellOpenPlayer",
-        item_name=item.item_name,
-        quantity=1,
-        client_tx_id="sell-open-1",
-    )
-    assert result["ok"] is True
-    leaf.refresh_from_db()
-    assert leaf.velos_spendable == 2
-
-
-@pytest.mark.django_db
-def test_shop_sell_rejects_top_pool_when_flag_on(db):
-    gtype, _ = GroupType.objects.get_or_create(name="SellLocked")
-    top = Group.objects.create(
-        name="TOP-Locked",
-        group_type=gtype,
-        luanti_shop_sell_own_wallet_credit_only=True,
-    )
-    leaf = Group.objects.create(
-        name="Leaf-Locked",
-        group_type=gtype,
-        parent=top,
-        luanti_username="SellLockedPlayer",
-    )
-    LuantiAccount.objects.create(
-        login_name="SellLockedPlayer",
-        id_tag="rfid-sell-locked",
-        assigned_to_group=leaf,
-        allowed_modes=["build"],
-    )
-    start_session(
-        account=LuantiAccount.objects.get(login_name="SellLockedPlayer"),
-        mode="build",
-        duration=30,
-    )
-    cat = LuantiShopCategory.objects.create(slug="sl", name="SL")
-    item = LuantiShopItem.objects.create(
-        category=cat,
-        item_name="mcl_core:stone",
-        buy_price_velos=2,
-        stack_size=64,
-    )
-    LuantiShopPurchaseCredit.objects.create(group=top, item_name=item.item_name, quantity=3)
+    bad_meta = purchase_grant_meta(wallet=leaf, buy_price_velos=5)
+    bad_meta["mcc_top_group_id"] = "99999"
     from luanti.services.shop import ShopError
 
     with pytest.raises(ShopError) as exc:
         shop_sell(
-            login_name="SellLockedPlayer",
-            item_name=item.item_name,
+            login_name="SellOpenPlayer",
+            item_name="mcl_core:dirt",
             quantity=1,
-            client_tx_id="sell-locked-1",
+            client_tx_id="sell-wrong-top",
+            require_active_build_session=True,
+            stack_meta=bad_meta,
         )
-    assert exc.value.code == "insufficient_credit"
-
-    batch = shop_sell_batch(
-        login_name="SellLockedPlayer",
-        items=[{"item_name": item.item_name, "quantity": 1}],
-        client_tx_id="sell-locked-batch-1",
-    )
-    assert batch["ok"] is True
-    assert batch["consumed"] == []
-    assert len(batch["rejected"]) == 1
-    assert batch["rejected"][0]["reason"] == "insufficient_credit"
-
-
-@pytest.mark.django_db
-@override_settings(
-    MCC_LUANTI_HTTP_SHARED_SECRET="test-secret",
-    MCC_LUANTI_ALLOWED_SERVER_IDS=["luanti-1"],
-)
-def test_api_sell_hints_parent_pool_locked(client):
-    settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
-    gtype, _ = GroupType.objects.get_or_create(name="APIRestrict")
-    top = Group.objects.create(
-        name="API-TOP",
-        group_type=gtype,
-        luanti_shop_sell_own_wallet_credit_only=True,
-    )
-    leaf = Group.objects.create(
-        name="API-Leaf",
-        group_type=gtype,
-        parent=top,
-        luanti_username="APIRestrictPlayer",
-    )
-    LuantiAccount.objects.create(
-        login_name="APIRestrictPlayer",
-        id_tag="rfid-api-restrict",
-        assigned_to_group=leaf,
-        allowed_modes=["build"],
-    )
-    start_session(
-        account=LuantiAccount.objects.get(login_name="APIRestrictPlayer"),
-        mode="build",
-        duration=30,
-    )
-    cat = LuantiShopCategory.objects.create(slug="ar", name="AR")
-    item = LuantiShopItem.objects.create(
-        category=cat,
-        item_name="mcl_core:dirt",
-        buy_price_velos=1,
-        stack_size=64,
-    )
-    LuantiShopPurchaseCredit.objects.create(group=top, item_name=item.item_name, quantity=2)
-    resp = client.post(
-        "/api/luanti/shop/sell_hints/",
-        data=json.dumps(
-            _signed(
-                {
-                    "player": "APIRestrictPlayer",
-                    "item_names": [item.item_name],
-                }
-            )
-        ),
-        content_type="application/json",
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    hint = data["hints"][item.item_name]
-    assert hint["sellable"] is False
-    assert hint["reason"] == "parent_pool_locked"
+    assert exc.value.code == "wrong_top"

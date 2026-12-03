@@ -92,12 +92,17 @@ def resolve_wallet_group(
 
 
 def wallet_payload(account: LuantiAccount | None, *, session: LuantiSession | None = None) -> dict:
+    from luanti.services.refund_pool import resolve_top_group_id
+
     group = resolve_wallet_group(account, session=session)
+    top_id = resolve_top_group_id(group) if group else None
     return {
         "wallet_group_id": group.pk if group else None,
         "wallet_group_name": group.name if group else "",
+        "top_group_id": top_id,
         "team_key": _team_key(group),
         "velos_spendable": int(group.velos_spendable or 0) if group else 0,
+        "refund_pool_velos": int(group.refund_pool_velos or 0) if group else 0,
     }
 
 
@@ -135,8 +140,8 @@ def withdraw_velos(*, login_name: str, amount: int) -> dict:
     }
 
 
-def candidate_wallet_groups(home: Group | None) -> list[Group]:
-    """True leaf groups under a TOP/home group (for wallet dropdowns)."""
+def descendant_leaf_groups(home: Group | None) -> list[Group]:
+    """True leaf groups under home (excluding home itself)."""
     if home is None:
         return []
     leaves: list[Group] = []
@@ -153,6 +158,25 @@ def candidate_wallet_groups(home: Group | None) -> list[Group]:
     walk(home)
     leaves.sort(key=lambda g: (g.name or "").lower())
     return leaves
+
+
+def candidate_wallet_groups(home: Group | None) -> list[Group]:
+    """Luanti active_wallet choices: TOP home + all descendant leaves."""
+    if home is None:
+        return []
+    candidates: list[Group] = []
+    if home.parent_id is None:
+        candidates.append(home)
+    candidates.extend(descendant_leaf_groups(home))
+    seen: set[int] = set()
+    unique: list[Group] = []
+    for g in candidates:
+        if g.pk in seen:
+            continue
+        seen.add(g.pk)
+        unique.append(g)
+    unique.sort(key=lambda g: (g.name or "").lower())
+    return unique
 
 
 def leaves_by_home_payload(top_groups) -> dict[str, list[dict]]:

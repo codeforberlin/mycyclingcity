@@ -17,6 +17,52 @@ resolve_abs() {
 
 LUANTI_MODS_DEPLOYED="${MCC_LUANTI_MODS_DIR:-$MCC_WEB_PHYSICAL/luanti_mod}"
 LUANTI_MODS_DEPLOYED="$(resolve_abs "$LUANTI_MODS_DEPLOYED")"
+
+# NAS dev is the Luanti mod source of truth while hacking on this workstation.
+# Without this, luanti_server.sh (started from /data/appl/mcc/mcc-web-*) copies stale luanti_mod.
+pick_nas_dev_luanti_mod_root() {
+    local candidate
+    if [ -n "${MCC_LUANTI_MODS_SYNC_SRC:-}" ] && [ -d "${MCC_LUANTI_MODS_SYNC_SRC}/mcc_bridge" ]; then
+        resolve_abs "$MCC_LUANTI_MODS_SYNC_SRC"
+        return 0
+    fi
+    for candidate in \
+        "/nas/public/dev/mycyclingcity/mcc-web/luanti_mod" \
+        "/home/roland/nas/public/dev/mycyclingcity/mcc-web/luanti_mod"; do
+        if [ -d "$candidate/mcc_bridge" ]; then
+            resolve_abs "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+should_prefer_nas_dev_luanti_mods() {
+    case "${MCC_LUANTI_MODS_FROM_NAS_DEV:-auto}" in
+        0|no|false) return 1 ;;
+        1|yes|true) return 0 ;;
+    esac
+    if [ -n "${MCC_LUANTI_MODS_DIR:-}" ]; then
+        return 1
+    fi
+    if [ ! -d "/data/games/mcc/luanti" ]; then
+        return 1
+    fi
+  case "$LUANTI_MODS_DEPLOYED" in
+        /data/appl/mcc/*) return 0 ;;
+    esac
+    return 1
+}
+
+NAS_DEV_LUANTI_MOD=""
+if should_prefer_nas_dev_luanti_mods; then
+    if NAS_DEV_LUANTI_MOD="$(pick_nas_dev_luanti_mod_root)"; then
+        if [ "$NAS_DEV_LUANTI_MOD" != "$LUANTI_MODS_DEPLOYED" ]; then
+            echo "Luanti mods: NAS dev source $NAS_DEV_LUANTI_MOD (not $LUANTI_MODS_DEPLOYED)"
+            LUANTI_MODS_DEPLOYED="$NAS_DEV_LUANTI_MOD"
+        fi
+    fi
+fi
 # Symlink target only: stable mcc-web symlink, not mcc-web-1.x.y (pwd -P).
 LUANTI_MODS_LINK_BASE="${MCC_LUANTI_MODS_LINK_BASE:-$MCC_WEB_LOGICAL/luanti_mod}"
 GAME_MODS_DIR="${MCC_LUANTI_GAME_MODS_DIR:-/data/games/mcc/luanti/games/mycyclingcity/mods}"

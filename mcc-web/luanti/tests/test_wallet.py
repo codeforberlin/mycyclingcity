@@ -30,7 +30,7 @@ def api_client():
 
 
 @pytest.mark.django_db
-def test_candidate_wallet_groups_only_leaves():
+def test_candidate_wallet_groups_top_and_leaves():
     from luanti.services.wallet import candidate_wallet_groups
 
     gtype, _ = GroupType.objects.get_or_create(name="WalletTypeLeaf")
@@ -39,10 +39,61 @@ def test_candidate_wallet_groups_only_leaves():
     mid = Group.objects.create(name="Mid", group_type=gtype, parent=top)
     nested = Group.objects.create(name="NestedLeaf", group_type=gtype, parent=mid, velos_spendable=1)
     ids = {g.pk for g in candidate_wallet_groups(top)}
+    assert top.pk in ids
     assert leaf.pk in ids
     assert nested.pk in ids
-    assert top.pk not in ids
     assert mid.pk not in ids
+
+
+@pytest.mark.django_db
+def test_shop_wallet_top_group_with_children():
+    from luanti.models import LuantiShopCategory, LuantiShopItem
+    from luanti.services.session_control import start_session
+    from luanti.services.shop import shop_buy, shop_sell
+
+    gtype, _ = GroupType.objects.get_or_create(name="WalletTypeTopShop")
+    top = Group.objects.create(
+        name="SchoolTOPShop", group_type=gtype, velos_spendable=40, parent=None
+    )
+    Group.objects.create(name="ClassLeafShop", group_type=gtype, parent=top, velos_spendable=5)
+    account = LuantiAccount.objects.create(
+        login_name="TopShopKid",
+        id_tag="rfid-topshop",
+        assigned_to_group=top,
+        active_wallet=top,
+        wallet_mode=LuantiAccount.WALLET_FIXED,
+        allowed_modes=["build"],
+    )
+    start_session(account=account, mode="build", duration=30)
+    cat = LuantiShopCategory.objects.create(slug="blocks-top", name="Blocks")
+    item = LuantiShopItem.objects.create(
+        category=cat,
+        item_name="mcl_core:stone",
+        buy_price_velos=7,
+        stack_size=64,
+    )
+    buy = shop_buy(
+        login_name="TopShopKid",
+        item_id=item.pk,
+        quantity=1,
+        client_tx_id="top-wallet-buy-1",
+    )
+    assert buy["ok"] is True
+    top.refresh_from_db()
+    assert top.velos_spendable == 33
+    assert top.refund_pool_velos == 7
+    meta = buy["grant"][0]["meta"]
+    sell = shop_sell(
+        login_name="TopShopKid",
+        item_name=item.item_name,
+        quantity=1,
+        client_tx_id="top-wallet-sell-1",
+        stack_meta=meta,
+    )
+    assert sell["ok"] is True
+    top.refresh_from_db()
+    assert top.velos_spendable == 40
+    assert top.refund_pool_velos == 0
 
 
 @pytest.mark.django_db

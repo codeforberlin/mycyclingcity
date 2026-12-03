@@ -186,6 +186,8 @@ local function mcc_plan_api()
     return mod_availability.plan_api()
 end
 
+dofile(modpath .. "/purchase_meta.lua")
+
 dofile(modpath .. "/shop_gui.lua")
 mcc_bridge.init_shop_gui(api_post)
 
@@ -620,6 +622,17 @@ local function stack_to_inventory_entry(stack, slot_index)
             mcc_target_name = im:get_string("mcc_target_name"),
             mcc_shop_display_name = im:get_string("mcc_shop_display_name"),
         }
+    elseif im and im:get_string("mcc_purchased") == "1" then
+        entry.meta = {
+            mcc_purchased = "1",
+            mcc_wallet_id = im:get_string("mcc_wallet_id"),
+            mcc_top_group_id = im:get_string("mcc_top_group_id"),
+            mcc_buy_price_velos = im:get_string("mcc_buy_price_velos"),
+        }
+        local display = im:get_string("mcc_shop_display_name")
+        if display ~= "" then
+            entry.meta.mcc_shop_display_name = display
+        end
     end
     return entry
 end
@@ -661,7 +674,14 @@ local function apply_inventory_list(player, stacks)
             end
             local mp_inv = mcc_plan_api()
             if type(stack.meta) == "table" and mp_inv and mp_inv.apply_meta_to_stack then
-                item = mp_inv.apply_meta_to_stack(item, stack.meta)
+                if tostring(stack.meta.mcc_plan or "") == "1" then
+                    item = mp_inv.apply_meta_to_stack(item, stack.meta)
+                end
+            end
+            if type(stack.meta) == "table" and tostring(stack.meta.mcc_purchased or "") == "1" then
+                if mcc_bridge and mcc_bridge.apply_purchase_grant_meta then
+                    item = mcc_bridge.apply_purchase_grant_meta(item, { meta = stack.meta })
+                end
             end
             local idx = tonumber(stack.slot)
             if not idx or idx < 1 or idx > inv:get_size("main") then
@@ -1547,6 +1567,13 @@ end
 
 local VOID_SAFE_DIG_SCOOP_RADIUS = 0.45
 
+local function apply_dig_drop_meta(pos, stack, player_name)
+    if mcc_bridge and mcc_bridge.apply_dig_drop_meta then
+        return mcc_bridge.apply_dig_drop_meta(pos, stack, player_name)
+    end
+    return stack
+end
+
 local function void_safe_dig_enabled()
     local v = tostring(settings_get("void_safe_dig", "true")):lower()
     return v == "true" or v == "1" or v == "yes"
@@ -1572,9 +1599,13 @@ local function install_direct_dig_to_inventory()
         return string.format("%d,%d,%d", p.x, p.y, p.z)
     end
 
-    core.register_on_dignode(function(pos, oldnode)
+    core.register_on_dignode(function(pos, oldnode, digger)
         if not pos then
             return
+        end
+        if mcc_bridge and mcc_bridge.capture_dig_purchase_meta then
+            local dug_name = oldnode and oldnode.name or nil
+            mcc_bridge.capture_dig_purchase_meta(pos, digger, dug_name)
         end
         local key = dig_pos_key(pos)
         if oldnode and oldnode.name then
@@ -1619,12 +1650,13 @@ local function install_direct_dig_to_inventory()
         return got:get_name() == want:get_name()
     end
 
-    local function give_drop_list_to_inv(inv, drops, pos, old_add_item)
+    local function give_drop_list_to_inv(inv, drops, pos, old_add_item, player_name)
         if type(drops) ~= "table" or not inv then
             return
         end
         for _, item in ipairs(drops) do
             local stack = ItemStack(item)
+            stack = apply_dig_drop_meta(pos, stack, player_name)
             if not stack:is_empty() then
                 local leftover = inv:add_item("main", stack)
                 if old_add_item and pos and not leftover:is_empty() then
@@ -1634,14 +1666,15 @@ local function install_direct_dig_to_inventory()
         end
     end
 
-    local function scoop_item_entities_at_dig_pos(pos, inv)
+    local function scoop_item_entities_at_dig_pos(pos, inv, player_name)
         if not pos or not inv then
             return
         end
         for _, obj in ipairs(core.get_objects_inside_radius(pos, VOID_SAFE_DIG_SCOOP_RADIUS) or {}) do
             local ent = obj:get_luaentity()
             if ent and ent.itemstring and ent.itemstring ~= "" and not ent._removed then
-                local leftover = inv:add_item("main", ItemStack(ent.itemstring))
+                local stack = apply_dig_drop_meta(pos, ItemStack(ent.itemstring), player_name)
+                local leftover = inv:add_item("main", stack)
                 if leftover:is_empty() then
                     ent._removed = true
                     obj:remove()
@@ -1668,6 +1701,10 @@ local function install_direct_dig_to_inventory()
 
         local dug_oldnode = take_dug_oldnode(pos)
         local pname = digger:get_player_name()
+        if mcc_bridge and mcc_bridge.capture_dig_purchase_meta then
+            local dug_name = dug_oldnode and dug_oldnode.name or nil
+            mcc_bridge.capture_dig_purchase_meta(pos, digger, dug_name)
+        end
         local harvest_ok = node_harvestable_by_digger(digger, dug_oldnode)
 
         dig_drop_receiver = digger
@@ -1679,6 +1716,7 @@ local function install_direct_dig_to_inventory()
                 if vector.distance(vector.new(p), dig_drop_pos) > VOID_SAFE_DIG_SCOOP_RADIUS + 0.1 then
                     return old_add_item(p, stack)
                 end
+                stack = apply_dig_drop_meta(dig_drop_pos, stack, pname)
                 local receiver_inv = dig_drop_receiver:get_inventory()
                 if receiver_inv then
                     if receiver_inv:get_size("main") < 36 then
@@ -1702,7 +1740,7 @@ local function install_direct_dig_to_inventory()
         end
 
         if dig_drop_hooked == 0 then
-            scoop_item_entities_at_dig_pos(pos, inv)
+            scoop_item_entities_at_dig_pos(pos, inv, pname)
         end
 
         if get_stored_mode(pname) == "build"
@@ -1711,7 +1749,13 @@ local function install_direct_dig_to_inventory()
             and dig_drop_hooked == 0
             and drops_match_dug_node(dug_oldnode, drops)
         then
-            give_drop_list_to_inv(inv, drops, pos, old_add_item)
+            give_drop_list_to_inv(inv, drops, pos, old_add_item, pname)
+        end
+        if mcc_bridge and mcc_bridge.clear_dig_purchase_meta then
+            mcc_bridge.clear_dig_purchase_meta(pos, pname)
+        end
+        if mcc_bridge and mcc_bridge.stamp_player_inventory_from_loose then
+            mcc_bridge.stamp_player_inventory_from_loose(pname)
         end
     end
     core.log(
@@ -2104,6 +2148,7 @@ core.register_on_mods_loaded(function()
     mod_availability.log_partner_mods()
     install_play_mode_world_protection()
     install_cart_place_audit()
+    mcc_bridge.install_purchase_meta_bridge(api_post)
     install_direct_dig_to_inventory()
     -- Always ensure void worlds have a landing pad (independent of HTTP).
     --RR disabled    core.after(1, ensure_spawn_platform)
@@ -2343,8 +2388,11 @@ core.register_chatcommand("mccbuy", {
                 local inv = player:get_inventory()
                 for _, g in ipairs(data.grant) do
                     local stack = ItemStack((g.item_name or "") .. " " .. tostring(g.count or 1))
-                    if type(g.meta) == "table" and mp and mp.apply_meta_to_stack then
-                        stack = mp.apply_meta_to_stack(stack, g.meta)
+                    if type(g.meta) == "table" and mcc_bridge.apply_purchase_grant_meta then
+                        stack = mcc_bridge.apply_purchase_grant_meta(stack, g)
+                    end
+                    if mcc_bridge.remember_loose_purchase_meta and type(g.meta) == "table" then
+                        mcc_bridge.remember_loose_purchase_meta(name, { stack:get_name() }, g.meta)
                     end
                     inv:add_item("main", stack)
                 end

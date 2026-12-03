@@ -43,13 +43,15 @@ def test_parse_steps_json_line():
     MCC_LUANTI_SESSION_BOOTSTRAP_PRESET_SLUG="session-bootstrap",
 )
 def test_session_start_queues_bootstrap():
-    LuantiCityPreset.objects.create(
+    LuantiCityPreset.objects.get_or_create(
         slug="session-bootstrap",
-        name="Bootstrap",
-        steps=[{"op": "set_time", "value": 6000}],
-        enabled=True,
-        is_system=True,
-        requires_confirmation=False,
+        defaults={
+            "name": "Bootstrap",
+            "steps": [{"op": "set_time", "value": 6000}],
+            "enabled": True,
+            "is_system": True,
+            "requires_confirmation": False,
+        },
     )
     account = LuantiAccount.objects.create(
         login_name="Schule1",

@@ -59,7 +59,7 @@ Unter **Luanti → Accounts**:
 - **Liste:** Filter nach **TOP-Gruppe** (wie bei Sessions), Textsuche (`Login`, RFID, Anzeigename), Status aktiv/inaktiv, Seiten à 25 Einträge. Superuser: zusätzlich Filter **Ohne TOP**.
 - **Anlegen** bleibt oben auf der Liste; Heimat-TOP wird vorausgewählt, wenn ein TOP-Filter aktiv ist.
 - **Bearbeiten** öffnet die **Detailseite** pro Account (Wallet, Session-Dauer, Flags, Passwort).
-- **Spieler-Inventar (Admin):** Pro Modus (`play` / `plan` / `build`) Inventar ansehen und bearbeiten (`change_luantiplayerinventory`). Bei **Bauen** optional **Stacks verkaufen** (`sell_luantiplayerinventory`, Preset `luanti_admin`): dieselben Shop-Regeln wie ingame (Kaufguthaben, Velos-Rückerstattung, TOP-Sperre `luanti_shop_sell_own_wallet_credit_only`). Plan-Items sind nicht verkaufbar. Nach Verkauf wird das DB-Inventar angepasst und bei passender Online-Session per `SET_INVENTORY` live synchronisiert.
+- **Spieler-Inventar (Admin):** Pro Modus (`play` / `plan` / `build`) Inventar ansehen und bearbeiten (`change_luantiplayerinventory`). Bei **Bauen** optional **Stacks verkaufen** (`sell_luantiplayerinventory`, Preset `luanti_admin`): dieselben Shop-Regeln wie ingame (**Pfand-Pool** `refund_pool_velos` auf der Leaf-Wallet, Item-Meta `mcc_purchased`, Velos-Rückerstattung). Plan-Items sind nicht verkaufbar. Nach Verkauf wird das DB-Inventar angepasst und bei passender Online-Session per `SET_INVENTORY` live synchronisiert.
 
 ### Login-Passwörter (Luanti Client)
 
@@ -131,11 +131,9 @@ Optional vorher: **Minecraft-Shop importieren** (spiegelt MC-Kategorien/Preise; 
   2. Danach der **Plan-Velos-Pool** der Zone (Admin: geschützte Region → Plan-Velos-Gruppen, optional Regional-TOP).
   Im Tab **Umwandeln** siehst du den Pool, dein Wallet und kindgerechte Hinweise (Lua `shop_gui.lua`). `available_convert_velos` in der Plan-Summary zählt Pool **plus** dein Wallet, wenn es nicht schon im Pool enthalten ist.
 - **Auto-Umwandlung / Live-Umwandlung** (Strampeln, Admin-START, kein Spieler am Knopf): **nur Plan-Pool**, **kein** Vorziehen des Spieler-Wallets — wie bisher.
-- **Verkauf nach Umwandlung (Kaufguthaben):** strikte, einfache Regel — gut erklärbar für Kinder:
-  - Zahlt **eine Person beim manuellen Umwandeln den ganzen Blockpreis allein aus ihrem Shop-Wallet** → Kaufguthaben für den späteren Verkauf liegt auf **dieser Gruppe**.
-  - Wenn **irgendein Velo** aus dem Plan-Pool (oder einer zweiten Gruppe) mitbezahlt wird → Kaufguthaben auf der **effektiven Regional-TOP** der Zone (Master- oder Sub-TOP). **Kein** Anteilssplit — auch 1 Velo aus dem Pool reicht für TOP-Guthaben. Das belohnt **Eigenfinanzierung** (Anreiz, selbst Velos aufzubringen).
-  - Beim **Verkaufen** gilt weiter: wer verkauft, bekommt die **Velos** auf die aktuelle Session-Wallet; Kaufguthaben muss auf der Gruppe der TOP-Kette liegen, damit der Block verkaufbar ist (Standard: eigene Wallet, sonst TOP-Pool).
-- **Verkauf nur eigenes Kaufguthaben (TOP-Sperre):** Admin → **Gruppen** → TOP-Gruppe → Feldset **Luanti Shop** → Checkbox **Luanti: Verkauf nur eigenes Kaufguthaben (TOP)**. Wenn aktiv, dürfen Kind-Gruppen **kein** Kaufguthaben der TOP-Wallet mehr für Verkäufe nutzen (nur noch Guthaben auf der eigenen Shop-Wallet). Standard = aus (Pool-Verkauf wie bisher). Sinnvoll bei gemeinsamem Bau mehrerer Gruppen, um „TOP-Guthaben verkaufen, Velos auf die eigene Gruppe buchen“ zu verhindern. Im Shop-Tooltip: *TOP-Pool für eure Gruppe gesperrt*.
+- **Shop-Pfand-Pool:** Pro **Leaf-Wallet** (`refund_pool_velos` am `Group`-Datensatz). Kauf und Plan-Umwandlung erhöhen den Pool; Verkauf und Craft senken ihn. Items tragen Meta (`mcc_purchased`, `mcc_wallet_id`, `mcc_top_group_id`, `mcc_buy_price_velos`).
+- **Verkauf nach Umwandlung:** Der Pool der **Actor-Leaf-Wallet** (Session-Shop-Wallet) steigt um den umgewandelten Blockpreis. Verkauf nur mit passender Item-/Node-Meta und wenn der Pool den Rücknahmepreis deckt.
+- Die frühere Tabelle **Shop-Kaufguthaben** (`LuantiShopPurchaseCredit`) und die TOP-Checkbox `luanti_shop_sell_own_wallet_credit_only` sind obsolet (Legacy-Flag ohne Wirkung auf den Pfand-Pool).
 - **Admin → Luanti → Plan-Umwandlungs-Transaktionen:** Spalte **Verkaufsguthaben-Gruppe** (`credit_group`) zeigt, wer das spätere Verkaufsguthaben bekam; **Abbuchungs-Gruppe (primär)** ist die zuerst belastete Gruppe bei der Velo-Abbuchung.
 
 ### Umwandeln — Erklärung für Kinder (und Eltern)

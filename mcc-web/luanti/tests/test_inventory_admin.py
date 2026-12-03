@@ -14,8 +14,8 @@ from luanti.models import (
     LuantiSession,
     LuantiShopCategory,
     LuantiShopItem,
-    LuantiShopPurchaseCredit,
 )
+from luanti.services.shop import purchase_grant_meta
 from luanti.services.inventory_admin import (
     InventoryAdminError,
     format_inventory_table_html,
@@ -126,9 +126,12 @@ def test_format_inventory_table_shows_shop_credit_column(account):
         group_type=gtype,
         luanti_username="KidInv",
         velos_spendable=0,
+        refund_pool_velos=12,
     )
     account.assigned_to_group = wallet
-    account.save(update_fields=["assigned_to_group"])
+    account.active_wallet = wallet
+    account.wallet_mode = LuantiAccount.WALLET_FIXED
+    account.save(update_fields=["assigned_to_group", "active_wallet", "wallet_mode"])
     start_session(account=account, mode="build", duration=30)
     cat = LuantiShopCategory.objects.create(slug="inv", name="Inv")
     LuantiShopItem.objects.create(
@@ -137,19 +140,17 @@ def test_format_inventory_table_shows_shop_credit_column(account):
         buy_price_velos=3,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(
-        group=wallet, item_name="mcl_core:dirt", quantity=4
-    )
+    meta = purchase_grant_meta(wallet=wallet, buy_price_velos=3)
     html = str(
         format_inventory_table_html(
-            [{"slot": 1, "name": "mcl_core:dirt", "count": 2}],
+            [{"slot": 1, "name": "mcl_core:dirt", "count": 2, "meta": meta}],
             account=account,
         )
     )
     assert "Shop-Guthaben" in html
     assert "InvWallet" in html
-    assert "4 Kaufguthaben" in html
-    assert "3 Velos" in html
+    assert "3 Velos/Stück" in html
+    assert "InvWallet" in html
 
 
 @pytest.mark.django_db

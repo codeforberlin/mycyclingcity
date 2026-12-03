@@ -15,7 +15,6 @@ from luanti.models import (
     LuantiRegionPlanFunding,
     LuantiShopCategory,
     LuantiShopItem,
-    LuantiShopPurchaseCredit,
     LuantiShopTransaction,
 )
 from luanti.services.plan import (
@@ -58,10 +57,15 @@ def plan_setup(db):
     extra = Group.objects.create(
         name="OmaTeam", group_type=gtype, parent=top, velos_spendable=200
     )
+    leaf = Group.objects.create(
+        name="BuilderLeaf", group_type=gtype, parent=top, velos_spendable=0
+    )
     account = LuantiAccount.objects.create(
         login_name="Builder1",
         id_tag="rfid-plan-1",
         assigned_to_group=top,
+        active_wallet=leaf,
+        wallet_mode=LuantiAccount.WALLET_FIXED,
         allowed_modes=["play", "plan", "build"],
     )
     start_session(account=account, mode="build", duration=30)
@@ -85,6 +89,7 @@ def plan_setup(db):
     return {
         "top": top,
         "extra": extra,
+        "leaf": leaf,
         "account": account,
         "region": region,
     }
@@ -146,11 +151,11 @@ def test_register_and_summary(plan_setup):
     assert pools[0]["velos_spendable"] == 200
     assert sum(p["velos_spendable"] for p in pools) == summary["available_velos"]
     pw = summary["player_wallet"]
-    assert pw["group_name"] == "TopPlan"
+    assert pw["group_name"] == "BuilderLeaf"
     assert pw["in_plan_pool"] is False
     assert pools[0]["is_shop_wallet"] is False
     assert summary["available_pool_velos"] == 200
-    assert summary["available_convert_velos"] == 700
+    assert summary["available_convert_velos"] == 200
     top_group = summary["region_top_group"]
     assert top_group["group_name"] == "TopPlan"
 
@@ -204,8 +209,8 @@ def test_materialize_debits_funding_group(plan_setup):
     top = plan_setup["top"]
     top.refresh_from_db()
     extra.refresh_from_db()
-    assert top.velos_spendable == 490
-    assert extra.velos_spendable == 200
+    assert top.velos_spendable == 500
+    assert extra.velos_spendable == 190
     assert LuantiPlanBlock.objects.filter(status=LuantiPlanBlock.STATUS_MATERIALIZED).count() == 1
 
 
@@ -234,13 +239,21 @@ def test_materialize_grants_purchase_credit_to_placer(plan_setup):
         max_count=1,
     )
     assert result["converted"] == 1
-    credit = LuantiShopPurchaseCredit.objects.get(group=top, item_name="default:dirt")
-    assert credit.quantity == 1
+    leaf = plan_setup["leaf"]
+    leaf.refresh_from_db()
+    assert leaf.refund_pool_velos == 10
+    block_payload = result["blocks"][0]
+    meta = block_payload["purchase_meta"]
+    assert meta is not None
+    assert meta["mcc_purchased"] == "1"
+    assert block_payload.get("login_name") == "Builder1"
+    assert int(meta["mcc_buy_price_velos"]) == 10
+    assert int(meta["mcc_wallet_id"]) == leaf.pk
 
 
 @pytest.mark.django_db
 def test_materialize_purchase_credit_on_region_top_not_leaf_wallet(db):
-    """Oma funds convert; sell-back credit sits on region TOP, not the placer leaf wallet."""
+    """Oma funds convert; refund pool on actor leaf wallet."""
     gtype, _ = GroupType.objects.get_or_create(name="PlanInstType")
     school_top = Group.objects.create(
         name="SchoolTOP", group_type=gtype, velos_spendable=0, parent=None
@@ -296,13 +309,10 @@ def test_materialize_purchase_credit_on_region_top_not_leaf_wallet(db):
         z=3,
         max_count=1,
     )
-    assert LuantiShopPurchaseCredit.objects.filter(
-        group=class_leaf, item_name="default:dirt"
-    ).exists() is False
-    credit = LuantiShopPurchaseCredit.objects.get(
-        group=school_top, item_name="default:dirt"
-    )
-    assert credit.quantity == 1
+    class_leaf.refresh_from_db()
+    assert class_leaf.refund_pool_velos == 10
+    school_top.refresh_from_db()
+    assert school_top.refund_pool_velos == 0
 
 
 @pytest.mark.django_db
@@ -368,18 +378,14 @@ def test_materialize_purchase_credit_actor_pays_full_own_wallet(db):
     oma.refresh_from_db()
     assert class_leaf.velos_spendable == 70
     assert oma.velos_spendable == 200
-    credit = LuantiShopPurchaseCredit.objects.get(
-        group=class_leaf, item_name="default:dirt"
-    )
-    assert credit.quantity == 1
-    assert not LuantiShopPurchaseCredit.objects.filter(
-        group=school_top, item_name="default:dirt"
-    ).exists()
+    assert class_leaf.refund_pool_velos == 10
+    school_top.refresh_from_db()
+    assert school_top.refund_pool_velos == 0
 
 
 @pytest.mark.django_db
 def test_materialize_purchase_credit_actor_partial_pay_top_credit(db):
-    """Any velo from plan pool → sell credit stays on regional TOP (even tiny pool share)."""
+    """Mixed funding still credits actor leaf refund pool."""
     gtype, _ = GroupType.objects.get_or_create(name="ActorMixType")
     school_top = Group.objects.create(
         name="SchoolMixTOP", group_type=gtype, velos_spendable=0, parent=None
@@ -436,13 +442,10 @@ def test_materialize_purchase_credit_actor_partial_pay_top_credit(db):
         y=1,
         z=6,
     )
-    credit = LuantiShopPurchaseCredit.objects.get(
-        group=school_top, item_name="default:dirt"
-    )
-    assert credit.quantity == 1
-    assert not LuantiShopPurchaseCredit.objects.filter(
-        group=class_leaf, item_name="default:dirt"
-    ).exists()
+    class_leaf.refresh_from_db()
+    assert class_leaf.refund_pool_velos == 10
+    school_top.refresh_from_db()
+    assert school_top.refund_pool_velos == 0
 
 
 @pytest.mark.django_db
@@ -546,12 +549,10 @@ def test_materialize_purchase_credit_sub_top_override(db):
         max_count=1,
     )
     assert sub.effective_top_group().pk == sub_top.pk
-    assert LuantiShopPurchaseCredit.objects.filter(
-        group=master_top, item_name="default:dirt"
-    ).exists() is False
-    assert LuantiShopPurchaseCredit.objects.get(
-        group=sub_top, item_name="default:dirt"
-    ).quantity == 1
+    master_top.refresh_from_db()
+    sub_top.refresh_from_db()
+    assert master_top.refund_pool_velos == 0
+    assert sub_top.refund_pool_velos == 5
 
 
 @pytest.mark.django_db
@@ -580,27 +581,27 @@ def test_sell_batch_parent_credit_velos_to_leaf_wallet(db):
         buy_price_velos=7,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(
-        group=school_top, item_name="mcl_core:dirt", quantity=1
-    )
+    class_leaf.refund_pool_velos = 7
+    class_leaf.save(update_fields=["refund_pool_velos"])
+    from luanti.services.shop import purchase_grant_meta
+
+    meta = purchase_grant_meta(wallet=class_leaf, buy_price_velos=7)
     result = shop_sell_batch(
         login_name="KidSell",
-        items=[{"item_name": "mcl_core:dirt", "quantity": 1}],
+        items=[{"item_name": "mcl_core:dirt", "quantity": 1, "meta": meta}],
         client_tx_id="plan-sell-parent-credit",
     )
     assert result["ok"] is True
     assert result["refunded_total"] == 7
     class_leaf.refresh_from_db()
     assert class_leaf.velos_spendable == 27
-    assert not LuantiShopPurchaseCredit.objects.filter(
-        group=school_top, item_name="mcl_core:dirt"
-    ).exists()
+    assert class_leaf.refund_pool_velos == 0
 
 
 @pytest.mark.django_db
 def test_materialize_stair_inner_node_grants_base_purchase_credit(plan_setup):
     region = plan_setup["region"]
-    top = plan_setup["top"]
+    leaf = plan_setup["leaf"]
     LuantiPlanBlock.objects.create(
         region=region,
         world="world",
@@ -622,17 +623,15 @@ def test_materialize_stair_inner_node_grants_base_purchase_credit(plan_setup):
         z=8,
         max_count=1,
     )
-    credit = LuantiShopPurchaseCredit.objects.get(
-        group=top, item_name="stairs:stair_inner_acacia_wood"
-    )
-    assert credit.quantity == 1
+    leaf.refresh_from_db()
+    assert leaf.refund_pool_velos == 5
 
 
 @pytest.mark.django_db
 def test_replan_at_same_cell_grants_purchase_credit_again(plan_setup):
     """Re-placing a hologram at the same coords must reset purchase_credit_granted."""
     region = plan_setup["region"]
-    top = plan_setup["top"]
+    leaf = plan_setup["leaf"]
     x, y, z = 5, 1, 5
     LuantiPlanBlock.objects.create(
         region=region,
@@ -655,10 +654,8 @@ def test_replan_at_same_cell_grants_purchase_credit_again(plan_setup):
         z=z,
         max_count=1,
     )
-    credit = LuantiShopPurchaseCredit.objects.get(
-        group=top, item_name="stairs:stair_acacia_wood"
-    )
-    assert credit.quantity == 1
+    leaf.refresh_from_db()
+    assert leaf.refund_pool_velos == 5
     block = LuantiPlanBlock.objects.get(world="world", x=x, y=y, z=z)
     assert block.status == LuantiPlanBlock.STATUS_MATERIALIZED
     assert block.purchase_credit_granted is True
@@ -689,15 +686,8 @@ def test_replan_at_same_cell_grants_purchase_credit_again(plan_setup):
     )
     block.refresh_from_db()
     assert block.purchase_credit_granted is True
-    credit_stair = LuantiShopPurchaseCredit.objects.get(
-        group=top, item_name="stairs:stair_acacia_wood"
-    )
-    assert credit_stair.quantity == 1
-    slab_credit_name = shop_credit_item_name("mcl_stairs:slab_acaciatree_bark")
-    credit_slab = LuantiShopPurchaseCredit.objects.get(
-        group=top, item_name=slab_credit_name
-    )
-    assert credit_slab.quantity == 1
+    leaf.refresh_from_db()
+    assert leaf.refund_pool_velos == 10
 
 
 @pytest.mark.django_db
@@ -784,7 +774,7 @@ def test_shop_planning_buy_zero_velo(client, plan_setup):
     assert meta["mcc_shop_display_name"] == "Steinblock"
     group.refresh_from_db()
     assert group.velos_spendable == 500
-    assert not LuantiShopPurchaseCredit.objects.filter(group=group).exists()
+    assert group.refund_pool_velos == 0
     assert LuantiShopTransaction.objects.filter(side=LuantiShopTransaction.SIDE_PLAN_BUY).exists()
     assert data["grant"][0]["count"] == 2
 
@@ -862,7 +852,10 @@ def test_shop_buy_without_planning_still_charges(client, plan_setup):
         buy_price_velos=9,
         stack_size=64,
     )
-    group = plan_setup["top"]
+    leaf = plan_setup["leaf"]
+    leaf.velos_spendable = 100
+    leaf.save(update_fields=["velos_spendable"])
+    group = leaf
     resp = client.post(
         "/api/luanti/shop/buy/",
         data=json.dumps(
@@ -880,7 +873,8 @@ def test_shop_buy_without_planning_still_charges(client, plan_setup):
     )
     assert resp.status_code == 200
     group.refresh_from_db()
-    assert group.velos_spendable == 482
+    assert group.velos_spendable == 82
+    assert group.refund_pool_velos == 18
     tx = LuantiShopTransaction.objects.get(client_tx_id="paid-buy-1")
     assert tx.side == LuantiShopTransaction.SIDE_BUY
     assert tx.velos_delta == -18
@@ -1398,6 +1392,35 @@ def test_set_plan_live_convert_starts_immediately_when_pool_funded(plan_setup):
     assert LuantiPlanBlock.objects.filter(status=LuantiPlanBlock.STATUS_MATERIALIZED).count() == 1
     region.refresh_from_db()
     assert region.plan_live_convert_active is True
+
+
+@pytest.mark.django_db
+def test_admin_convert_once_grants_purchase_meta(plan_setup):
+    from luanti.services.region_plan_live import admin_convert_once
+
+    region = plan_setup["region"]
+    top = plan_setup["top"]
+    LuantiPlanBlock.objects.create(
+        region=region,
+        world="world",
+        x=7,
+        y=1,
+        z=7,
+        target_name="mcl_core:dirt",
+        buy_price_velos=6,
+        placed_by="Builder1",
+        status=LuantiPlanBlock.STATUS_PLANNED,
+    )
+    result = admin_convert_once(region, max_count=1)
+    assert int(result.get("converted") or 0) == 1
+    block_payload = result["blocks"][0]
+    meta = block_payload["purchase_meta"]
+    assert meta is not None
+    assert meta["mcc_purchased"] == "1"
+    assert block_payload.get("login_name") == "Builder1"
+    top.refresh_from_db()
+    assert top.refund_pool_velos >= 6
+    assert int(meta["mcc_wallet_id"]) == top.pk
 
 
 @pytest.mark.django_db

@@ -71,6 +71,7 @@ def inventory_rows_for_display(payload: list | None) -> list[dict[str, Any]]:
                 "wear": row.get("wear"),
                 "is_plan": is_plan,
                 "meta_target": str(meta.get("mcc_target_name") or ""),
+                "meta": meta if meta else None,
             }
         )
     return rows
@@ -174,27 +175,44 @@ def format_shop_credit_admin_label(hint: dict) -> str:
         price = int(hint.get("buy_price_velos") or 0)
         if price > 0:
             return _(
-                "Gruppe %(group)s · %(qty)s Kaufguthaben · %(price)s Velos/Stück"
+                "Gruppe %(group)s · max. %(qty)s Stück · %(price)s Velos/Stück"
             ) % {"group": group, "qty": qty, "price": price}
-        return _("Gruppe %(group)s · %(qty)s Kaufguthaben") % {"group": group, "qty": qty}
+        return _("Gruppe %(group)s · verkaufbar") % {"group": group}
     if hint.get("reason") == "other_group" and hint.get("credit_group_name"):
         return _("Guthaben bei Gruppe %(group)s (nicht über aktuelle Wallet)") % {
             "group": hint["credit_group_name"],
         }
     if hint.get("shop_item_name") or hint.get("reason") == "no_credit":
         wallet = str(hint.get("wallet_group_name") or "—")
-        return _("Kein verkaufbares Kaufguthaben (Wallet: %(wallet)s)") % {"wallet": wallet}
+        return _("Nicht verkaufbar (Wallet: %(wallet)s)") % {"wallet": wallet}
     if hint.get("reason") == "not_in_shop":
         return _("Kein Shop-Artikel")
     return "—"
 
 
 def shop_credit_labels_for_account(
-    account: LuantiAccount | None, item_names: list[str]
+    account: LuantiAccount | None,
+    item_names: list[str],
+    *,
+    rows: list[dict] | None = None,
 ) -> dict[str, str]:
     if account is None:
         return {}
     from luanti.services.shop import sell_hint_for_inventory_name
+
+    meta_by_name: dict[str, dict] = {}
+    count_by_name: dict[str, int] = {}
+    if rows:
+        for row in rows:
+            name = str(row.get("name") or "").strip()
+            if not name:
+                continue
+            if isinstance(row.get("meta"), dict):
+                meta_by_name[name] = row["meta"]
+            try:
+                count_by_name[name] = int(row.get("count") or 1)
+            except (TypeError, ValueError):
+                count_by_name[name] = 1
 
     labels: dict[str, str] = {}
     seen: set[str] = set()
@@ -204,7 +222,12 @@ def shop_credit_labels_for_account(
             continue
         seen.add(name)
         labels[name] = format_shop_credit_admin_label(
-            sell_hint_for_inventory_name(login_name=account.login_name, inventory_name=name)
+            sell_hint_for_inventory_name(
+                login_name=account.login_name,
+                inventory_name=name,
+                stack_meta=meta_by_name.get(name),
+                stack_count=count_by_name.get(name, 1),
+            )
         )
     return labels
 
@@ -215,7 +238,9 @@ def format_inventory_table_html(
     rows = inventory_rows_for_display(payload)
     if not rows:
         return format_html("<p class=\"help\">{}</p>", _("Keine Items gespeichert."))
-    credit_labels = shop_credit_labels_for_account(account, [r["name"] for r in rows])
+    credit_labels = shop_credit_labels_for_account(
+        account, [r["name"] for r in rows], rows=rows
+    )
     show_shop_col = account is not None
     parts = [
         '<table class="mcc-inv-table" style="width:100%;border-collapse:collapse;font-size:13px;">',

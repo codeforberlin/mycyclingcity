@@ -23,7 +23,7 @@ from luanti.models import (
     LuantiPlanMaterializeTransaction,
     LuantiProtectedRegion,
     LuantiRegionPlanFunding,
-    LuantiShopPurchaseCredit,
+    LuantiShopItem,
 )
 
 logger = get_logger(__name__)
@@ -409,6 +409,23 @@ def _materialize_credit_item_name(block: LuantiPlanBlock) -> str:
     return shop_credit_item_name((block.target_name or "").strip())
 
 
+def _resolve_materialize_refund_wallet(
+    login_name: str,
+    actor_group: Group | None,
+) -> Group | None:
+    from luanti.services.refund_pool import is_allowed_shop_wallet
+    from luanti.services.wallet import pick_auto_leaf_wallet
+
+    if actor_group is not None and is_allowed_shop_wallet(actor_group):
+        return actor_group
+    resolved = resolve_materialize_actor_group(login_name)
+    if resolved is not None and is_allowed_shop_wallet(resolved):
+        return resolved
+    if resolved is not None:
+        return pick_auto_leaf_wallet(resolved)
+    return None
+
+
 def _grant_materialize_purchase_credit(
     *,
     block: LuantiPlanBlock,
@@ -416,47 +433,55 @@ def _grant_materialize_purchase_credit(
     debits: list[tuple[Group, int]] | None = None,
     actor_group: Group | None = None,
 ) -> tuple[bool, Group | None]:
-    """Sell-back credit for one materialized block; returns (granted, credit_group)."""
+    """Credit refund pool for one materialized block (no per-item rows)."""
+    from luanti.services.refund_pool import credit_purchase
+
     if block.purchase_credit_granted:
         logger.info(
-            "[plan] materialize purchase_credit skipped block_id=%s item=%s reason=already_granted",
+            "[plan] materialize refund_pool skipped block_id=%s item=%s reason=already_granted",
             block.pk,
             _materialize_credit_item_name(block),
         )
         return False, None
-    item_name = _materialize_credit_item_name(block)
-    if not item_name:
-        logger.warning(
-            "[plan] materialize purchase_credit skipped block_id=%s reason=missing_item",
-            block.pk,
-        )
+    price = max(0, int(block.buy_price_velos or 0))
+    if price <= 0:
         return False, None
-    group = _credit_group_for_materialize(
-        block=block,
-        fallback_login=fallback_login,
-        debits=debits,
-        actor_group=actor_group,
-    )
+    group = _resolve_materialize_refund_wallet(fallback_login, actor_group)
+    if group is None:
+        from luanti.services.refund_pool import is_allowed_shop_wallet
+        from luanti.services.wallet import pick_auto_leaf_wallet
+
+        group = _credit_group_for_materialize(
+            block=block,
+            fallback_login=fallback_login,
+            debits=debits,
+            actor_group=actor_group,
+        )
+        if group is not None and not is_allowed_shop_wallet(group):
+            group = pick_auto_leaf_wallet(group) or group
     if group is None:
         logger.warning(
-            "[plan] materialize purchase_credit skipped block_id=%s reason=no_credit_group",
+            "[plan] materialize refund_pool skipped block_id=%s reason=no_leaf_wallet",
             block.pk,
         )
         return False, None
-    credit, _ = LuantiShopPurchaseCredit.objects.select_for_update().get_or_create(
-        group=group,
-        item_name=item_name,
-        defaults={"quantity": 0},
-    )
-    credit.quantity = F("quantity") + 1
-    credit.save(update_fields=["quantity"])
+    try:
+        credit_purchase(group, price, debit_spendable=False)
+    except Exception:
+        logger.warning(
+            "[plan] materialize refund_pool failed block_id=%s group_id=%s",
+            block.pk,
+            group.pk,
+            exc_info=True,
+        )
+        return False, None
     block.purchase_credit_granted = True
     block.save(update_fields=["purchase_credit_granted", "updated_at"])
     logger.info(
-        "[plan] materialize purchase_credit granted block_id=%s group_id=%s item=%s",
+        "[plan] materialize refund_pool credited block_id=%s group_id=%s velos=%s",
         block.pk,
         group.pk,
-        item_name,
+        price,
     )
     return True, group
 
@@ -717,6 +742,25 @@ def materialize_blocks(
             velos_delta=-price,
             login_name=(login_name or "")[:32],
         )
+        purchase_meta = None
+        if credit_group is not None:
+            from luanti.services.shop import purchase_grant_meta
+            from luanti.services.shop_sell_resolve import resolve_shop_item_for_inventory_name
+
+            shop_item = None
+            if block.shop_item_id:
+                shop_item = LuantiShopItem.objects.filter(pk=int(block.shop_item_id)).first()
+            if shop_item is None:
+                shop_item = resolve_shop_item_for_inventory_name(
+                    (block.target_name or "").strip(),
+                    group=credit_group,
+                )
+            purchase_meta = purchase_grant_meta(
+                wallet=credit_group,
+                buy_price_velos=price,
+                item=shop_item,
+                lang="de",
+            )
         converted.append(
             {
                 "world": block.world,
@@ -725,6 +769,10 @@ def materialize_blocks(
                 "z": block.z,
                 "target_name": block.target_name,
                 "param2": block.param2,
+                "purchase_meta": purchase_meta,
+                "login_name": (
+                    (login_name or block.placed_by or "").strip() or ""
+                )[:32],
             }
         )
 

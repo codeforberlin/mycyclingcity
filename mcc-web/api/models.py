@@ -185,6 +185,13 @@ class Group(models.Model):
     distance_total = models.DecimalField(max_digits=15, decimal_places=5, default=Decimal('0.00000'), verbose_name=_("Gesamt-KM"))
     velos_total = models.IntegerField(default=0, verbose_name=_("Velos gesamt (Ledger)"))
     velos_spendable = models.IntegerField(default=0, verbose_name=_("Velos ausgebbar"))
+    refund_pool_velos = models.PositiveIntegerField(
+        default=0,
+        verbose_name=_("Shop-Pfand-Pool (Velos)"),
+        help_text=_(
+            "Gebundene Velos aus Shop-Käufen/Umwandlungen; Verkauf/Craft senken den Pool."
+        ),
+    )
     mc_username = models.CharField(
         max_length=100,
         null=True,

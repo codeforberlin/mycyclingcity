@@ -856,6 +856,8 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
         "inventory_revision": inv.revision,
         "team_key": wallet["team_key"],
         "velos_spendable": wallet["velos_spendable"],
+        "refund_pool_velos": wallet.get("refund_pool_velos", 0),
+        "top_group_id": wallet.get("top_group_id"),
         "wallet_group_id": wallet["wallet_group_id"],
         "wallet_group_name": wallet["wallet_group_name"],
         "ends_at": session.ends_at.isoformat() if session.ends_at else None,

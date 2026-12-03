@@ -39,6 +39,12 @@ def _signed(body: dict, server_id: str = "luanti-1") -> dict:
     return payload
 
 
+def _purchase_meta(group: Group, buy_price: int) -> dict:
+    from luanti.services.shop import purchase_grant_meta
+
+    return purchase_grant_meta(wallet=group, buy_price_velos=buy_price)
+
+
 @pytest.mark.django_db
 @override_settings(
     MCC_LUANTI_HTTP_SHARED_SECRET="test-secret",
@@ -544,6 +550,9 @@ def test_shop_buy_sell(api_client, settings):
     assert data["wallet_group_name"] == "TeamL1"
     group.refresh_from_db()
     assert group.velos_spendable == 80
+    assert group.refund_pool_velos == 20
+    grant_meta = data["grant"][0]["meta"]
+    assert grant_meta.get("mcc_shop_display_name")
 
     resp = api_client.post(
         "/api/luanti/shop/sell/",
@@ -554,6 +563,7 @@ def test_shop_buy_sell(api_client, settings):
                     "item_name": "mcl_core:diamond",
                     "quantity": 1,
                     "client_tx_id": "tx-sell-1",
+                    "meta": grant_meta,
                 }
             )
         ),
@@ -562,6 +572,7 @@ def test_shop_buy_sell(api_client, settings):
     assert resp.status_code == 200
     group.refresh_from_db()
     assert group.velos_spendable == 90
+    assert group.refund_pool_velos == 10
 
 
 @pytest.mark.django_db(transaction=False)
@@ -613,6 +624,7 @@ def test_shop_buy_build_mode_no_test_transaction_wrapper(api_client, settings):
     assert resp.json()["ok"] is True
     group.refresh_from_db()
     assert group.velos_spendable == 45
+    assert group.refund_pool_velos == 5
 
 
 @pytest.mark.django_db
@@ -622,7 +634,6 @@ def test_shop_buy_build_mode_no_test_transaction_wrapper(api_client, settings):
 )
 def test_shop_sell_batch_partial_credit(api_client, settings):
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
-    from luanti.models import LuantiShopPurchaseCredit
     from luanti.services.session_control import start_session
 
     gtype, _ = GroupType.objects.get_or_create(name="TestType")
@@ -631,6 +642,7 @@ def test_shop_sell_batch_partial_credit(api_client, settings):
         group_type=gtype,
         luanti_username="Schule2",
         velos_spendable=50,
+        refund_pool_velos=15,
     )
     account = LuantiAccount.objects.create(
         login_name="Schule2",
@@ -646,7 +658,7 @@ def test_shop_sell_batch_partial_credit(api_client, settings):
         buy_price_velos=5,
         stack_size=1,
     )
-    LuantiShopPurchaseCredit.objects.create(group=group, item_name="mcl_core:dirt", quantity=2)
+    dirt_meta = _purchase_meta(group, 5)
     resp = api_client.post(
         "/api/luanti/shop/sell_batch/",
         data=json.dumps(
@@ -655,7 +667,7 @@ def test_shop_sell_batch_partial_credit(api_client, settings):
                     "player": "Schule2",
                     "client_tx_id": "batch-1",
                     "items": [
-                        {"item_name": "mcl_core:dirt", "quantity": 5},
+                        {"item_name": "mcl_core:dirt", "quantity": 2, "meta": dirt_meta},
                         {"item_name": "mcl_core:stone", "quantity": 1},
                     ],
                 }
@@ -669,7 +681,7 @@ def test_shop_sell_batch_partial_credit(api_client, settings):
     assert data["refunded_total"] == 10
     assert len(data["consumed"]) == 1
     assert data["consumed"][0]["physical_count"] == 2
-    assert any(r["item_name"] == "mcl_core:dirt" and r["quantity"] == 3 for r in data["rejected"])
+    assert not any(r["item_name"] == "mcl_core:dirt" for r in data["rejected"])
     assert any(r["item_name"] == "mcl_core:stone" for r in data["rejected"])
     group.refresh_from_db()
     assert group.velos_spendable == 60
@@ -699,7 +711,6 @@ def test_shop_sell_batch_partial_credit(api_client, settings):
 )
 def test_shop_sell_hints_credit_and_foreign(api_client, settings):
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
-    from luanti.models import LuantiShopPurchaseCredit
     from luanti.services.session_control import start_session
 
     gtype, _ = GroupType.objects.get_or_create(name="HintType")
@@ -708,6 +719,7 @@ def test_shop_sell_hints_credit_and_foreign(api_client, settings):
         group_type=gtype,
         luanti_username="HintPlayer",
         velos_spendable=0,
+        refund_pool_velos=10,
     )
     other = Group.objects.create(
         name="OtherClass",
@@ -728,15 +740,21 @@ def test_shop_sell_hints_credit_and_foreign(api_client, settings):
         buy_price_velos=1,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(group=wallet, item_name=item.item_name, quantity=2)
-    LuantiShopPurchaseCredit.objects.create(group=other, item_name=item.item_name, quantity=5)
+    meta = _purchase_meta(wallet, 1)
     resp = api_client.post(
         "/api/luanti/shop/sell_hints/",
         data=json.dumps(
             _signed(
                 {
                     "player": "HintPlayer",
-                    "item_names": ["mcl_core:dirt", "mcl_core:unknown"],
+                    "stacks": [
+                        {
+                            "item_name": "mcl_core:dirt",
+                            "quantity": 3,
+                            "meta": meta,
+                        }
+                    ],
+                    "item_names": ["mcl_core:unknown"],
                 }
             )
         ),
@@ -746,7 +764,7 @@ def test_shop_sell_hints_credit_and_foreign(api_client, settings):
     assert data["ok"] is True
     assert data["wallet_group_name"] == "HintWallet"
     assert data["hints"]["mcl_core:dirt"]["sellable"] is True
-    assert data["hints"]["mcl_core:dirt"]["credit_available"] == 2
+    assert data["hints"]["mcl_core:dirt"]["credit_available"] == 3
     assert data["hints"]["mcl_core:dirt"]["buy_price_velos"] == 1
     assert data["hints"]["mcl_core:unknown"]["sellable"] is False
     assert data["hints"]["mcl_core:unknown"]["reason"] == "not_in_shop"
@@ -760,7 +778,6 @@ def test_shop_sell_hints_credit_and_foreign(api_client, settings):
 def test_shop_sell_batch_cobble_uses_stone_purchase_credit(api_client, settings):
     """Stone in shop credits mcl_core:stone; dig drop is cobble — sell must match."""
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
-    from luanti.models import LuantiShopPurchaseCredit
     from luanti.services.session_control import start_session
 
     gtype, _ = GroupType.objects.get_or_create(name="SellStoneType")
@@ -769,6 +786,7 @@ def test_shop_sell_batch_cobble_uses_stone_purchase_credit(api_client, settings)
         group_type=gtype,
         luanti_username="StonSeller",
         velos_spendable=0,
+        refund_pool_velos=12,
     )
     account = LuantiAccount.objects.create(
         login_name="StonSeller",
@@ -784,9 +802,7 @@ def test_shop_sell_batch_cobble_uses_stone_purchase_credit(api_client, settings)
         buy_price_velos=4,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(
-        group=group, item_name=stone.item_name, quantity=3
-    )
+    stone_meta = _purchase_meta(group, 4)
     resp = api_client.post(
         "/api/luanti/shop/sell_batch/",
         data=json.dumps(
@@ -794,7 +810,13 @@ def test_shop_sell_batch_cobble_uses_stone_purchase_credit(api_client, settings)
                 {
                     "player": "StonSeller",
                     "client_tx_id": "batch-cobble-stone",
-                    "items": [{"item_name": "mcl_core:cobble", "quantity": 2}],
+                    "items": [
+                        {
+                            "item_name": "mcl_core:cobble",
+                            "quantity": 2,
+                            "meta": stone_meta,
+                        }
+                    ],
                 }
             )
         ),
@@ -809,8 +831,8 @@ def test_shop_sell_batch_cobble_uses_stone_purchase_credit(api_client, settings)
     assert data["consumed"][0]["physical_count"] == 2
     group.refresh_from_db()
     assert group.velos_spendable == 8
-    credit = LuantiShopPurchaseCredit.objects.get(group=group, item_name=stone.item_name)
-    assert credit.quantity == 1
+    group.refresh_from_db()
+    assert group.refund_pool_velos == 4
 
 
 @pytest.mark.django_db
@@ -820,7 +842,6 @@ def test_shop_sell_batch_cobble_uses_stone_purchase_credit(api_client, settings)
 )
 def test_shop_sell_batch_deletes_purchase_credit_at_zero(api_client, settings):
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
-    from luanti.models import LuantiShopPurchaseCredit
     from luanti.services.session_control import start_session
 
     gtype, _ = GroupType.objects.get_or_create(name="PruneCreditType")
@@ -829,6 +850,7 @@ def test_shop_sell_batch_deletes_purchase_credit_at_zero(api_client, settings):
         group_type=gtype,
         luanti_username="PruneSeller",
         velos_spendable=0,
+        refund_pool_velos=1,
     )
     account = LuantiAccount.objects.create(
         login_name="PruneSeller",
@@ -844,7 +866,7 @@ def test_shop_sell_batch_deletes_purchase_credit_at_zero(api_client, settings):
         buy_price_velos=1,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(group=group, item_name=stone.item_name, quantity=1)
+    dirt_meta = _purchase_meta(group, 1)
     resp = api_client.post(
         "/api/luanti/shop/sell_batch/",
         data=json.dumps(
@@ -852,7 +874,7 @@ def test_shop_sell_batch_deletes_purchase_credit_at_zero(api_client, settings):
                 {
                     "player": "PruneSeller",
                     "client_tx_id": "batch-prune-credit",
-                    "items": [{"item_name": "mcl_core:dirt", "quantity": 1}],
+                    "items": [{"item_name": "mcl_core:dirt", "quantity": 1, "meta": dirt_meta}],
                 }
             )
         ),
@@ -860,9 +882,8 @@ def test_shop_sell_batch_deletes_purchase_credit_at_zero(api_client, settings):
     )
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
-    assert not LuantiShopPurchaseCredit.objects.filter(
-        group=group, item_name=stone.item_name
-    ).exists()
+    group.refresh_from_db()
+    assert group.refund_pool_velos == 0
 
 
 @pytest.mark.django_db
@@ -873,7 +894,6 @@ def test_shop_sell_batch_deletes_purchase_credit_at_zero(api_client, settings):
 def test_shop_sell_batch_cobble_prefers_stone_credit_when_both_in_shop(api_client, settings):
     """Shop lists stone and cobble; credit only on stone — sell dug cobble."""
     settings.MCC_LUANTI_HTTP_SHARED_SECRET = "test-secret"
-    from luanti.models import LuantiShopPurchaseCredit
     from luanti.services.session_control import start_session
 
     gtype, _ = GroupType.objects.get_or_create(name="SellBothType")
@@ -882,6 +902,7 @@ def test_shop_sell_batch_cobble_prefers_stone_credit_when_both_in_shop(api_clien
         group_type=gtype,
         luanti_username="BothSeller",
         velos_spendable=0,
+        refund_pool_velos=5,
     )
     account = LuantiAccount.objects.create(
         login_name="BothSeller",
@@ -903,7 +924,7 @@ def test_shop_sell_batch_cobble_prefers_stone_credit_when_both_in_shop(api_clien
         buy_price_velos=3,
         stack_size=64,
     )
-    LuantiShopPurchaseCredit.objects.create(group=group, item_name=stone.item_name, quantity=1)
+    stone_meta = _purchase_meta(group, 5)
     resp = api_client.post(
         "/api/luanti/shop/sell_batch/",
         data=json.dumps(
@@ -911,7 +932,13 @@ def test_shop_sell_batch_cobble_prefers_stone_credit_when_both_in_shop(api_clien
                 {
                     "player": "BothSeller",
                     "client_tx_id": "batch-both-stone-credit",
-                    "items": [{"item_name": "mcl_core:cobble", "quantity": 1}],
+                    "items": [
+                        {
+                            "item_name": "mcl_core:cobble",
+                            "quantity": 1,
+                            "meta": stone_meta,
+                        }
+                    ],
                 }
             )
         ),
@@ -921,7 +948,7 @@ def test_shop_sell_batch_cobble_prefers_stone_credit_when_both_in_shop(api_clien
     data = resp.json()
     assert data["ok"] is True
     assert data["refunded_total"] == 5
-    assert data["consumed"][0]["item_name"] == stone.item_name
+    assert data["consumed"][0]["item_name"] == "mcl_core:cobble"
     group.refresh_from_db()
     assert group.velos_spendable == 5
 

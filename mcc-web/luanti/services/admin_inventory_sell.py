@@ -52,23 +52,37 @@ def _is_plan_row(row: dict) -> bool:
 
 
 def expected_velos_for_row(
-    *, login_name: str, item_name: str, quantity: int
+    *, login_name: str, item_name: str, quantity: int, stack_meta: dict | None = None
 ) -> tuple[int, dict]:
-    hint = sell_hint_for_inventory_name(login_name=login_name, inventory_name=item_name)
+    hint = sell_hint_for_inventory_name(
+        login_name=login_name,
+        inventory_name=item_name,
+        stack_meta=stack_meta,
+        stack_count=quantity,
+    )
     if not hint.get("sellable"):
         return 0, hint
-    price = int(hint.get("buy_price_velos") or 0)
-    qty = max(0, min(int(quantity), int(hint.get("credit_available") or 0)))
-    return price * qty, hint
+    unit = int(hint.get("buy_price_velos") or 0)
+    qty = max(0, int(quantity))
+    return unit * qty, hint
 
 
 def sell_preview_rows(account: LuantiAccount, payload: list | None) -> list[dict[str, Any]]:
     login = account.login_name
     out: list[dict[str, Any]] = []
     for row in inventory_rows_for_display(payload):
-        hint = sell_hint_for_inventory_name(login_name=login, inventory_name=row["name"])
+        row_meta = row.get("meta") if isinstance(row.get("meta"), dict) else None
+        hint = sell_hint_for_inventory_name(
+            login_name=login,
+            inventory_name=row["name"],
+            stack_meta=row_meta,
+            stack_count=int(row.get("count") or 1),
+        )
         velos, _ = expected_velos_for_row(
-            login_name=login, item_name=row["name"], quantity=row["count"]
+            login_name=login,
+            item_name=row["name"],
+            quantity=row["count"],
+            stack_meta=row_meta,
         )
         out.append(
             {
@@ -155,8 +169,10 @@ def _rejection_reason_label(reason: str, hint: dict | None = None) -> str:
         return str(_("Nicht verkaufbar"))
     if reason.startswith("shop:"):
         code = reason[5:]
-        if code == "insufficient_credit":
-            return str(_("Unzureichendes Kaufguthaben"))
+        if code in ("insufficient_credit", "insufficient_refund_pool"):
+            return str(_("Unzureichendes Pfand-Guthaben"))
+        if code == "not_purchased":
+            return str(_("Nicht als Shop-Kauf markiert"))
         if code == "item_not_found":
             return str(_("Shop-Artikel nicht gefunden"))
         return code
@@ -227,7 +243,13 @@ def admin_sell_inventory_slots(
                 }
             )
             continue
-        hint = sell_hint_for_inventory_name(login_name=login_name, inventory_name=item_name)
+        row_meta = row.get("meta") if isinstance(row.get("meta"), dict) else None
+        hint = sell_hint_for_inventory_name(
+            login_name=login_name,
+            inventory_name=item_name,
+            stack_meta=row_meta,
+            stack_count=quantity,
+        )
         if not hint.get("sellable"):
             rejected.append(
                 {
@@ -246,6 +268,7 @@ def admin_sell_inventory_slots(
                 quantity=quantity,
                 client_tx_id=f"{tx_base}#slot-{slot}-line-{line}",
                 require_active_build_session=False,
+                stack_meta=row_meta,
             )
         except ShopError as exc:
             rejected.append(

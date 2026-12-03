@@ -11,6 +11,8 @@ local FORMNAME = "mcc_bridge:shop"
 local UI = {
     title = "MCC-Shop",
     velos = "Velos",
+    refund_pool = "Pfand-Pool",
+    wallet_balances_fmt = "Ausgebbare Velos: %d · Pfand-Pool: %d",
     wallet_buy_prefix = "Abbuchung:",
     wallet_sell_prefix = "Gutschrift:",
     wallet_plan_buy_prefix = "Kauf später von:",
@@ -106,8 +108,12 @@ local UI = {
     sell_tip_ok_wallet = "Verkaufbar · Guthaben deiner Wallet %s",
     sell_tip_other = "Nicht verkaufbar: Shop-Kauf bei Gruppe %s — aktuelle Wallet: %s",
     sell_tip_parent_pool_locked = "Nicht verkaufbar: TOP-Pool für eure Gruppe gesperrt — Guthaben bei %s",
-    sell_tip_no_credit = "Nicht verkaufbar: kein Shop-Kaufguthaben für diese Wallet",
+    sell_tip_no_credit = "Nicht verkaufbar: kein Shop-Pfand für diese Wallet",
+    sell_tip_needs_meta = "Nicht verkaufbar: kein Shop-Kaufstempel (Item neu platzieren oder frisch kaufen)",
+    sell_tip_insufficient_pool = "Nicht verkaufbar: Pfand-Pool zu niedrig (%d Velos verfügbar)",
+    sell_tip_wrong_wallet = "Nicht verkaufbar: Kauf gehört zu Gruppe %s — aktuelle Wallet: %s",
     sell_tip_not_shop = "Nicht verkaufbar: kein Shop-Artikel",
+    sell_tip_tool_worn = "Nicht verkaufbar: benutztes Werkzeug (Verschleiß wear > 0)",
     sell_tip_refund_total = "Gesamtsumme: %d Velos",
     sell_tip_refund_detail = "(%d × %d Velos pro Stück)",
     sell_tip_refund_capped = "Hinweis: nur %d von %d Stück verkaufbar",
@@ -405,11 +411,14 @@ local function should_apply_plan_toggle(fields, st, player_name)
 end
 
 local function apply_grant_stack(stack, grant)
+    if mcc_bridge and mcc_bridge.apply_purchase_grant_meta then
+        return mcc_bridge.apply_purchase_grant_meta(stack, grant)
+    end
     local mp = mcc_plan_mod()
     if type(grant.meta) == "table" and mp and mp.apply_meta_to_stack then
         return mp.apply_meta_to_stack(stack, grant.meta)
     end
-	return stack
+    return stack
 end
 
 local function esc(s)
@@ -427,12 +436,40 @@ local function wallet_display_name(st)
     return UI.wallet_unknown
 end
 
+local function stack_purchase_meta(stack, player_name)
+    if mcc_bridge and mcc_bridge.stack_purchase_meta_table then
+        return mcc_bridge.stack_purchase_meta_table(player_name, stack)
+    end
+    if not stack or stack:is_empty() then
+        return nil
+    end
+    local im = stack:get_meta()
+    if not im then
+        return nil
+    end
+    if im:get_string("mcc_purchased") == "1" then
+        return {
+            mcc_purchased = "1",
+            mcc_wallet_id = im:get_string("mcc_wallet_id"),
+            mcc_top_group_id = im:get_string("mcc_top_group_id"),
+            mcc_buy_price_velos = im:get_string("mcc_buy_price_velos"),
+        }
+    end
+    return nil
+end
+
 local function apply_wallet_from_response(st, data)
     if st and data and data.wallet_group_name ~= nil then
         st.wallet_group_name = tostring(data.wallet_group_name or "")
     end
     if st and data and data.wallet_group_id ~= nil then
         st.wallet_group_id = tonumber(data.wallet_group_id)
+    end
+    if st and data and data.top_group_id ~= nil then
+        st.top_group_id = tonumber(data.top_group_id)
+    end
+    if st and data and data.refund_pool_velos ~= nil then
+        st.refund_pool = tonumber(data.refund_pool_velos) or 0
     end
 end
 
@@ -519,7 +556,6 @@ G.QTY_FIELD_X = G.BUY_PANEL_X + 0.9
 G.QTY_INC_X = G.BUY_PANEL_X + 2.4
 G.QTY_BUY_X = G.BUY_PANEL_X + 3.4
 G.SELL_BTN_Y = G.FORMSPEC_H - G.BUY_BOTTOM_PAD - G.BUY_ROW_H
-G.SELL_ZONE_LABEL_Y = 1.38
 G.SELL_LIST_X = 0.35
 G.SELL_LIST_Y = 1.58
 G.SELL_LIST_W = 9
@@ -540,6 +576,12 @@ G.PAGE_NEXT_X = G.BUY_PANEL_X + G.PAGE_BTN_W
 G.PAGE_TEXT_X = G.PAGE_NEXT_X + G.PAGE_BTN_W + 0.12
 G.PAGE_TEXT_Y_OFFSET = 0.26
 G.TAB_WALLET_HINT_Y = 1.08
+G.TAB_WALLET_BALANCE_Y = G.TAB_WALLET_HINT_Y + 0.24
+-- Sell tab: three header lines (Gutschrift → Velos/Pfand → Verkaufsauswahl).
+G.SELL_HDR_LINE_DY = 0.26
+G.SELL_CREDIT_Y = G.TAB_WALLET_HINT_Y - G.SELL_HDR_LINE_DY
+G.SELL_BALANCE_Y = G.TAB_WALLET_HINT_Y
+G.SELL_ZONE_LABEL_Y = G.SELL_BALANCE_Y + G.SELL_HDR_LINE_DY
 -- Plan session: wallet line centered under tabs (slightly above default right-aligned row).
 G.PLAN_WALLET_HINT_Y = 1.04 - G.BUY_INFO_LINE_DY
 G.CONVERT_LINE_DY = 0.36
@@ -569,9 +611,10 @@ local function shop_wallet_hint_x(_name, _tab)
 	return G.WALLET_HINT_X
 end
 
-local function shop_wallet_velos_suffix(st)
+local function shop_wallet_balance_text(st)
 	local v = tonumber(st and st.velos) or 0
-	return " (" .. UI.velos .. ": " .. tostring(v) .. ")"
+	local pool = tonumber(st and st.refund_pool) or 0
+	return string.format(UI.wallet_balances_fmt, v, pool)
 end
 
 local function shop_wallet_caption(name, tab, st)
@@ -591,7 +634,7 @@ local function shop_wallet_caption(name, tab, st)
 	else
 		base = UI.wallet_play_buy_prefix .. " " .. wallet_display_name(st)
 	end
-	return base .. shop_wallet_velos_suffix(st)
+	return base
 end
 
 local function shop_status_line_y(name)
@@ -806,6 +849,31 @@ local function convert_spendable_velos(sum)
 	return tonumber(sum.available_velos) or 0
 end
 
+local function append_wallet_balance_label(fs, name, tab, st)
+	if tab == "convert" then
+		return
+	end
+	local text = shop_wallet_balance_text(st)
+	if shop_session_plan_mode(name) and tab ~= "convert" then
+		append_centered_header_label(fs, G.PLAN_WALLET_HINT_Y + 0.24, text)
+		return
+	end
+	if tab == "sell" then
+		append_sell_area_label(fs, G.SELL_BALANCE_Y, text, G.SELL_HDR_LABEL_X_SHIFT)
+		return
+	end
+	if tab == "buy" then
+		append_centered_header_label(fs, G.TAB_WALLET_BALANCE_Y, text)
+		return
+	end
+	fs[#fs + 1] = string.format(
+		"label[%f,%f;%s]",
+		shop_wallet_hint_x(name, tab),
+		G.TAB_WALLET_BALANCE_Y,
+		esc(text)
+	)
+end
+
 local function append_wallet_hint_label(fs, name, tab, st)
 	if tab == "convert" then
 		return
@@ -821,14 +889,17 @@ local function append_wallet_hint_label(fs, name, tab, st)
 			G.PLAN_WALLET_HINT_Y,
 			esc(text)
 		)
+		append_wallet_balance_label(fs, name, tab, st)
 		return
 	end
 	if tab == "sell" then
-		append_sell_area_label(fs, G.TAB_WALLET_HINT_Y, text, G.SELL_HDR_LABEL_X_SHIFT)
+		append_sell_area_label(fs, G.SELL_CREDIT_Y, text, G.SELL_HDR_LABEL_X_SHIFT)
+		append_wallet_balance_label(fs, name, tab, st)
 		return
 	end
 	if tab == "buy" then
 		append_centered_header_label(fs, G.TAB_WALLET_HINT_Y, text)
+		append_wallet_balance_label(fs, name, tab, st)
 		return
 	end
 	fs[#fs + 1] = string.format(
@@ -837,6 +908,7 @@ local function append_wallet_hint_label(fs, name, tab, st)
 		G.TAB_WALLET_HINT_Y,
 		esc(text)
 	)
+	append_wallet_balance_label(fs, name, tab, st)
 end
 
 local SELL_BTN_READY_BG = "#16e34a"
@@ -1114,27 +1186,31 @@ local function return_sell_slots_to_player(name)
     end
 end
 
-local function inventory_sell_hint_item_names(player)
+local function inventory_sell_hint_stacks(player)
     local inv = player:get_inventory()
     if not inv then
         return {}
     end
+    local pname = player:get_player_name()
+    if mcc_bridge and mcc_bridge.stamp_player_inventory_from_loose then
+        mcc_bridge.stamp_player_inventory_from_loose(pname)
+    end
     if inv:get_size("main") < 36 then
         inv:set_size("main", 36)
     end
-    local names = {}
-    local seen = {}
+    local stacks = {}
     for i = 1, 36 do
         local stack = inv:get_stack("main", i)
         if not stack:is_empty() then
-            local n = stack:get_name()
-            if n and n ~= "" and not seen[n] then
-                seen[n] = true
-                names[#names + 1] = n
-            end
+            stacks[#stacks + 1] = {
+                item_name = stack:get_name(),
+                quantity = stack:get_count(),
+                wear = stack:get_wear(),
+                meta = stack_purchase_meta(stack, pname),
+            }
         end
     end
-    return names
+    return stacks
 end
 
 local function sell_refund_velos_line(hint, stack_count)
@@ -1161,6 +1237,32 @@ local function sell_refund_velos_line(hint, stack_count)
     return table.concat(parts, "\n")
 end
 
+local function stack_item_display_label(stack)
+    if mcc_bridge and mcc_bridge.purchase_item_display_label then
+        return mcc_bridge.purchase_item_display_label(stack, nil) or ""
+    end
+    if not stack or stack:is_empty() then
+        return ""
+    end
+    local def = core.registered_items[stack:get_name()]
+    if def and def.description and def.description ~= "" then
+        return tostring(def.description):match("^([^\n]+)") or tostring(def.description)
+    end
+    return humanize_item_name(stack:get_name())
+end
+
+local function description_base_for_sell_hint(saved, stack)
+    local base = saved or ""
+    if base == "" then
+        return stack_item_display_label(stack)
+    end
+    local first = base:match("^([^\n]+)") or base
+    if first:find("MCC%-Shop%-Kauf", 1, true) or first:find("^Planung ·", 1, false) then
+        return stack_item_display_label(stack)
+    end
+    return base
+end
+
 local function sell_hint_tooltip_line(hint, stack_count)
     if type(hint) ~= "table" then
         return UI.sell_tip_no_credit
@@ -1185,6 +1287,18 @@ local function sell_hint_tooltip_line(hint, stack_count)
         end
         return table.concat(lines, "\n")
     end
+    if hint.reason == "needs_meta" or hint.reason == "not_purchased" then
+        return UI.sell_tip_needs_meta
+    end
+    if hint.reason == "insufficient_refund_pool" or hint.reason == "insufficient_credit" then
+        local pool = tonumber(hint.refund_pool_velos) or 0
+        return string.format(UI.sell_tip_insufficient_pool, pool)
+    end
+    if hint.reason == "wrong_wallet" then
+        local other = tostring(hint.credit_group_name or hint.wallet_group_name or "?")
+        local wallet = tostring(hint.wallet_group_name or "?")
+        return string.format(UI.sell_tip_wrong_wallet, other, wallet)
+    end
     if hint.reason == "other_group" then
         local other = tostring(hint.credit_group_name or "?")
         local wallet = tostring(hint.wallet_group_name or "?")
@@ -1197,7 +1311,23 @@ local function sell_hint_tooltip_line(hint, stack_count)
     if hint.reason == "not_in_shop" then
         return UI.sell_tip_not_shop
     end
+    if hint.reason == "tool_worn" then
+        return UI.sell_tip_tool_worn
+    end
+    if hint.reason == "wrong_top" then
+        return UI.sell_tip_no_credit
+    end
     return UI.sell_tip_no_credit
+end
+
+local function sell_reject_reason_chat(reason)
+    if reason == "tool_worn" then
+        return UI.sell_tip_tool_worn
+    end
+    if reason == "needs_meta" or reason == "not_purchased" then
+        return UI.sell_tip_needs_meta
+    end
+    return nil
 end
 
 local function clear_sell_inventory_tooltips(player)
@@ -1211,8 +1341,9 @@ local function clear_sell_inventory_tooltips(player)
             local meta = stack:get_meta()
             if meta:get_string(SELL_HINT_META_MARK) == "1" then
                 local saved = meta:get_string(SELL_HINT_META_SAVED)
-                if saved ~= "" then
-                    meta:set_string("description", saved)
+                local base = description_base_for_sell_hint(saved, stack)
+                if base ~= "" then
+                    meta:set_string("description", base)
                 else
                     meta:set_string("description", "")
                 end
@@ -1392,9 +1523,10 @@ local function apply_sell_inventory_tooltips(player, hints)
                     meta:set_string(SELL_HINT_META_MARK, "1")
                 end
                 local saved = meta:get_string(SELL_HINT_META_SAVED)
+                local base = description_base_for_sell_hint(saved, stack)
                 local ann = sell_hint_tooltip_line(hint, stack:get_count())
-                if saved ~= "" then
-                    meta:set_string("description", saved .. "\n" .. ann)
+                if base ~= "" then
+                    meta:set_string("description", base .. "\n" .. ann)
                 else
                     meta:set_string("description", ann)
                 end
@@ -1432,8 +1564,8 @@ local function sync_sell_hints_for_player(name, after_fn)
         end
         return
     end
-    local item_names = inventory_sell_hint_item_names(player)
-    if #item_names == 0 then
+    local stacks = inventory_sell_hint_stacks(player)
+    if #stacks == 0 then
         st.sell_hints = {}
         st.sell_hints_ready = true
         clear_sell_inventory_tooltips(player)
@@ -1444,7 +1576,7 @@ local function sync_sell_hints_for_player(name, after_fn)
     end
     api_post("/api/luanti/shop/sell_hints/", {
         player = name,
-        item_names = item_names,
+        stacks = stacks,
     }, function(ok, data)
         if not st or player_state[name] ~= st then
             if after_fn then
@@ -2146,10 +2278,7 @@ local function refresh_after_catalog(name, data)
     st.cats = cats
     st.by_id = by_id
     st.velos = tonumber(data.velos_spendable) or st.velos or 0
-    st.wallet_group_name = tostring(data.wallet_group_name or st.wallet_group_name or "")
-    if data.wallet_group_id ~= nil then
-        st.wallet_group_id = tonumber(data.wallet_group_id)
-    end
+    apply_wallet_from_response(st, data)
     st.tab = st.tab or "buy"
     st.cat_idx = st.cat_idx or 1
     if st.cat_idx > #cats then
@@ -2276,19 +2405,24 @@ local function collect_sell_items(name)
     if not inv or inv:get_size(SELL_LIST) <= 0 then
         return items
     end
-    local merged = {}
+    local idx = 0
     for i = 1, inv:get_size(SELL_LIST) do
         local stack = inv:get_stack(SELL_LIST, i)
         if not stack:is_empty() then
-            local iname = stack:get_name()
-            merged[iname] = (merged[iname] or 0) + stack:get_count()
+            idx = idx + 1
+            local meta = stack_purchase_meta(stack, name)
+            items[idx] = {
+                item_name = stack:get_name(),
+                quantity = stack:get_count(),
+                wear = stack:get_wear(),
+                meta = meta,
+            }
+            if meta then
+                for k, v in pairs(meta) do
+                    items[idx][k] = v
+                end
+            end
         end
-    end
-    -- Build a dense array so write_json emits JSON [] not {}.
-    local idx = 0
-    for iname, qty in pairs(merged) do
-        idx = idx + 1
-        items[idx] = { item_name = iname, quantity = qty }
     end
     return items
 end
@@ -2450,7 +2584,19 @@ local function run_shop_sell(name, st)
         else
             local rejected = data.rejected or {}
             if #rejected > 0 then
-                core.chat_send_player(name, UI.sell_rejected)
+                local told = {}
+                local any_specific = false
+                for _, r in ipairs(rejected) do
+                    local msg = sell_reject_reason_chat(r.reason)
+                    if msg and not told[msg] then
+                        told[msg] = true
+                        any_specific = true
+                        core.chat_send_player(name, msg)
+                    end
+                end
+                if not any_specific then
+                    core.chat_send_player(name, UI.sell_rejected)
+                end
                 shop_debugf("do_sell rejected player=%s count=%s", name, tostring(#rejected))
             else
                 core.chat_send_player(name, UI.not_sellable)
@@ -2615,6 +2761,9 @@ core.register_on_player_receive_fields(function(player, formname, fields)
                 for _, g in ipairs(data.grant) do
                     local stack = ItemStack((g.item_name or "") .. " " .. tostring(g.count or 1))
                     stack = apply_grant_stack(stack, g)
+                    if mcc_bridge and mcc_bridge.remember_loose_purchase_meta and type(g.meta) == "table" then
+                        mcc_bridge.remember_loose_purchase_meta(name, { stack:get_name() }, g.meta)
+                    end
                     local leftover = inv:add_item("main", stack)
                     if not leftover:is_empty() then
                         local pos = p:get_pos()

@@ -35,6 +35,7 @@ from luanti.services.shop import (
     shop_buy,
     shop_sell,
     shop_sell_batch,
+    shop_craft_pool_consume,
 )
 from luanti.services.shop_registry import replace_registry_items
 from luanti.services.wallet import WalletError, withdraw_velos, wallet_payload
@@ -308,6 +309,8 @@ def luanti_shop_catalog(request):
                 session = get_active_session(login)
                 wp = wallet_payload(account, session=session)
                 payload["velos_spendable"] = wp.get("velos_spendable", 0)
+                payload["refund_pool_velos"] = wp.get("refund_pool_velos", 0)
+                payload["top_group_id"] = wp.get("top_group_id")
                 payload["wallet_group_name"] = wp.get("wallet_group_name") or ""
                 payload["wallet_group_id"] = wp.get("wallet_group_id")
                 if session:
@@ -436,6 +439,8 @@ def luanti_shop_sell(request):
             item_id=item_id,
             quantity=int(data.get("quantity") or 1),
             client_tx_id=tx_id,
+            stack_meta=data.get("meta") if isinstance(data.get("meta"), dict) else None,
+            wear=int(data.get("wear") or 0),
         )
     except (TypeError, ValueError):
         return JsonResponse({"ok": False, "error": "invalid_payload"}, status=400)
@@ -479,10 +484,40 @@ def luanti_shop_sell_hints(request):
     login = str(data.get("player") or "").strip()
     if not login:
         return JsonResponse({"ok": False, "error": "missing_player"}, status=400)
-    raw_names = data.get("item_names") or data.get("items") or []
-    if not isinstance(raw_names, list):
+    raw_names = data.get("item_names") or []
+    stacks = data.get("stacks") or data.get("items") or []
+    if raw_names and not isinstance(raw_names, list):
         return JsonResponse({"ok": False, "error": "invalid_item_names"}, status=400)
-    return JsonResponse(build_sell_hints(login_name=login, item_names=raw_names))
+    if stacks and not isinstance(stacks, list):
+        return JsonResponse({"ok": False, "error": "invalid_item_names"}, status=400)
+    return JsonResponse(
+        build_sell_hints(login_name=login, item_names=raw_names or None, stacks=stacks or None)
+    )
+
+
+@csrf_exempt
+@require_POST
+def luanti_shop_craft_pool_consume(request):
+    data = _parse_json(request)
+    data, err = _auth_or_error(data)
+    if err:
+        return err
+    tx_id = str(data.get("client_tx_id") or "")
+    if not tx_id:
+        return JsonResponse({"ok": False, "error": "missing_client_tx_id"}, status=400)
+    try:
+        total = int(data.get("total_velos"))
+    except (TypeError, ValueError):
+        return JsonResponse({"ok": False, "error": "invalid_payload"}, status=400)
+    try:
+        result = shop_craft_pool_consume(
+            login_name=str(data.get("player") or ""),
+            client_tx_id=tx_id,
+            total_velos=total,
+        )
+    except ShopError as exc:
+        return JsonResponse({"ok": False, "error": exc.code}, status=400)
+    return JsonResponse(result)
 
 
 @csrf_exempt

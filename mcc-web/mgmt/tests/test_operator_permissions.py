@@ -204,6 +204,32 @@ class TestOperatorPermissions:
         assert admin.has_delete_permission(request, child1) is True
         # Cannot delete TOP-Group
         assert admin.has_delete_permission(request, top_group) is False
+
+    def test_group_admin_refund_pool_velos_readonly_for_operator(
+        self, operator_user, group_hierarchy_for_operator
+    ):
+        top_group = group_hierarchy_for_operator['top_group']
+        top_group.managers.add(operator_user)
+        request = RequestFactory().get('/admin/api/group/')
+        request.user = operator_user
+        admin = GroupAdmin(Group, AdminSite())
+        readonly = admin.get_readonly_fields(request, top_group)
+        assert 'refund_pool_velos' in readonly
+
+    def test_group_admin_refund_pool_velos_editable_for_superuser(
+        self, group_hierarchy_for_operator
+    ):
+        top_group = group_hierarchy_for_operator['top_group']
+        superuser = User.objects.create_superuser(
+            username='mcc_super_refund_pool',
+            email='super@example.com',
+            password='test',
+        )
+        request = RequestFactory().get('/admin/api/group/')
+        request.user = superuser
+        admin = GroupAdmin(Group, AdminSite())
+        readonly = admin.get_readonly_fields(request, top_group)
+        assert 'refund_pool_velos' not in readonly
     
     def test_cyclist_admin_filtering(self, operator_user, group_hierarchy_for_operator):
         """Test CyclistAdmin filters cyclists for operators."""
