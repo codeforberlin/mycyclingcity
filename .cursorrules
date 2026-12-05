@@ -26,6 +26,19 @@ This is a **Mono-Repo** containing two main sub-projects:
 - **UI**: Tailwind CSS, Glassmorphism design
 - **Internationalization**: Django i18n (`{% trans %}`)
 
+### Luanti Game (`mycyclingcity`)
+- **Runtime**: Luanti server loads our game **`mycyclingcity`** under `games/mycyclingcity/`, with MCC mods in `games/mycyclingcity/mods/` (deployed from `mcc-web/luanti_mod/`).
+- **Mod source in repo**: `mcc-web/luanti_mod/` (`mcc_bridge`, `mcc_plan`, `mcc_texture_painter`).
+
+## Luanti Game (CRITICAL)
+
+- **We develop our own Luanti game `mycyclingcity`** — this is the runtime game, not Mineclonia/VoxeLibre as a deployed product.
+- **Do not** recommend, document, or implement solutions that depend on **installing or loading Mineclonia** as the game (`gameid = mineclonia`), pulling Mineclonia mods, or treating Mineclonia upstream as the source of truth for inventory/crafting UI.
+- **Do not** add new features that require Mineclonia-only APIs or shipping Mineclonia assets.
+- **No new `mcl_*` dependencies** in mods, shop catalog, tests, or player-facing docs unless the user explicitly requests a one-off **migration/legacy** change. Use **`mycyclingcity`** nodes/items and MCC mods instead.
+- **Legacy:** Historical `mcl_*` itemstrings, migration tools (`mcc_migrator`, `mcl_map.py`), and old docs may still exist for world migration — treat as **legacy**, not as “we use Mineclonia today”.
+- **Paths:** World/mod deploy as documented (`luanti_mod/`, `games/mycyclingcity/mods/`). Luanti server **`gameid` is `mycyclingcity`**, not `mineclonia`.
+
 ## Coding Standards
 
 ### Language & Comments

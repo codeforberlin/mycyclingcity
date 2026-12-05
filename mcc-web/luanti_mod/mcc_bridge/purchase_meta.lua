@@ -498,14 +498,14 @@ local function install_purchase_meta_bridge(api_post_fn)
         remember_placed_purchase_meta(pos, itemstack, placer)
     end)
 
-    core.register_on_craft(function(itemstack, player, _old_recipe, craftgrid)
-        if not player or not player:is_player() or not craftgrid then
+    core.register_on_craft(function(itemstack, player, old_craft_grid, _craft_inv)
+        if not player or not player:is_player() or type(old_craft_grid) ~= "table" then
             return itemstack
         end
         local total = 0
-        for i = 1, craftgrid:get_size() do
-            local stack = craftgrid:get_stack(i)
-            if not stack:is_empty() then
+        for i = 1, #old_craft_grid do
+            local stack = old_craft_grid[i]
+            if stack and not stack:is_empty() then
                 local im = stack:get_meta()
                 if im and im:get_string("mcc_purchased") == "1" then
                     local unit = tonumber(im:get_string("mcc_buy_price_velos")) or 0
