@@ -29,6 +29,7 @@ This is a **Mono-Repo** containing two main sub-projects:
 ### Luanti Game (`mycyclingcity`)
 - **Runtime**: Luanti server loads our game **`mycyclingcity`** under `games/mycyclingcity/`, with MCC mods in `games/mycyclingcity/mods/` (deployed from `mcc-web/luanti_mod/`).
 - **Mod source in repo**: `mcc-web/luanti_mod/` (`mcc_bridge`, `mcc_plan`, `mcc_texture_painter`).
+- **Upstream game mods manifest** (pins/URLs only, no vendor trees): `mcc-web/luanti_game/mycyclingcity/manifest.yaml` — install via `scripts/install_luanti_game_mods.sh`.
 
 ## Luanti Game (CRITICAL)
 

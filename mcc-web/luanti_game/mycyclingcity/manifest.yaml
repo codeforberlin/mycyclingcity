@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Third-party and MTG mods for game id "mycyclingcity".
+# Source of truth for pins and upstream URLs — no mod source trees in this directory.
+#
+# MCC-owned mods (mcc_bridge, mcc_plan, mcc_texture_painter) are NOT listed here;
+# deploy via mcc-web/luanti_mod/ and scripts/sync_luanti_mod.sh + link_luanti_mods.sh.
+
+schema_version: 1
+game_id: mycyclingcity
+
+defaults:
+  minetest_game:
+    repository: https://github.com/luanti-org/minetest_game
+    # Align pin.commit across entries when refreshing the MTG bundle (game min_minetest_version: 5.8).
+    pin_commit: null
+
+# Inventory UI (recipe book). Planned — not yet on all hosts under games/.../mods/.
+inventory:
+  - name: sfinv
+    upstream:
+      type: minetest_game
+      path: mods/sfinv
+    pin_commit: 9e895af6e9feb98332fa1a778001442f5669bc20
+    install_state: planned
+    notes: Player inventory tabs; replaces engine-only survival formspec.
+
+  - name: mtg_craftguide
+    upstream:
+      type: minetest_game
+      path: mods/mtg_craftguide
+    pin_commit: 9e895af6e9feb98332fa1a778001442f5669bc20
+    depends_on: [sfinv]
+    install_state: planned
+    notes: Craft guide tab (depends on sfinv).
+
+# Minetest Game mods copied into the game tree (host copies exist; pins to be set on next refresh).
+mtg_bundled:
+  - name: default
+  - name: player_api
+  - name: spawn
+  - name: beds
+  - name: doors
+  - name: dye
+  - name: flowers
+  - name: stairs
+  - name: walls
+  - name: wool
+  - name: vessels
+  - name: xpanes
+  - name: areas
+  - name: carts
+    notes: Installed via scripts/install_mycyclingcity_stufe_a_mods.sh from system minetest_game.
+
+# Upstream git repositories (shallow clone in install scripts).
+git_bundled:
+  - name: mesecons
+    repository: https://github.com/minetest-mods/mesecons.git
+    pin_commit: null
+    install_state: installed
+    notes: Meta-mod; install script copies sub-mods below from repo root.
+
+  - name: mesecons_gamecompat
+    repository: https://github.com/minetest-mods/mesecons.git
+    path_in_repo: mesecons_gamecompat
+    pin_commit: null
+    install_state: installed
+
+  - name: mesecons_wires
+    repository: https://github.com/minetest-mods/mesecons.git
+    path_in_repo: mesecons_wires
+    pin_commit: null
+    install_state: installed
+
+  - name: mesecons_mvps
+    repository: https://github.com/minetest-mods/mesecons.git
+    path_in_repo: mesecons_mvps
+    pin_commit: null
+    install_state: installed
+
+  - name: mesecons_pistons
+    repository: https://github.com/minetest-mods/mesecons.git
+    path_in_repo: mesecons_pistons
+    pin_commit: null
+    install_state: installed
+
+  - name: mesecons_alias
+    repository: https://github.com/minetest-mods/mesecons.git
+    path_in_repo: mesecons_alias
+    pin_commit: null
+    install_state: installed
+    local_patches:
+      - script: mcc-web/scripts/install_mycyclingcity_stufe_a_mods.sh
+        description: Append Mineclonia/schematic piston alias after copy.
+
+  - name: worldedit
+    repository: https://github.com/uberspacemod/worldedit.git
+    pin_commit: null
+    install_state: installed
+    package_layout: monorepo
+    notes: |
+      Host tree has worldedit/, worldedit_commands/, worldedit_brush/, …
+      Enable via world.mt (load_mod_worldedit, load_mod_worldedit_commands).
+
+# Future Admin UI / version checks (not implemented):
+# - Compare pin_commit to remote (git ls-remote / ContentDB API).
+# - Write installed.lock next to manifest after apply.

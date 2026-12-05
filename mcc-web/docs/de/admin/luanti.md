@@ -217,7 +217,9 @@ Config-Pull: `GET/POST /api/luanti/station/config/` mit Header `X-Station-Key`.
 
 ## Spiel mycyclingcity
 
-Das Spiel liegt unter `/data/games/mcc/luanti/games/mycyclingcity`, nicht im Git. Basis-Mods (`default`, `stairs`, `wool`, `doors`, `walls`, `beds`, `vessels`, `xpanes`, `worldedit`, `areas`) sind Kopien. `mcc_bridge`, `mcc_plan` und `mcc_texture_painter` werden per Deploy ins Spielverzeichnis kopiert (`link_luanti_mods.sh`, Modus `copy`). Dev optional Symlink: `MCC_LUANTI_MODS_DEPLOY_MODE=symlink`. `mcc_migrator` liegt nur während der Umstellung unter `worlds/<kopie>/worldmods/` (nicht im Spiel `mycyclingcity`).
+Das Spiel liegt unter `/data/games/mcc/luanti/games/mycyclingcity`; die Mod-**Dateien** auf dem Host sind Kopien. **Upstream-Pins und URLs** stehen im Repo unter `mcc-web/luanti_game/mycyclingcity/manifest.yaml` (keine vendorten Mod-Bäume dort). Basis-MTG-Mods (`default`, `stairs`, …), `mesecons_*`, `worldedit`, künftig `sfinv`/`mtg_craftguide` sind im Manifest gelistet. `mcc_bridge`, `mcc_plan` und `mcc_texture_painter` werden separat deployt (`sync_luanti_mod.sh` / `link_luanti_mods.sh`). Dev optional Symlink: `MCC_LUANTI_MODS_DEPLOY_MODE=symlink`. `mcc_migrator` liegt nur während der Umstellung unter `worlds/<kopie>/worldmods/`.
+
+Install/Report aus dem Manifest: `./scripts/install_luanti_game_mods.sh` (`--dry-run` oder `--apply --group inventory` für Rezeptbuch-Mods). Mesecons/Carts weiterhin: `./scripts/install_mycyclingcity_stufe_a_mods.sh`.
 
 Die Zielwelt ist `/data/games/mcc/luanti/worlds/mycyclingcity_prod`. Anlegen einmalig: `world.mt` wie unten, dann kurz `luantiserver --world …/mycyclingcity_prod --config …/scripts/minetest_prod.conf` starten (legt `map.sqlite` an). Start im Betrieb:
 
