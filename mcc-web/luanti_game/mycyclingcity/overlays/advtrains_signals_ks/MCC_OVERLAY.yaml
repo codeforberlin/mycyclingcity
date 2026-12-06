@@ -1,0 +1,4 @@
+overlay_schema: 1
+mod_name: advtrains_signals_ks
+applies_on_top_of: contentdb:orwell/advtrains@39704
+notes: German gettext for Ks signal pack (no upstream locale/).

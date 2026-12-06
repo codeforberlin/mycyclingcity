@@ -101,6 +101,63 @@ git_bundled:
       Host tree has worldedit/, worldedit_commands/, worldedit_brush/, …
       Enable via world.mt (load_mod_worldedit, load_mod_worldedit_commands).
 
+# MCC locale overlays (partial trees under overlays/<mod>/, applied after upstream install).
+mcc_overlays:
+  - name: advtrains
+    overlay_dir: overlays/advtrains
+    base:
+      type: contentdb
+      author: orwell
+      name: advtrains
+      pin_release: 39704
+    notes: |
+      German locale and future MCC string tweaks only (no full mod vendor).
+      Apply: scripts/apply_luanti_game_mod_overlays.sh --apply
+  - name: advtrains_train_track
+    overlay_dir: overlays/advtrains_train_track
+    base:
+      type: contentdb
+      author: orwell
+      name: advtrains
+      pin_release: 39704
+  - name: advtrains_interlocking
+    overlay_dir: overlays/advtrains_interlocking
+    base:
+      type: contentdb
+      author: orwell
+      name: advtrains
+      pin_release: 39704
+  - name: advtrains_signals_ks
+    overlay_dir: overlays/advtrains_signals_ks
+    base:
+      type: contentdb
+      author: orwell
+      name: advtrains
+      pin_release: 39704
+  - name: advtrains_signals_japan
+    overlay_dir: overlays/advtrains_signals_japan
+    base:
+      type: contentdb
+      author: orwell
+      name: advtrains
+      pin_release: 39704
+  - name: advtrains_signals_muc_ubahn
+    overlay_dir: overlays/advtrains_signals_muc_ubahn
+    base:
+      type: contentdb
+      author: orwell
+      name: advtrains
+      pin_release: 39704
+  - name: bike
+    overlay_dir: overlays/bike
+    notes: Kindgerechtes bike.de.tr (ContentDB bike).
+  - name: vehicles
+    overlay_dir: overlays/vehicles
+    notes: Kindgerechtes vehicles.de.tr (ContentDB vehicles).
+  - name: minesweeper_3d
+    overlay_dir: overlays/minesweeper_3d
+    notes: Kindgerechte 3dmines-Beschreibungen (mods/3dmines/init.lua).
+
 # Future Admin UI / version checks (not implemented):
 # - Compare pin_commit to remote (git ls-remote / ContentDB API).
 # - Write installed.lock next to manifest after apply.

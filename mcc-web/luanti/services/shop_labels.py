@@ -10,7 +10,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
 from django.conf import settings
+
+from luanti.services.po_locale import build_english_to_german_from_po_files
 from django.db import transaction
 
 from luanti.models import (
@@ -182,7 +185,7 @@ def build_german_to_english_map(locale_root: Path) -> dict[str, str]:
 
 
 def build_english_to_german_map(locale_root: Path) -> dict[str, str]:
-    """English source string -> German translation from all locale/*.de.tr files."""
+    """English source string -> German from *.de.tr and game mod *.de.po under locale_root."""
     en_to_de: dict[str, str] = {}
     if not locale_root.is_dir():
         return en_to_de
@@ -190,7 +193,25 @@ def build_english_to_german_map(locale_root: Path) -> dict[str, str]:
         for en_src, de_trans in parse_tr_file(path).items():
             if de_trans and en_src:
                 en_to_de[en_src] = de_trans
+    for en_src, de_trans in build_english_to_german_from_po_files(locale_root).items():
+        if en_src and de_trans:
+            en_to_de[en_src] = de_trans
     return en_to_de
+
+
+def default_advtrains_shop_de_path() -> Path:
+    return Path(settings.BASE_DIR) / "luanti_game" / "mycyclingcity" / "advtrains_shop_de.yaml"
+
+
+def load_advtrains_shop_de_overrides(path: Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    p = path or default_advtrains_shop_de_path()
+    if not p.is_file():
+        return {}, {}
+    with p.open(encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    by_item = {str(k): str(v) for k, v in (data.get("by_item_name") or {}).items() if k and v}
+    by_en = {str(k): str(v) for k, v in (data.get("by_english_description") or {}).items() if k and v}
+    return by_item, by_en
 
 
 _MCL_ESC = "\x1b"
@@ -557,14 +578,36 @@ def _lookup_in_en_to_de(en_to_de: dict[str, str], source: str) -> str:
     key = (source or "").strip()
     if not key:
         return ""
-    hit = en_to_de.get(key)
-    if hit:
-        return hit.strip()
-    plain = plain_shop_label(key, max_len=0)
-    if plain and plain != key:
-        hit = en_to_de.get(plain)
+
+    def _get(k: str) -> str:
+        if not k:
+            return ""
+        hit = en_to_de.get(k)
         if hit:
             return hit.strip()
+        return ""
+
+    for candidate in (key, f"{key} (deprecated!)"):
+        hit = _get(candidate)
+        if hit:
+            return hit
+    plain = plain_shop_label(key, max_len=0)
+    if plain and plain != key:
+        for candidate in (plain, f"{plain} (deprecated!)"):
+            hit = _get(candidate)
+            if hit:
+                return hit
+    wall_side = {
+        "Wallmounted Signal": (
+            "Wallmounted Signal (left) (deprecated!)",
+            "Wallmounted Signal (right) (deprecated!)",
+            "Wallmounted Signal (top) (deprecated!)",
+        ),
+    }
+    for alt in wall_side.get(key, ()):
+        hit = _get(alt)
+        if hit:
+            return hit.replace("(veraltet!)", "(veraltet)").replace(" (veraltet!)", " (veraltet)")
     norm = re.sub(r"\s+", " ", key)
     for k, v in en_to_de.items():
         if re.sub(r"\s+", " ", k) == norm:
@@ -656,6 +699,103 @@ class DeLabelRepairResult:
     unchanged: int = 0
     no_plain_title: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ShopCategoryItemsDeSyncResult:
+    updated: int = 0
+    created: int = 0
+    skipped: int = 0
+    no_match: int = 0
+
+
+@transaction.atomic
+def sync_german_shop_labels_for_category(
+    category_slug: str,
+    *,
+    locale_root: Path | None = None,
+    overwrite: bool = True,
+) -> ShopCategoryItemsDeSyncResult:
+    """Apply DE labels to shop items in one category (AdvTrains: .po + YAML overrides)."""
+    result = ShopCategoryItemsDeSyncResult()
+    root = locale_root
+    if root is None:
+        raw = getattr(settings, "MCC_LUANTI_LOCALE_ROOT", "") or ""
+        root = Path(raw) if raw else None
+    en_to_de: dict[str, str] = {}
+    if root and root.is_dir():
+        en_to_de = build_english_to_german_map(root)
+    by_item, by_en_desc = load_advtrains_shop_de_overrides()
+    reg_desc = {
+        row.item_name: (row.description or "").strip()
+        for row in LuantiRegisteredItem.objects.all().only("item_name", "description")
+    }
+    cat = LuantiShopCategory.objects.filter(slug=category_slug).first()
+    if cat:
+        item_qs = LuantiShopItem.objects.filter(category=cat).prefetch_related("labels")
+    elif category_slug == "advtrains":
+        from django.db.models import Q
+
+        item_qs = LuantiShopItem.objects.filter(
+            Q(item_name__startswith="advtrains:")
+            | Q(item_name__startswith="advtrains_")
+        ).prefetch_related("labels")
+    else:
+        return result
+    for item in item_qs:
+        de_label = by_item.get(item.item_name, "")
+        if not de_label:
+            reg = reg_desc.get(item.item_name) or ""
+            candidates = [reg, plain_shop_label(reg, max_len=0), cleaned_display_name(reg)]
+            row = item.labels.filter(language_code="de").first()
+            if row and (row.display_name or "").strip():
+                cur = row.display_name.strip()
+                candidates.extend((cur, cleaned_display_name(cur)))
+            for cand in candidates:
+                if not cand:
+                    continue
+                de_label = by_en_desc.get(cand) or _lookup_in_en_to_de(en_to_de, cand)
+                if de_label:
+                    break
+        if not de_label:
+            result.no_match += 1
+            result.skipped += 1
+            continue
+        de_label = de_label[:128]
+        if not overwrite and not _should_replace_label(item, "de", False, only_empty=True):
+            result.skipped += 1
+            continue
+        existed = LuantiShopItemLabel.objects.filter(item=item, language_code="de").exists()
+        set_item_label(item, "de", de_label, overwrite=True)
+        if existed:
+            result.updated += 1
+        else:
+            result.created += 1
+    return result
+
+
+ADVTRAINS_SHOP_CATEGORY_SLUGS: tuple[str, ...] = (
+    "advtrains",
+    "advtrains_interlocking",
+    "advtrains_line_automation",
+    "advtrains_luaautomation",
+    "advtrains_signals_japan",
+    "advtrains_signals_ks",
+    "advtrains_signals_muc_ubahn",
+)
+
+
+def sync_all_advtrains_shop_labels_de(
+    *,
+    locale_root: Path | None = None,
+    overwrite: bool = True,
+) -> dict[str, ShopCategoryItemsDeSyncResult]:
+    out: dict[str, ShopCategoryItemsDeSyncResult] = {}
+    for slug in ADVTRAINS_SHOP_CATEGORY_SLUGS:
+        out[slug] = sync_german_shop_labels_for_category(
+            slug, locale_root=locale_root, overwrite=overwrite
+        )
+    return out
 
 
 @transaction.atomic

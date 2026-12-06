@@ -16,6 +16,24 @@ Unter `/admin/` → **Luanti** (rollenbasiert):
 - Stadtsteuerung
 - Arena / Loren
 - Stationen
+- Spiel-Mods (ContentDB, nur `luanti_admin` / `manage_luanti_game_mods`)
+
+## Spiel-Mods (Admin)
+
+Unter **Luanti → Spiel-Mods** (`/admin/luanti/game-mods/`):
+
+- **Installiert:** Dateisystem-Scan unter `MCC_LUANTI_GAME_MODS_DIR` (Default: `…/games/mycyclingcity/mods`), Abgleich mit [`manifest.yaml`](../../../luanti_game/mycyclingcity/manifest.yaml) und MCC-Deploy-Mods (`mcc_*`).
+- **Inventar aktualisieren** schreibt/aktualisiert `LuantiGameMod` in der Datenbank; fehlende Ordner werden als *verwaist* markiert.
+- **Updates prüfen** vergleicht ContentDB-Releases für Mods mit Quelle ContentDB (kein CVE-Feed).
+- **ContentDB:** Suche und Installation nur von `content.luanti.org`. Parameter **`engine_version`** kommt von **`luantiserver --version`** unter `MCC_LUANTI_SERVER_DIR` (angezeigt in der Kopfzeile); wenn das Binary nicht erreichbar ist, Fallback `MCC_LUANTI_ENGINE_VERSION` in `settings.py`. Die Install-Vorschau listet **Hard-Dependencies der ContentDB-API**; verbindlich für den Spielbetrieb sind die **`depends` / `optional_depends` aus `mod.conf`** nach dem Entpacken (Spalte **Abhängigkeiten**, Detailseite pro Mod).
+- **Modpacks:** ZIP mit `modpack.conf` oder mehreren Mod-Ordnern werden als mehrere Einträge unter `mods/` installiert.
+- **Abhängigkeitsprüfung:** Vorhanden = Dateisystem + Manifest/`mcc_*`-Deploy. Für **ContentDB-Mods** gilt eine harte Abhängigkeit nur als aktiv, wenn `load_mod_<name> = true` in `world.mt` steht. **Manifest- und MCC-Basis-Mods** zählen als aktiv, sobald sie auf Disk/Manifest geführt werden (ohne `load_mod_*`-Zeile).
+- **Fehlende Depends:** Installation wird **nicht** rückgängig gemacht (`warn_keep`); Admin-Warnung + Status *Fehlend* / *Inaktiv (world.mt)*. Auf der Detailseite: **Fehlende Abhängigkeiten aus ContentDB nachinstallieren** (Suche per Mod-Technikname).
+- **MCC-Mods** (`mcc_bridge`, `mcc_plan`, `mcc_texture_painter`) bleiben Deploy über `sync_luanti_mod.sh` — in der GUI read-only/kateg. „MCC Deploy“.
+- **MCC Locale-Overlays:** Teilbäume unter [`luanti_game/mycyclingcity/overlays/`](../../../luanti_game/mycyclingcity/overlays/) (nur Locale/Dateien, kein Vollmod im Git). Anwenden mit `scripts/apply_luanti_game_mod_overlays.sh` — auch nach ContentDB-Install, `deploy_production.py` und `luanti_server.sh start`. Details: [luanti-game-mod-overlays.md](luanti-game-mod-overlays.md).
+- Nach erfolgreicher Installation optional **Bestätigungsdialog → Server neu starten** (wie Luanti Control), unterdrückt wenn noch globale mod.conf-Abhängigkeiten offen sind.
+
+Berechtigung: `manage_luanti_game_mods` (Preset-Gruppe `luanti_admin`, **nicht** `luanti_moderator`). Optionaler Cron/Job: `python manage.py check_luanti_game_mod_updates`. Zusätzlich read-only **Django-Changelist** `LuantiGameMod` (gleiche Permission, kein eigenes Admin-Menü-Tile).
 
 ## Control (Server-Prozess)
 

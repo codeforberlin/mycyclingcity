@@ -1,0 +1,3 @@
+overlay_schema: 1
+mod_name: advtrains_signals_muc_ubahn
+applies_on_top_of: contentdb:orwell/advtrains@39704

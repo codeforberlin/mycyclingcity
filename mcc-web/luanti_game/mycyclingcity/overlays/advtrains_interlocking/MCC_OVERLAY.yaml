@@ -1,0 +1,4 @@
+overlay_schema: 1
+mod_name: advtrains_interlocking
+applies_on_top_of: contentdb:orwell/advtrains@39704
+notes: Pin upstream German locale for interlocking (from ContentDB modpack).

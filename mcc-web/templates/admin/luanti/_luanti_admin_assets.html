@@ -181,6 +181,55 @@
     flex: 1 1 auto;
     min-height: 48px;
   }
+
+  /* Mod install: server restart prompt (outside .luanti-admin — own opaque layer) */
+  .luanti-restart-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+  .luanti-restart-dialog {
+    width: 100%;
+    max-width: 440px;
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #111827;
+    border: 2px solid #0ea5e9;
+    border-radius: 12px;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.15),
+      0 20px 50px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+  }
+  .luanti-restart-dialog__header {
+    background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);
+    color: #fff;
+    padding: 16px 20px;
+    font-size: 1.15rem;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+  .luanti-restart-dialog__body {
+    padding: 18px 20px 8px;
+    font-size: 1rem;
+    line-height: 1.5;
+    color: #334155;
+  }
+  .luanti-restart-dialog__body strong {
+    color: #0f172a;
+  }
+  .luanti-restart-dialog .luanti-admin {
+    padding: 8px 16px 20px;
+    max-width: none;
+  }
 </style>
 <script>
 (function () {

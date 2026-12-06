@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# MCC overlay metadata (not copied to the live game mod directory).
+overlay_schema: 1
+mod_name: advtrains
+applies_on_top_of: contentdb:orwell/advtrains@39704
+notes: |
+  Locale-only overlay for Advanced Trains (AdvTrains).
+  Edit locale/advtrains.de.po here; Luanti loads .po at runtime (no .mo required).
+  Re-apply after every ContentDB reinstall of orwell/advtrains.

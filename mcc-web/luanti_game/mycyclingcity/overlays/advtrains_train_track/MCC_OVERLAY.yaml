@@ -1,0 +1,4 @@
+overlay_schema: 1
+mod_name: advtrains_train_track
+applies_on_top_of: contentdb:orwell/advtrains@39704
+notes: German locale for default track nodes (submod of advtrains modpack).

@@ -1,0 +1,61 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block extrahead %}
+{{ block.super }}
+{% include "admin/luanti/_luanti_admin_assets.html" %}
+{% endblock %}
+
+{% block content %}
+<div class="luanti-admin">
+  <p><a href="{{ list_url }}">← {% trans "Zurück zu Spiel-Mods" %}</a></p>
+
+  <div class="card">
+    <h2>{{ mod.technical_name }}{% if mod.title %} — {{ mod.title }}{% endif %}</h2>
+    <p class="muted">{{ mod.get_source_display }} · {% trans "Geprüft" %}: {{ mod.dependency_checked_at|default:"—" }}</p>
+    {% if has_mcc_overlay %}
+    <p class="muted">{% trans "MCC Locale-Overlay aktiv — nach ContentDB-Updates Overlays erneut anwenden:" %} <code>scripts/apply_luanti_game_mod_overlays.sh</code></p>
+    {% endif %}
+
+    <h3>{% trans "mod.conf" %}</h3>
+    <ul>
+      <li><strong>depends:</strong> {% if mod.depends %}{{ mod.depends|join:", " }}{% else %}—{% endif %}</li>
+      <li><strong>optional_depends:</strong> {% if mod.optional_depends %}{{ mod.optional_depends|join:", " }}{% else %}—{% endif %}</li>
+    </ul>
+
+    <h3>{% trans "Status" %}</h3>
+    {% if mod.dependencies_satisfied %}
+    <p style="color:#16a34a;">{% trans "Alle harten Abhängigkeiten erfüllt und aktiv." %}</p>
+    {% else %}
+    {% if mod.missing_dependencies %}
+    <p style="color:#dc2626;"><strong>{% trans "Fehlend auf Disk / Manifest:" %}</strong> {{ mod.missing_dependencies|join:", " }}</p>
+    {% endif %}
+    {% if mod.inactive_dependencies %}
+    <p style="color:#f59e0b;">
+      <strong>{% trans "Vorhanden, aber nicht load_mod_* = true:" %}</strong>
+      {{ mod.inactive_dependencies|join:", " }}
+    </p>
+    <p class="muted">{% trans "Nur bei load_mod_<name> = false in world.mt ist ein Mod deaktiviert; fehlende Zeilen gelten unter games/…/mods/ als aktiv (Manifest/MCC-Mods immer aktiv)." %}</p>
+    {% endif %}
+    {% endif %}
+
+    <div class="btn-row" style="margin-top:16px;">
+      <form method="post" style="display:inline;">
+        {% csrf_token %}
+        <button type="submit" name="action" value="recompute_deps">{% trans "Abhängigkeiten neu prüfen" %}</button>
+      </form>
+      {% if can_install_missing %}
+      <form method="post" style="display:inline;" onsubmit="return confirm('{% trans "Fehlende Pakete aus ContentDB nachinstallieren?" %}');">
+        {% csrf_token %}
+        <button type="submit" name="action" value="install_missing_deps" class="primary">
+          {% trans "Fehlende Abhängigkeiten aus ContentDB nachinstallieren" %}
+        </button>
+      </form>
+      {% endif %}
+      {% if mod.contentdb_package_url %}
+      <a href="{{ mod.contentdb_package_url }}" target="_blank" rel="noopener">ContentDB</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

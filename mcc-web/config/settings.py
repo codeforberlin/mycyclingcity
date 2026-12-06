@@ -808,6 +808,16 @@ MCC_LUANTI_LOCALE_ROOT = config(
     'MCC_LUANTI_LOCALE_ROOT',
     default=str(Path(MCC_LUANTI_SERVER_DIR) / 'games' / 'mycyclingcity' / 'mods'),
 )
+MCC_LUANTI_GAME_MODS_DIR = config(
+    'MCC_LUANTI_GAME_MODS_DIR',
+    default=str(Path(MCC_LUANTI_SERVER_DIR) / 'games' / 'mycyclingcity' / 'mods'),
+)
+MCC_CONTENTDB_BASE_URL = 'https://content.luanti.org'
+MCC_LUANTI_ENGINE_VERSION = '5.8'
+MCC_CONTENTDB_HIDE_FLAGS = ('nonfree',)
+MCC_CONTENTDB_MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+# Manifest/MCC builtin mods: dependency satisfied when on disk (no load_mod_* in world.mt).
+MCC_LUANTI_MOD_BUILTIN_ALWAYS_ACTIVE: tuple[str, ...] = ()
 MCC_MINECRAFT_LP_SYNC_ENABLED = config('MCC_MINECRAFT_LP_SYNC_ENABLED', default=False, cast=bool)
 MCC_MINECRAFT_LP_GROUP_PREFIX = config('MCC_MINECRAFT_LP_GROUP_PREFIX', default='team_')
 MCC_MINECRAFT_ESGUI_SHOPS_DIR = config('MCC_MINECRAFT_ESGUI_SHOPS_DIR', default='')

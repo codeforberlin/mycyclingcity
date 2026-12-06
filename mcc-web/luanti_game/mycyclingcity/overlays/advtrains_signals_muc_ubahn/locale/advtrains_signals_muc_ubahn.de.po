@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+msgid ""
+msgstr ""
+"Language: de\n"
+
+msgid "Munich U-Bahn Main Signal"
+msgstr "U-Bahn Hauptsignal"
+
+msgid "Munich U-Bahn Distant Signal"
+msgstr "U-Bahn Vorsignal"

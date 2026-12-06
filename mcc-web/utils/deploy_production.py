@@ -669,6 +669,41 @@ def sync_luanti_mod(project_dir: Path) -> bool:
         return False
 
 
+def apply_luanti_game_mod_overlays(project_dir: Path) -> bool:
+    """Apply mcc_overlays from luanti_game onto live game mods (locale trees)."""
+    script = project_dir / "scripts" / "apply_luanti_game_mod_overlays.sh"
+    if not script.is_file():
+        return True
+    overlays_root = project_dir / "luanti_game" / "mycyclingcity" / "overlays"
+    if not overlays_root.is_dir():
+        return True
+    env = os.environ.copy()
+    env["MCC_WEB_DIR"] = str(project_dir)
+    try:
+        result = subprocess.run(
+            ["bash", str(script)],
+            cwd=project_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if result.stdout.strip():
+            for line in result.stdout.strip().splitlines():
+                print_info(f"  {line}")
+        if result.returncode == 0:
+            print_success("Luanti game mod locale overlays applied")
+            return True
+        print_warning(f"Luanti game mod overlays failed (exit {result.returncode})")
+        if result.stderr.strip():
+            print_warning(result.stderr.strip()[:800])
+        return False
+    except Exception as exc:
+        print_warning(f"Luanti game mod overlays error: {exc}")
+        return False
+
+
 def link_luanti_mods(project_dir: Path) -> bool:
     """Deploy mods into games/mycyclingcity/mods (copy prod, symlink DEV)."""
     script = project_dir / "scripts" / "link_luanti_mods.sh"
@@ -1483,6 +1518,7 @@ def deploy(
         print_info("Skipping Luanti mod symlinks (--skip-luanti-mods flag)")
     else:
         link_luanti_mods(project_dir)  # non-critical
+        apply_luanti_game_mod_overlays(project_dir)  # non-critical
 
     # Step 11: Docker application workers
     print_step(11, total, "Docker application (Gunicorn / ASGI)")

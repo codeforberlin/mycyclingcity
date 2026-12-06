@@ -29,6 +29,7 @@ from luanti.models import (
     LuantiArenaMotionSettings,
     LuantiBridgeConnection,
     LuantiCityPreset,
+    LuantiGameMod,
     LuantiIntegrationConfig,
     LuantiPendingCommand,
     LuantiPlayerInventory,
@@ -44,6 +45,7 @@ from luanti.models import (
     LuantiStation,
     LuantiWaitingPlayer,
 )
+from luanti.services.permissions import user_can_manage_luanti_game_mods
 from luanti.services.inventory_admin import (
     format_inventory_table_html,
     inventory_item_count,
@@ -789,3 +791,80 @@ class LuantiWaitingPlayerAdmin(admin.ModelAdmin):
     list_display = ("login_name", "account", "server_id", "first_seen_at", "last_seen_at")
     readonly_fields = ("login_name", "account", "server_id", "first_seen_at", "last_seen_at")
     search_fields = ("login_name",)
+
+
+def _deps_short(obj: LuantiGameMod) -> str:
+    if obj.dependencies_satisfied:
+        return "OK"
+    if obj.missing_dependencies:
+        return "fehlend: " + ", ".join(obj.missing_dependencies[:4])
+    if obj.inactive_dependencies:
+        return "inaktiv: " + ", ".join(obj.inactive_dependencies[:4])
+    return "—"
+
+
+@admin.register(LuantiGameMod)
+class LuantiGameModAdmin(admin.ModelAdmin):
+    """Read-only changelist for operators; primary UI remains Spiel-Mods custom page."""
+
+    list_display = (
+        "technical_name",
+        "source",
+        "dependencies_satisfied",
+        "dependency_short",
+        "contentdb_author",
+        "contentdb_name",
+        "is_orphaned",
+    )
+    list_filter = ("source", "dependencies_satisfied", "is_orphaned")
+    search_fields = ("technical_name", "title", "contentdb_name")
+    readonly_fields = (
+        "technical_name",
+        "title",
+        "source",
+        "depends",
+        "optional_depends",
+        "missing_dependencies",
+        "inactive_dependencies",
+        "dependencies_satisfied",
+        "dependency_checked_at",
+        "install_path",
+        "contentdb_author",
+        "contentdb_name",
+        "contentdb_release",
+        "enabled_in_world",
+        "update_available",
+        "is_orphaned",
+        "installed_at",
+        "installed_by",
+        "updated_at",
+    )
+
+    @admin.display(description=_("Abhängigkeiten"))
+    def dependency_short(self, obj: LuantiGameMod) -> str:
+        return _deps_short(obj)
+
+    def has_module_permission(self, request):
+        return user_can_manage_luanti_game_mods(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return user_can_manage_luanti_game_mods(request.user)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    actions = ["recompute_dependencies_action"]
+
+    @admin.action(description=_("Abhängigkeiten neu prüfen"))
+    def recompute_dependencies_action(self, request, queryset):
+        from luanti.services.game_mod_dependencies import recompute_mod_record
+
+        for mod in queryset:
+            recompute_mod_record(mod)
+        self.message_user(request, _("Abhängigkeitsprüfung abgeschlossen."))

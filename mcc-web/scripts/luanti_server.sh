@@ -199,6 +199,19 @@ link_game_mods_from_deploy() {
             echo "Warning: Luanti game mods not updated (see link_luanti_mods.sh)" >&2
         }
     fi
+    local overlay_script="$PROJECT_DIR/scripts/apply_luanti_game_mod_overlays.sh"
+    case "$PROJECT_DIR" in
+        /data/appl/mcc/*)
+            if nas_web="$(resolve_nas_dev_mcc_web_dir)"; then
+                overlay_script="$nas_web/scripts/apply_luanti_game_mod_overlays.sh"
+            fi
+            ;;
+    esac
+    if [ -f "$overlay_script" ]; then
+        MCC_WEB_DIR="$PROJECT_DIR" bash "$overlay_script" || {
+            echo "Warning: Luanti game mod locale overlays not applied" >&2
+        }
+    fi
 }
 
 start_server() {
@@ -386,6 +399,12 @@ status_server() {
     return 1
 }
 
+print_server_version() {
+    local bin
+    bin=$(find_bin) || exit 1
+    "$bin" --version
+}
+
 case "${1:-}" in
     start) start_server ;;
     stop) stop_server ;;
@@ -394,8 +413,9 @@ case "${1:-}" in
         start_server
         ;;
     status) status_server ;;
+    version) print_server_version ;;
     *)
-        echo "Usage: $0 {start|stop|restart|status}"
+        echo "Usage: $0 {start|stop|restart|status|version}"
         exit 2
         ;;
 esac

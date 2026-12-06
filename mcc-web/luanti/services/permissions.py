@@ -169,3 +169,17 @@ def can_access_luanti_control(user) -> bool:
     if isinstance(user, AnonymousUser) or user is None:
         return False
     return user_can_access_luanti_control(user)
+
+
+def user_can_manage_luanti_game_mods(user: UserLike) -> bool:
+    if not _ok(user):
+        return False
+    if user.is_superuser:
+        return True
+    return user.has_perm("luanti.manage_luanti_game_mods")
+
+
+def can_manage_luanti_game_mods(user) -> bool:
+    if isinstance(user, AnonymousUser) or user is None:
+        return False
+    return user_can_manage_luanti_game_mods(user)

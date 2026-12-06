@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# MCC overlay — kindgerechtes Deutsch für Gleise
+msgid ""
+msgstr ""
+"Project-Id-Version: advtrains_train_track\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Track"
+msgstr "Gleis"
+
+msgid "Y-turnout"
+msgstr "Y-Weiche"
+
+msgid "3-way turnout"
+msgstr "Drei-Wege-Weiche"
+
+msgid "Perpendicular Diamond Crossing Track"
+msgstr "Gleiskreuzung (rechter Winkel)"
+
+msgid "90+Angle Diamond Crossing Track"
+msgstr "Gleiskreuzung (schräg)"
+
+msgid "Diagonal Diamond Crossing Track"
+msgstr "Schräge Gleiskreuzung"
+
+msgid "Bumper"
+msgstr "Gleis-Puffer"
+
+msgid "ATC controller"
+msgstr "Steuerung für sichere Züge"
+
+msgid "Unloading Track"
+msgstr "Ablade-Gleis"
+
+msgid "Loading Track"
+msgstr "Lade-Gleis"
+
+msgid "Detector Rail"
+msgstr "Sensor-Gleis"

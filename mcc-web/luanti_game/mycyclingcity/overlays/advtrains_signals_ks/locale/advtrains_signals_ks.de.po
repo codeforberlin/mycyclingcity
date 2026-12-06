@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Ks Main Signal"
+msgstr "Hauptsignal"
+
+msgid "Ks Distant Signal"
+msgstr "Vorsignal"
+
+msgid "Ks Mast"
+msgstr "Signalmast"
+
+msgid "Ks Shunting Signal"
+msgstr "Rangier-Signal (langsam)"
+
+msgid "Ks speed limit indicator"
+msgstr "Tempo-Hinweis"
+
+msgid "Ks distant speed limit indicator"
+msgstr "Tempo-Hinweis (Vorwarnung)"
+
+msgid "Signal Sign"
+msgstr "Signal-Schild"
+
+msgid "Line speed restriction sign"
+msgstr "Tempo auf der Strecke"
+
+msgid "Permanent local speed restriction sign"
+msgstr "Hier immer langsam"
+
+msgid "Temporary local speed restriction sign"
+msgstr "Hier gerade langsam"
+
+msgid "Ks Signal Mast"
+msgstr "Signalmast"
+
+msgid "Ks Main Signal Screen"
+msgstr "Hauptsignal (Anzeige)"
+
+msgid "Ks Speed Restriction Signal (top)"
+msgstr "Tempo-Schild (oben)"
+
+msgid "Ks Speed Restriction Signal (bottom)"
+msgstr "Tempo-Schild (unten)"

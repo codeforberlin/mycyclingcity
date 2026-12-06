@@ -4,8 +4,11 @@
 from django.core.management.base import BaseCommand
 
 from luanti.services.shop_labels import (
+    ADVTRAINS_SHOP_CATEGORY_SLUGS,
     import_english_labels_from_locales,
     import_german_labels_from_locales,
+    sync_all_advtrains_shop_labels_de,
+    sync_german_shop_labels_for_category,
     sync_labels_from_registry,
 )
 
@@ -36,9 +39,40 @@ class Command(BaseCommand):
             action="store_true",
             help="Sync shop category tab titles (DE/EN slug defaults) instead of items",
         )
+        parser.add_argument(
+            "--category-slug",
+            default="",
+            metavar="SLUG",
+            help="Only sync items in this shop category (e.g. advtrains), uses .po + advtrains_shop_de.yaml",
+        )
+        parser.add_argument(
+            "--all-advtrains-categories",
+            action="store_true",
+            help=f"Sync all AdvTrains shop tabs: {', '.join(ADVTRAINS_SHOP_CATEGORY_SLUGS)}",
+        )
 
     def handle(self, *args, **options):
         overwrite = bool(options["overwrite"])
+        if options.get("all_advtrains_categories"):
+            results = sync_all_advtrains_shop_labels_de(overwrite=overwrite)
+            for slug, result in results.items():
+                self.stdout.write(
+                    self.style.SUCCESS(
+                        f"DE {slug}: created={result.created} updated={result.updated} "
+                        f"skipped={result.skipped} no_match={result.no_match}"
+                    )
+                )
+            return
+        cat_slug = (options.get("category_slug") or "").strip()
+        if cat_slug:
+            result = sync_german_shop_labels_for_category(cat_slug, overwrite=overwrite)
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"DE category {cat_slug}: created={result.created} updated={result.updated} "
+                    f"skipped={result.skipped} no_match={result.no_match}"
+                )
+            )
+            return
         if options["categories"]:
             from luanti.services.shop_labels import sync_category_labels_defaults
 

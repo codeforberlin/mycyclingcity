@@ -30,6 +30,8 @@ from luanti.models import (
     LuantiArenaMotionSettings,
     LuantiBridgeConnection,
     LuantiCityPreset,
+    LuantiGameMod,
+    LuantiGameModInstallLog,
     LuantiIntegrationConfig,
     LuantiSession,
     LuantiShopCategory,
@@ -42,9 +44,30 @@ from luanti.services.bridge_connection import (
     mark_all_bridges_disconnected,
 )
 from luanti.services.city import mark_preset_run, preset_event_payload
+from luanti.services.contentdb_client import (
+    ContentDbError,
+    game_supports_mtg_or_any,
+    package_detail as contentdb_package_detail,
+    search_mods as contentdb_search_mods,
+)
+from luanti.services.game_mod_dependencies import dependencies_unsatisfied_globally
+from luanti.services.luanti_engine_version import (
+    engine_version_source_label,
+    get_luanti_engine_version_for_contentdb,
+)
+from luanti.services.game_mod_install import (
+    GameModInstallError,
+    install_from_contentdb,
+    install_missing_dependencies,
+    preview_install,
+)
+from luanti.services.game_mod_inventory import default_mods_dir, sync_db_from_scan
+from luanti.services.game_mod_overlays import overlay_mod_names
+from luanti.services.game_mod_updates import check_contentdb_updates
 from luanti.services.permissions import (
     account_in_operator_session_scope,
     can_access_luanti_control,
+    can_manage_luanti_game_mods,
     operator_session_top_ids,
     user_can_access_luanti_arena,
     user_can_access_luanti_city,
@@ -1446,6 +1469,15 @@ def luanti_shop_ops(request):
             from luanti.services.shop_labels import repair_de_shop_labels
 
             repair_result = repair_de_shop_labels(apply_locales=True)
+            from luanti.services.shop_labels import sync_all_advtrains_shop_labels_de
+
+            advtrains_by_cat = sync_all_advtrains_shop_labels_de(overwrite=True)
+            advtrains_labels = sum(
+                (r.created + r.updated for r in advtrains_by_cat.values()),
+                0,
+            )
+            advtrains_nom = sum((r.no_match for r in advtrains_by_cat.values()), 0)
+            advtrains_skip = sum((r.skipped for r in advtrains_by_cat.values()), 0)
             if "locale_root_missing" in repair_result.errors:
                 messages.warning(
                     request,
@@ -1463,12 +1495,17 @@ def luanti_shop_ops(request):
                 request,
                 _(
                     "DE-Labels repariert: %(updated)s aktualisiert, "
-                    "%(same)s unverändert, %(empty)s ohne Titel."
+                    "%(same)s unverändert, %(empty)s ohne Titel. "
+                    "AdvTrains-Shop-Tabs: %(at_labels)s Labels gesetzt "
+                    "(%(at_skip)s übersprungen, %(at_nom)s ohne Treffer)."
                 )
                 % {
                     "updated": repair_result.updated,
                     "same": repair_result.unchanged,
                     "empty": repair_result.no_plain_title,
+                    "at_labels": advtrains_labels,
+                    "at_skip": advtrains_skip,
+                    "at_nom": advtrains_nom,
                 },
             )
             return _luanti_shop_ops_redirect(request)
@@ -1903,3 +1940,214 @@ def luanti_stations(request):
         "admin/luanti/luanti_stations.html",
         {"title": _("Spiel-PCs (Operator)"), "stations": stations},
     )
+
+
+def _contentdb_public_urls(search_q: str = "") -> dict[str, str]:
+    base = str(getattr(settings, "MCC_CONTENTDB_BASE_URL", "https://content.luanti.org")).rstrip(
+        "/"
+    )
+    from urllib.parse import urlencode
+
+    browse = f"{base}/packages/?type=mod"
+    q = (search_q or "").strip()
+    return {
+        "contentdb_home_url": base,
+        "contentdb_browse_url": browse,
+        "contentdb_external_search_url": (
+            f"{base}/packages/?{urlencode({'type': 'mod', 'q': q})}" if q else browse
+        ),
+    }
+
+
+@user_passes_test(can_manage_luanti_game_mods)
+@staff_member_required
+def luanti_game_mods(request):
+    tab = (request.GET.get("tab") or "installed").strip()
+    if tab not in ("installed", "contentdb"):
+        tab = "installed"
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        if action == "sync":
+            sync_db_from_scan(user=request.user)
+            LuantiGameModInstallLog.objects.create(
+                user=request.user,
+                action=LuantiGameModInstallLog.Action.SYNC,
+                success=True,
+                message="Manual inventory sync",
+            )
+            messages.success(request, _("Inventar aktualisiert."))
+            return redirect(f"{reverse('admin:luanti_game_mods')}?tab=installed")
+        if action == "check_updates":
+            count = check_contentdb_updates(user=request.user)
+            messages.success(
+                request,
+                _("Update-Prüfung abgeschlossen: %(count)s Mod(s) mit neuerem Release.")
+                % {"count": count},
+            )
+            return redirect(f"{reverse('admin:luanti_game_mods')}?tab=installed")
+        if action == "install":
+            author = (request.POST.get("author") or "").strip()
+            name = (request.POST.get("name") or "").strip()
+            release_raw = (request.POST.get("release") or "").strip()
+            release_id = int(release_raw) if release_raw.isdigit() else None
+            if not author or not name:
+                messages.error(request, _("Autor und Mod-Name fehlen."))
+            else:
+                try:
+                    installed = install_from_contentdb(
+                        author,
+                        name,
+                        release_id=release_id,
+                        user=request.user,
+                    )
+                    if not dependencies_unsatisfied_globally():
+                        request.session["luanti_game_mods_prompt_restart"] = True
+                    elif installed:
+                        messages.warning(
+                            request,
+                            _(
+                                "Installation abgeschlossen, aber mod.conf-Abhängigkeiten "
+                                "sind noch nicht erfüllt — Details unter „Installiert“."
+                            ),
+                        )
+                    if installed:
+                        messages.success(
+                            request,
+                            _("Installiert: %(mods)s")
+                            % {"mods": ", ".join(installed)},
+                        )
+                        unsat = LuantiGameMod.objects.filter(
+                            technical_name__in=installed,
+                            dependencies_satisfied=False,
+                        )
+                        for row in unsat:
+                            parts = []
+                            if row.missing_dependencies:
+                                parts.append(
+                                    _("fehlend: %(d)s")
+                                    % {"d": ", ".join(row.missing_dependencies)}
+                                )
+                            if row.inactive_dependencies:
+                                parts.append(
+                                    _("inaktiv in world.mt: %(d)s")
+                                    % {"d": ", ".join(row.inactive_dependencies)}
+                                )
+                            if parts:
+                                messages.warning(
+                                    request,
+                                    f"{row.technical_name}: {'; '.join(parts)}",
+                                )
+                    else:
+                        messages.info(
+                            request,
+                            _("Alle Pakete waren bereits vorhanden — nichts neu installiert."),
+                        )
+                except (GameModInstallError, ContentDbError) as exc:
+                    messages.error(request, str(exc))
+            return redirect(
+                f"{reverse('admin:luanti_game_mods')}?tab=contentdb"
+                f"&author={author}&name={name}"
+            )
+
+    mods = LuantiGameMod.objects.all()
+    search_q = (request.GET.get("q") or "").strip()
+    search_results = []
+    detail = None
+    detail_game_ok = True
+    detail_game_hint = ""
+    detail_author = (request.GET.get("author") or "").strip()
+    detail_name = (request.GET.get("name") or "").strip()
+    if tab == "contentdb":
+        if search_q:
+            search_results = contentdb_search_mods(search_q)
+        if detail_author and detail_name:
+            try:
+                detail = contentdb_package_detail(detail_author, detail_name)
+                detail_game_ok, detail_game_hint = game_supports_mtg_or_any(detail)
+            except ContentDbError as exc:
+                messages.warning(request, str(exc))
+
+    recent_logs = LuantiGameModInstallLog.objects.all()[:15]
+    prompt_restart = bool(request.session.pop("luanti_game_mods_prompt_restart", False))
+    deps_unsatisfied = dependencies_unsatisfied_globally()
+
+    context = {
+        "title": _("Spiel-Mods"),
+        "tab": tab,
+        "mods": mods,
+        "deps_unsatisfied": deps_unsatisfied,
+        "contentdb_engine_version": get_luanti_engine_version_for_contentdb(),
+        "contentdb_engine_version_source": engine_version_source_label(),
+        "mods_dir": str(default_mods_dir()),
+        "search_q": search_q,
+        "search_results": search_results,
+        "detail": detail,
+        "detail_author": detail_author,
+        "detail_name": detail_name,
+        "detail_game_ok": detail_game_ok,
+        "detail_game_hint": detail_game_hint,
+        "recent_logs": recent_logs,
+        "prompt_restart": prompt_restart,
+        "overlay_mod_names": overlay_mod_names(),
+        **_contentdb_public_urls(search_q),
+    }
+    return render(request, "admin/luanti/game_mods.html", context)
+
+
+@user_passes_test(can_manage_luanti_game_mods)
+@staff_member_required
+@require_POST
+def luanti_game_mods_install_preview(request):
+    author = (request.POST.get("author") or "").strip()
+    name = (request.POST.get("name") or "").strip()
+    release_raw = (request.POST.get("release") or "").strip()
+    release_id = int(release_raw) if release_raw.isdigit() else None
+    if not author or not name:
+        return JsonResponse({"success": False, "error": _("Autor und Name fehlen.")}, status=400)
+    try:
+        plan = preview_install(author, name, release_id=release_id)
+    except GameModInstallError as exc:
+        return JsonResponse({"success": False, "error": str(exc)}, status=400)
+    return JsonResponse({"success": True, "plan": plan})
+
+
+@user_passes_test(can_manage_luanti_game_mods)
+@staff_member_required
+def luanti_game_mod_detail(request, mod_id: int):
+    mod = LuantiGameMod.objects.filter(pk=mod_id).first()
+    if not mod:
+        raise Http404()
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        if action == "install_missing_deps":
+            try:
+                installed = install_missing_dependencies(mod, user=request.user)
+                if installed:
+                    messages.success(
+                        request,
+                        _("Nachinstalliert: %(mods)s") % {"mods": ", ".join(installed)},
+                    )
+                else:
+                    messages.info(request, _("Keine neuen Pakete installiert."))
+            except GameModInstallError as exc:
+                messages.error(request, str(exc))
+            mod.refresh_from_db()
+            return redirect(reverse("admin:luanti_game_mod_detail", args=[mod_id]))
+        if action == "recompute_deps":
+            from luanti.services.game_mod_dependencies import recompute_mod_record
+
+            recompute_mod_record(mod)
+            messages.success(request, _("Abhängigkeiten neu geprüft."))
+            return redirect(reverse("admin:luanti_game_mod_detail", args=[mod_id]))
+
+    can_install_missing = bool(mod.missing_dependencies)
+    context = {
+        "title": _("Spiel-Mod: %(name)s") % {"name": mod.technical_name},
+        "mod": mod,
+        "can_install_missing": can_install_missing,
+        "has_mcc_overlay": mod.technical_name in overlay_mod_names(),
+        "list_url": reverse("admin:luanti_game_mods") + "?tab=installed",
+    }
+    return render(request, "admin/luanti/game_mod_detail.html", context)

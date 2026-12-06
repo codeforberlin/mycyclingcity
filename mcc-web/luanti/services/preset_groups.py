@@ -47,6 +47,7 @@ LUANTI_ADMIN_PERMISSION_CODENAMES: tuple[str, ...] = (
     "change_luantiplayerinventory",
     "delete_luantiplayerinventory",
     "sell_luantiplayerinventory",
+    "manage_luanti_game_mods",
 )
 
 LUANTI_MODERATOR_PERMISSION_CODENAMES: tuple[str, ...] = (

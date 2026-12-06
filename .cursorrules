@@ -90,9 +90,9 @@ This is a **Mono-Repo** containing two main sub-projects:
 ### Python/Django
 - **Virtual Environment (canonical)**: `/data/appl/mcc/venv` — use for host-side ops (migrate on host, `deploy_production.py`, one-off `manage.py` against `127.0.0.1` Postgres). Not for running Gunicorn/Daphne on the host in DEV.
   - Examples: `/data/appl/mcc/venv/bin/python`, `source /data/appl/mcc/venv/bin/activate`
-- **Project Path**: `/data/appl/mcc/mcc-web` (deployed tree; often a symlink to a versioned dir)
-- **Development Path**: `mcc-web/` (relative to repo root; Compose bind-mounts this tree to `/app` in containers)
-- **Settings (source of truth for app config)**: `mcc-web/config/settings.py`
+- **NAS repo (Cursor / edit source of truth)**: `mcc-web/` in this mono-repo (e.g. `/home/roland/nas/public/dev/mycyclingcity/mcc-web`).
+- **DEV runtime tree (what Gunicorn often mounts)**: `/data/appl/mcc/mcc-web` (symlink to a versioned dir such as `mcc-web-1.8.0`). The running `web` container’s `/app` is **`docker compose`’s working directory**, not necessarily the NAS checkout — verify with `docker inspect … --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'`.
+- **Settings (source of truth for app config)**: `mcc-web/config/settings.py` (edit in NAS repo, then deploy — see **NAS → DEV deploy** below).
 - **Secrets / env-diff only**: `.env` via `python-decouple`
   - Production: `/data/appl/mcc/.env`
   - Development: `mcc-web/.env` (Compose); full secrets for containers also via mount `/data/appl/mcc/.env`
@@ -103,14 +103,41 @@ On the dev workstation, **mcc-web is always run in Docker containers** — not v
 
 | Service | Container | Role |
 |---------|-----------|------|
-| `web` | `mcc-web-web-1` | **Gunicorn** `:8001` → app code from bind-mount `mcc-web/` → `/app` |
+| `web` | `mcc-web-web-1` | **Gunicorn** `:8001` → app code from bind-mount **Compose project dir** → `/app` (often `/data/appl/mcc/mcc-web`, not NAS until synced) |
 | `asgi` | `mcc-web-asgi-1` | Daphne `:8002` (Luanti/Minecraft WebSockets) |
 | `postgres` | `mcc-web-postgres-1` | PostgreSQL (`127.0.0.1:5432`) |
 | `redis` | `mcc-web-redis-1` | Redis |
 | `luanti-host` | sidecar | privileged host bridge for Luanti start/stop |
 
-- **Stack control**: `mcc-web/scripts/mcc-docker.sh` (`start` \| `stop` \| `restart` \| `status` \| `logs` \| `manage` …)
-- **After code/template/Python deploy on DEV**: `./scripts/mcc-docker.sh restart` (or `start` if stopped). Prefer **restart** over `reload` (SIGHUP) when templates or in-process caches must be fresh.
+- **Stack control**: `mcc-web/scripts/mcc-docker.sh` (`start` \| `stop` \| `restart` \| `status` \| `logs` \| `manage` …). Default `COMPOSE_DIR` is the directory containing the invoked `mcc-docker.sh` (NAS `mcc-web/` if you `cd` there; often operators start the stack from `/data/appl/mcc/mcc-web` instead).
+
+### NAS → DEV deploy (CRITICAL)
+
+Edits in the **NAS mono-repo** are **not** live in DEV until they reach the tree mounted at container `/app`.
+
+**Cursor agent — required after `mcc-web/` changes** (Python, templates, migrations, in-container scripts), in the **same turn**, unless the user explicitly forbids deploy:
+
+1. **Sync** NAS → active DEV tree (when `/app` is `/data/appl/mcc/mcc-web`, not NAS):
+   ```bash
+   SRC=/home/roland/nas/public/dev/mycyclingcity/mcc-web
+   DST=$(readlink -f /data/appl/mcc/mcc-web)
+   rsync -a \
+     --exclude='.env' --exclude='venv' --exclude='__pycache__' --exclude='*.pyc' \
+     --exclude='data/' --exclude='.git' --exclude='.pytest_cache' \
+     "$SRC/" "$DST/"
+   ```
+2. **Migrations / preset groups** when applicable (from deployed tree or NAS if compose mounts NAS):
+   ```bash
+   cd /data/appl/mcc/mcc-web && ./scripts/mcc-docker.sh manage migrate --noinput
+   ./scripts/mcc-docker.sh manage setup_luanti_preset_groups   # after new Luanti permissions
+   ```
+3. **Restart app containers**: `cd /data/appl/mcc/mcc-web && ./scripts/mcc-docker.sh restart` (or from NAS `mcc-web/` only if compose bind-mounts that checkout — then skip rsync).
+
+**Luanti `luanti_mod/`** on the game server: still `sync_luanti_mod.sh` / `luanti_server.sh restart` on the host when Lua changes must be live — separate from Gunicorn restart.
+
+**Do not** assume `mcc-docker.sh restart` alone is enough when only the NAS checkout was edited.
+
+- **After code/template/Python is on the mounted tree**: `./scripts/mcc-docker.sh restart` (prefer **restart** over `reload` / SIGHUP for templates and in-process caches).
 - **Do not** start host Gunicorn on `:8001` in DEV (port conflict with the `web` container).
 - **Luanti game server** remains on the **host** (`scripts/luanti_server.sh`); mod deploy via `deploy_production.py` / `sync_luanti_mod.sh` unchanged.
 - **In-container Django**: `./scripts/mcc-docker.sh manage <command>` (e.g. `migrate`, `shell`) when the app context must match Gunicorn (`POSTGRES_HOST=postgres`, container env).
@@ -200,10 +227,11 @@ cd mcc-web
 
 Distinguish **DEV (Docker)** vs **host/cbm-srv1 (classic Gunicorn)**:
 
-**DEV (this workstation, Compose):** after rsync/sync or editing under `mcc-web/`, restart app containers:
+**DEV (this workstation, Compose):** sync NAS → `/data/appl/mcc/mcc-web` when needed (see **NAS → DEV deploy**), then restart:
 
 ```bash
-cd mcc-web && ./scripts/mcc-docker.sh restart
+# from repo: sync block above, then:
+cd /data/appl/mcc/mcc-web && ./scripts/mcc-docker.sh restart
 ```
 
 **Production / versioned tree** (`/data/appl/mcc/mcc-web`): after unpacking a release tarball, run **one** script from the deployed tree (includes Docker + Luanti when `docker-compose.yml` is present):
@@ -214,8 +242,8 @@ cd /data/appl/mcc/mcc-web && /data/appl/mcc/venv/bin/python utils/deploy_product
 
 Use `--docker-build` on hosts without a dev bind-mount (e.g. cbm-srv1). Host-only Gunicorn: `--skip-docker` then `./scripts/mcc-web.sh restart`.
 
-On DEV with Docker, quick code picks up via **`mcc-docker.sh restart`** after NAS rsync; full release flow still uses `deploy_production.py` (host migrate against `127.0.0.1` Postgres).
+On DEV with Docker, code is live only after **NAS rsync (if required) + `mcc-docker.sh restart`**; full release flow still uses `deploy_production.py` (host migrate against `127.0.0.1` Postgres).
 
 **Luanti Lua/mod changes** (`mcc-web/luanti_mod/` in NAS dev; PROD: rsync via `deploy_production.py`; game dir `/data/games/mcc/luanti/mods/` via `link_luanti_mods.sh`) — `deploy_production.py` runs **`luanti_server.sh restart`** unless `--skip-luanti-server-restart`.
 
-When the user asks to **deploy** web changes on DEV, include **`mcc-docker.sh restart`** in the same turn unless they explicitly forbid it.
+When the user asks to **deploy** web changes on DEV, run the full **NAS → DEV deploy** sequence (rsync when `/app` is not the NAS tree, migrate/preset commands if needed, **`mcc-docker.sh restart`**) in the same turn unless they explicitly forbid it. After any agent edit under `mcc-web/` that should affect `:8001`, treat deploy the same way — do not end the turn with only “please restart manually”.

@@ -1,0 +1,267 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block extrahead %}
+{{ block.super }}
+{% include "admin/luanti/_luanti_admin_assets.html" %}
+{% endblock %}
+
+{% block content %}
+<div class="luanti-admin">
+  <p class="muted">
+    {% trans "Mods-Verzeichnis" %}: <code>{{ mods_dir }}</code>
+    · <a href="{% url 'admin:luanti_control' %}">{% trans "Luanti Control" %}</a>
+    · <a href="{{ contentdb_browse_url }}" target="_blank" rel="noopener">{% trans "ContentDB (Mods durchsuchen)" %}</a>
+    · {% trans "Engine für ContentDB-Abfragen" %}:
+    <code>{{ contentdb_engine_version }}</code>
+    {% if contentdb_engine_version_source == 'server' %}
+      <span class="muted">({% trans "vom installierten Server" %})</span>
+    {% else %}
+      <span class="muted">({% trans "Fallback laut Einstellung" %})</span>
+    {% endif %}
+  </p>
+
+  <div class="btn-row" style="margin-bottom:12px;">
+    <a class="{% if tab == 'installed' %}primary{% endif %}" href="{% url 'admin:luanti_game_mods' %}?tab=installed">{% trans "Installiert" %}</a>
+    <a class="{% if tab == 'contentdb' %}primary{% endif %}" href="{% url 'admin:luanti_game_mods' %}?tab=contentdb">ContentDB</a>
+  </div>
+
+  {% if tab == 'installed' %}
+  <form method="post" class="btn-row" style="margin-bottom:16px;">
+    {% csrf_token %}
+    <button type="submit" name="action" value="sync" class="info">{% trans "Inventar aktualisieren" %}</button>
+    <button type="submit" name="action" value="check_updates">{% trans "Updates prüfen" %}</button>
+  </form>
+
+  <div class="card" style="overflow-x:auto;">
+    <table class="luanti-table">
+      <thead>
+        <tr>
+          <th>{% trans "Name" %}</th>
+          <th>{% trans "Quelle" %}</th>
+          <th>ContentDB</th>
+          <th>{% trans "Release" %}</th>
+          <th>{% trans "Update" %}</th>
+          <th>{% trans "Abhängigkeiten" %}</th>
+          <th>{% trans "Welt aktiv" %}</th>
+          <th>{% trans "Pfad" %}</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in mods %}
+        <tr class="{% if m.is_orphaned %}muted{% endif %}">
+          <td><strong>{{ m.technical_name }}</strong>{% if m.title %}<br><small>{{ m.title }}</small>{% endif %}</td>
+          <td>{{ m.get_source_display }}{% if m.source == 'mcc_deploy' %} <span class="muted">(Deploy)</span>{% endif %}{% if m.technical_name in overlay_mod_names %} <span class="muted" title="{% trans 'Locale-Dateien aus luanti_game/mycyclingcity/overlays/' %}">(Locale-Overlay)</span>{% endif %}</td>
+          <td>
+            {% if m.contentdb_author %}
+              <a href="{{ m.contentdb_package_url }}" target="_blank" rel="noopener">{{ m.contentdb_author }}/{{ m.contentdb_name }}</a>
+            {% else %}—{% endif %}
+          </td>
+          <td>{{ m.contentdb_release|default:"—" }}{% if m.pin_commit %}<br><small>pin {{ m.pin_commit|truncatechars:12 }}</small>{% endif %}</td>
+          <td>
+            {% if m.update_available %}
+              <span style="color:#f59e0b;">{% trans "Ja" %}{% if m.latest_release_id %} → {{ m.latest_release_id }}{% endif %}</span>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            {% if m.dependencies_satisfied %}
+              <span style="color:#16a34a;">{% trans "Erfüllt" %}</span>
+            {% elif m.missing_dependencies %}
+              <span style="color:#dc2626;" title="{{ m.missing_dependencies|join:', ' }}">{% trans "Fehlend" %}</span>
+            {% elif m.inactive_dependencies %}
+              <span style="color:#f59e0b;" title="{{ m.inactive_dependencies|join:', ' }}">{% trans "Inaktiv (world.mt)" %}</span>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            {% if m.enabled_in_world is None %}<span class="muted">{% trans "Standard" %}</span>
+            {% elif m.enabled_in_world %}{% trans "Ja" %}
+            {% else %}{% trans "Nein" %}{% endif %}
+            {% if m.is_orphaned %}<br><span class="muted">{% trans "Verwaist (Ordner fehlt)" %}</span>{% endif %}
+          </td>
+          <td><code style="font-size:11px;">{{ m.install_path|truncatechars:48 }}</code></td>
+          <td><a href="{% url 'admin:luanti_game_mod_detail' m.pk %}">{% trans "Details" %}</a></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="9" class="muted">{% trans "Noch keine Einträge — Inventar aktualisieren." %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if tab == 'contentdb' %}
+  <p class="muted" style="margin-bottom:12px;">
+    {% trans "Offizielle Paketquelle:" %}
+    <a href="{{ contentdb_home_url }}" target="_blank" rel="noopener">content.luanti.org</a>
+    · <a href="{{ contentdb_browse_url }}" target="_blank" rel="noopener">{% trans "Alle Mods" %}</a>
+    {% if search_q %}
+    · <a href="{{ contentdb_external_search_url }}" target="_blank" rel="noopener">{% blocktrans with q=search_q %}Gleiche Suche auf ContentDB: „{{ q }}“{% endblocktrans %}</a>
+    {% endif %}
+  </p>
+  <form method="get" class="card" style="margin-bottom:16px;">
+    <input type="hidden" name="tab" value="contentdb">
+    <label>{% trans "Suche (Admin-API)" %}</label>
+    <input type="search" name="q" value="{{ search_q }}" placeholder="{% trans 'Mod-Name oder Stichwort' %}" style="width:100%; max-width:420px;">
+    <button type="submit" class="primary" style="margin-top:8px;">{% trans "Suchen" %}</button>
+    <p class="muted" style="margin-top:8px; margin-bottom:0;">
+      {% trans "Installation nur über diese Admin-GUI; zum Stöbern und Vergleichen die ContentDB im Browser nutzen." %}
+    </p>
+  </form>
+
+  {% if search_results %}
+  <div class="card-grid">
+    {% for row in search_results %}
+    <div class="card">
+      <h3>{{ row.title|default:row.name }}</h3>
+      <p class="muted">{{ row.author }}/{{ row.name }} · Release {{ row.release }}</p>
+      <p>{{ row.short_description|truncatechars:160 }}</p>
+      <a href="?tab=contentdb&author={{ row.author|urlencode }}&name={{ row.name|urlencode }}">{% trans "Details" %}</a>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if detail %}
+  <div class="card" style="margin-top:16px;">
+    <h2>{{ detail.title }} <small class="muted">({{ detail.author }}/{{ detail.name }})</small></h2>
+    {% if not detail_game_ok %}
+    <p class="muted" style="color:#f59e0b;">
+      {% trans "Hinweis: Paket ist primär für andere Spiele gedacht" %} ({{ detail_game_hint }}).
+      {% trans "Für mycyclingcity/MTG nur nach Prüfung installieren." %}
+    </p>
+    {% endif %}
+    <p>{{ detail.short_description }}</p>
+    <p class="muted">Release {{ detail.release }} · {% trans "Downloads" %}: {{ detail.downloads }}</p>
+    <div class="btn-row">
+      <button type="button" class="primary" id="btn-install-preview"
+        data-author="{{ detail.author }}"
+        data-name="{{ detail.name }}"
+        data-release="{{ detail.release }}">
+        {% trans "Installieren…" %}
+      </button>
+    </div>
+    <pre id="install-preview" class="muted" style="display:none; white-space:pre-wrap;"></pre>
+    <form method="post" id="install-form" style="display:none; margin-top:12px;">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="install">
+      <input type="hidden" name="author" value="{{ detail.author }}">
+      <input type="hidden" name="name" value="{{ detail.name }}">
+      <input type="hidden" name="release" value="{{ detail.release }}">
+      <button type="submit" class="primary">{% trans "Installation bestätigen" %}</button>
+    </form>
+  </div>
+  {% endif %}
+  {% endif %}
+
+  {% if recent_logs %}
+  <div class="card" style="margin-top:24px;">
+    <h3>{% trans "Letzte Aktionen" %}</h3>
+    <ul>
+      {% for log in recent_logs %}
+      <li>
+        <span class="muted">{{ log.created_at }}</span>
+        {{ log.action }} {% if log.technical_name %}{{ log.technical_name }}{% endif %}
+        {% if not log.success %}<strong>{% trans "Fehler" %}</strong>{% endif %}
+        {% if log.message %}<small>{{ log.message|truncatechars:120 }}</small>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</div>
+
+{% if prompt_restart %}
+<div id="restart-modal-overlay" class="luanti-restart-overlay" role="dialog" aria-modal="true" aria-labelledby="restart-modal-title">
+  <div class="luanti-restart-dialog">
+    <div class="luanti-restart-dialog__header" id="restart-modal-title">
+      {% trans "Luanti-Server neu starten?" %}
+    </div>
+    <div class="luanti-restart-dialog__body">
+      <p style="margin:0;">
+        {% trans "Die Mod-Installation ist abgeschlossen." %}
+        <strong>{% trans "Neue Spiel-Mods werden oft erst nach einem Server-Neustart geladen." %}</strong>
+      </p>
+      <p style="margin:12px 0 0; font-size:0.92rem; color:#64748b;">
+        {% trans "Beim Neustart werden offene Sessions beendet und Inventare gesichert (bis ca. 30 s)." %}
+      </p>
+      {% if deps_unsatisfied %}
+      <p style="margin:12px 0 0; font-size:0.92rem; color:#b45309;">
+        {% trans "Hinweis: Mindestens ein Mod hat noch offene mod.conf-Abhängigkeiten — Neustart allein behebt das nicht." %}
+      </p>
+      {% endif %}
+    </div>
+    <div class="luanti-admin">
+      <div class="btn-row" style="margin-top:12px;">
+        <button type="button" class="primary" onclick="performLuantiAction('server-restart', this)">{% trans "Ja, jetzt neu starten" %}</button>
+        <button type="button" class="danger" onclick="document.getElementById('restart-modal-overlay').remove()">{% trans "Später" %}</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<script>
+function getCookie(name) {
+  const value = `; ${document.cookie}`;
+  const parts = value.split(`; ${name}=`);
+  if (parts.length === 2) return parts.pop().split(';').shift();
+  return '';
+}
+
+async function performLuantiAction(action, btn) {
+  const msg = '{% trans "Server neu starten? Offene Sessions werden beendet und Inventare gesichert." %}';
+  if (!window.confirm(msg)) return;
+  const original = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const resp = await fetch(`{% url 'admin:luanti_action' 'ACTION' %}`.replace('ACTION', action), {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCookie('csrftoken'), 'Accept': 'application/json' },
+    });
+    const data = await resp.json();
+    if (data.success) {
+      alert(data.message || 'OK');
+      window.location.reload();
+    } else {
+      alert(data.error || 'Error');
+    }
+  } catch (err) {
+    alert(String(err));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = original; }
+  }
+}
+
+const previewBtn = document.getElementById('btn-install-preview');
+if (previewBtn) {
+  previewBtn.addEventListener('click', async () => {
+    const fd = new FormData();
+    fd.append('author', previewBtn.dataset.author);
+    fd.append('name', previewBtn.dataset.name);
+    fd.append('release', previewBtn.dataset.release);
+    const pre = document.getElementById('install-preview');
+    const form = document.getElementById('install-form');
+    pre.style.display = 'block';
+    pre.textContent = '{% trans "Lade Abhängigkeiten…" %}';
+    const resp = await fetch('{% url "admin:luanti_game_mods_install_preview" %}', {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCookie('csrftoken') },
+      body: fd,
+    });
+    const data = await resp.json();
+    if (!data.success) {
+      pre.textContent = data.error || 'Error';
+      return;
+    }
+    const lines = data.plan.map(row => {
+      const flag = row.already_installed ? '{% trans "bereits installiert" %}' : '{% trans "wird installiert" %}';
+      const mcc = row.mcc_deploy ? ' [MCC]' : '';
+      return `• ${row.author}/${row.name} (Release ${row.release}) — ${flag}${mcc}`;
+    });
+    pre.textContent = lines.join('\n');
+    form.style.display = 'block';
+  });
+}
+</script>
+{% endblock %}

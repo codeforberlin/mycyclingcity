@@ -7789,6 +7789,7 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
         user_can_manage_luanti_regions,
         user_can_manage_luanti_sessions,
         user_can_manage_luanti_stations,
+        user_can_manage_luanti_game_mods,
     )
     from luanti.services.city_preset_permissions import user_can_manage_city_presets
 
@@ -8184,6 +8185,7 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
         or user_can_manage_luanti_sessions(request.user)
         or user_can_manage_luanti_stations(request.user)
         or user_can_manage_luanti_regions(request.user)
+        or user_can_manage_luanti_game_mods(request.user)
         or user_can_manage_city_presets(request.user)
         or request.user.has_perm('luanti.view_luantiaccount')
     )
@@ -8208,6 +8210,16 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
                     'view_only': True,
                 }
             )
+        luanti_game_mods_tile = None
+        if user_can_manage_luanti_game_mods(request.user):
+            luanti_game_mods_tile = {
+                'name': _('Spiel-Mods'),
+                'object_name': 'Luanti Game Mods',
+                'perms': {'add': False, 'change': False, 'delete': False, 'view': True},
+                'admin_url': reverse('admin:luanti_game_mods'),
+                'add_url': None,
+                'view_only': True,
+            }
         if user_can_manage_luanti_accounts(request.user):
             luanti_tiles.append(
                 {
@@ -8332,6 +8344,9 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
         if station_mgmt:
             luanti_stations_section.append(station_mgmt)
         hidden_luanti_registry = frozenset({'LuantiRegisteredItem'})
+        hidden_luanti_game_mod_db = frozenset(
+            {'LuantiGameMod', 'LuantiGameModInstallLog'}
+        )
         registry_entry = models_by_object.get('LuantiRegisteredItem')
         other_luanti_models = [
             m
@@ -8340,12 +8355,15 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
             and m.get('object_name') not in hidden_luanti_arena
             and m.get('object_name') not in hidden_luanti_stations
             and m.get('object_name') not in hidden_luanti_registry
+            and m.get('object_name') not in hidden_luanti_game_mod_db
         ]
         merged_luanti = []
         for tile in luanti_tiles:
             merged_luanti.append(tile)
         merged_luanti.extend(luanti_arena_section)
         luanti_menu_tail = []
+        if luanti_game_mods_tile:
+            luanti_menu_tail.append(luanti_game_mods_tile)
         if registry_entry:
             luanti_menu_tail.append(registry_entry)
         if luanti_shop_section:
@@ -9011,6 +9029,9 @@ from luanti.admin_views import (
     luanti_arena,
     luanti_city,
     luanti_control,
+    luanti_game_mod_detail,
+    luanti_game_mods,
+    luanti_game_mods_install_preview,
     luanti_sessions,
     luanti_shop_ops,
     luanti_stations,
@@ -9087,6 +9108,21 @@ def get_urls_with_custom_views():
             'luanti/action/<str:action>/',
             admin.site.admin_view(luanti_action),
             name='luanti_action',
+        ),
+        path(
+            'luanti/game-mods/',
+            admin.site.admin_view(luanti_game_mods),
+            name='luanti_game_mods',
+        ),
+        path(
+            'luanti/game-mods/install-preview/',
+            admin.site.admin_view(luanti_game_mods_install_preview),
+            name='luanti_game_mods_install_preview',
+        ),
+        path(
+            'luanti/game-mods/<int:mod_id>/',
+            admin.site.admin_view(luanti_game_mod_detail),
+            name='luanti_game_mod_detail',
         ),
         path('luanti/accounts/', admin.site.admin_view(luanti_accounts), name='luanti_accounts'),
         path(

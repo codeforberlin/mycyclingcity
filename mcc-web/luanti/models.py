@@ -1362,3 +1362,112 @@ class LuantiPlayerPosReply(models.Model):
 
     def __str__(self):
         return f"{self.request_id} ({self.x},{self.y},{self.z})"
+
+
+class LuantiGameMod(models.Model):
+    """Installed or tracked mod under games/mycyclingcity/mods (inventory + ContentDB metadata)."""
+
+    class Source(models.TextChoices):
+        CONTENTDB = "contentdb", _("ContentDB")
+        MANIFEST = "manifest", _("Manifest")
+        MTG_BUNDLE = "mtg_bundle", _("Minetest Game")
+        GIT_BUNDLE = "git_bundle", _("Git-Bundle")
+        MCC_DEPLOY = "mcc_deploy", _("MCC Deploy")
+        MCC_OVERLAY = "mcc_overlay", _("MCC Locale-Overlay")
+        UNKNOWN = "unknown", _("Unbekannt")
+
+    technical_name = models.CharField(max_length=80, unique=True, db_index=True)
+    title = models.CharField(max_length=200, blank=True)
+    short_description = models.TextField(blank=True)
+    source = models.CharField(
+        max_length=32,
+        choices=Source.choices,
+        default=Source.UNKNOWN,
+    )
+    contentdb_author = models.CharField(max_length=80, blank=True)
+    contentdb_name = models.CharField(max_length=80, blank=True)
+    contentdb_release = models.PositiveIntegerField(null=True, blank=True)
+    pin_commit = models.CharField(max_length=64, blank=True)
+    install_path = models.CharField(max_length=512, blank=True)
+    installed_at = models.DateTimeField(null=True, blank=True)
+    installed_by = models.ForeignKey(
+        django_settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="installed_luanti_game_mods",
+    )
+    enabled_in_world = models.BooleanField(null=True, blank=True)
+    update_available = models.BooleanField(default=False)
+    latest_release_id = models.PositiveIntegerField(null=True, blank=True)
+    last_check_at = models.DateTimeField(null=True, blank=True)
+    is_orphaned = models.BooleanField(default=False)
+    depends = models.JSONField(default=list, blank=True)
+    optional_depends = models.JSONField(default=list, blank=True)
+    missing_dependencies = models.JSONField(default=list, blank=True)
+    inactive_dependencies = models.JSONField(default=list, blank=True)
+    dependencies_satisfied = models.BooleanField(default=True, db_index=True)
+    dependency_checked_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["technical_name"]
+        verbose_name = _("Spiel-Mod")
+        verbose_name_plural = _("Spiel-Mods")
+        permissions = [
+            ("manage_luanti_game_mods", _("Spiel-Mods verwalten (ContentDB)")),
+        ]
+
+    def __str__(self):
+        return self.technical_name
+
+    @property
+    def contentdb_package_url(self) -> str:
+        if not self.contentdb_author or not self.contentdb_name:
+            return ""
+        from django.conf import settings
+
+        base = getattr(settings, "MCC_CONTENTDB_BASE_URL", "https://content.luanti.org").rstrip("/")
+        return f"{base}/packages/{self.contentdb_author}/{self.contentdb_name}/"
+
+    @property
+    def dependency_status_label(self) -> str:
+        if self.dependencies_satisfied:
+            return "ok"
+        if self.missing_dependencies:
+            return "missing"
+        if self.inactive_dependencies:
+            return "inactive"
+        return "ok"
+
+
+class LuantiGameModInstallLog(models.Model):
+    class Action(models.TextChoices):
+        INSTALL = "install", _("Install")
+        UPDATE_CHECK = "update_check", _("Update-Prüfung")
+        SYNC = "sync", _("Inventar-Sync")
+        RESTART = "restart", _("Server-Neustart")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    user = models.ForeignKey(
+        django_settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    action = models.CharField(max_length=32, choices=Action.choices)
+    technical_name = models.CharField(max_length=80, blank=True)
+    contentdb_author = models.CharField(max_length=80, blank=True)
+    contentdb_name = models.CharField(max_length=80, blank=True)
+    contentdb_release = models.PositiveIntegerField(null=True, blank=True)
+    success = models.BooleanField(default=True)
+    message = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Spiel-Mod Install-Log")
+        verbose_name_plural = _("Spiel-Mod Install-Logs")
+
+    def __str__(self):
+        return f"{self.action} {self.technical_name or '-'} @ {self.created_at}"

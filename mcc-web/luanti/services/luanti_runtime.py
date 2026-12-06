@@ -406,6 +406,66 @@ def _run_compose_host_script(
         }
 
 
+def read_luanti_server_version_output(*, timeout: int = 20) -> str:
+    """Run `luanti_server.sh version` on the host (chroot via luanti-host when in the web container)."""
+    if Path("/.dockerenv").exists():
+        # In-container /app is bind-mounted; host_web is a host path for chroot only.
+        if not _script_path().is_file() or not _luanti_sidecar_running():
+            return ""
+        host_web = _host_mcc_web_dir()
+        if host_web is None:
+            return ""
+        host_script = host_web / "scripts" / "luanti_server.sh"
+        run_user = luanti_host_run_user()
+        inner = (
+            f"cd {shlex.quote(str(host_web))} && {_luanti_env_inline()} "
+            f"bash {shlex.quote(str(host_script))} version"
+        )
+        cmd = [
+            *_compose_prefix(),
+            "exec",
+            "-T",
+            "luanti-host",
+            "chroot",
+            "/host",
+            "runuser",
+            "-u",
+            run_user,
+            "--",
+            "bash",
+            "-lc",
+            inner,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=str(_compose_dir()),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return f"{proc.stdout or ''}\n{proc.stderr or ''}"
+
+    script = _script_path()
+    if not script.is_file():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=_luanti_env_subprocess(),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return f"{proc.stdout or ''}\n{proc.stderr or ''}"
+
+
 def run_luanti_script(action: str, *, timeout: int = 60) -> dict[str, Any]:
     backend = resolve_backend()
     if backend == "compose_host":
