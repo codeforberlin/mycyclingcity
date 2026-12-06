@@ -576,10 +576,14 @@ G.PAGE_NEXT_X = G.BUY_PANEL_X + G.PAGE_BTN_W
 G.PAGE_TEXT_X = G.PAGE_NEXT_X + G.PAGE_BTN_W + 0.12
 G.PAGE_TEXT_Y_OFFSET = 0.26
 G.TAB_WALLET_HINT_Y = 1.08
+-- Buy tab only: "Abbuchung:" caption slightly above default wallet row.
+G.BUY_WALLET_CAPTION_Y = G.TAB_WALLET_HINT_Y - 0.05
 G.TAB_WALLET_BALANCE_Y = G.TAB_WALLET_HINT_Y + 0.24
 -- Sell tab: three header lines (Gutschrift → Velos/Pfand → Verkaufsauswahl).
 G.SELL_HDR_LINE_DY = 0.26
 G.SELL_CREDIT_Y = G.TAB_WALLET_HINT_Y - G.SELL_HDR_LINE_DY
+-- Sell tab only: "Gutschrift:" caption slightly above default credit row.
+G.SELL_WALLET_CAPTION_Y = G.SELL_CREDIT_Y - 0.05
 G.SELL_BALANCE_Y = G.TAB_WALLET_HINT_Y
 G.SELL_ZONE_LABEL_Y = G.SELL_BALANCE_Y + G.SELL_HDR_LINE_DY
 -- Plan session: wallet line centered under tabs (slightly above default right-aligned row).
@@ -893,12 +897,12 @@ local function append_wallet_hint_label(fs, name, tab, st)
 		return
 	end
 	if tab == "sell" then
-		append_sell_area_label(fs, G.SELL_CREDIT_Y, text, G.SELL_HDR_LABEL_X_SHIFT)
+		append_sell_area_label(fs, G.SELL_WALLET_CAPTION_Y, text, G.SELL_HDR_LABEL_X_SHIFT)
 		append_wallet_balance_label(fs, name, tab, st)
 		return
 	end
 	if tab == "buy" then
-		append_centered_header_label(fs, G.TAB_WALLET_HINT_Y, text)
+		append_centered_header_label(fs, G.BUY_WALLET_CAPTION_Y, text)
 		append_wallet_balance_label(fs, name, tab, st)
 		return
 	end

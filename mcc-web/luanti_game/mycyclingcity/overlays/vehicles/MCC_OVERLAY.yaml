@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+overlay_schema: 1
+mod_name: vehicles
+notes: |
+  MCC kid-friendly German locale (vehicles.de.tr). Re-apply after ContentDB updates.

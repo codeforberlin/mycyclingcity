@@ -107,7 +107,9 @@ Release bzw. `deploy_production.py` — derselbe Overlay-Apply läuft dort ebenf
 
 Pilot: [`overlays/advtrains/locale/advtrains.de.po`](../../../luanti_game/mycyclingcity/overlays/advtrains/locale/advtrains.de.po) auf Basis von Upstream-Release `orwell/advtrains` (Pin in Manifest).
 
-Luanti/AdvTrains nutzen **`.po` zur Laufzeit**; kompilierte `.mo` sind optional (`msgfmt`, falls installiert).
+Luanti/AdvTrains nutzen gettext: nach dem Anwenden erzeugt `apply_luanti_game_mod_overlays.sh` (falls `msgfmt` vorhanden) `locale/de/LC_MESSAGES/*.mo`. **Ohne gültige `.po`-Syntax** (besonders: kein Kommentar zwischen `msgid ""` und `msgstr ""` im Dateikopf) fehlen deutsche Texte u. a. in **`/help`**.
+
+Chat-Befehle: `core.get_translator` / `S("…")` im Mod-Code + Eintrag in `locale/*.de.tr` oder `.po`.
 
 ## Admin-GUI
 

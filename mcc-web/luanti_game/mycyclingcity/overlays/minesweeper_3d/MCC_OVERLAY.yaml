@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+overlay_schema: 1
+mod_name: minesweeper_3d
+notes: |
+  Kid-friendly German node descriptions (mods/3dmines/init.lua). Re-apply after updates.

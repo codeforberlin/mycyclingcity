@@ -1,0 +1,18 @@
+# textdomain: mcc_texture_painter
+You need the worldedit or painter privilege to use this tool.=You need the worldedit or painter privilege to use this tool.
+This area is protected. You cannot change blocks here.=This area is protected. You cannot change blocks here.
+No free hotbar slot for this block.=No free hotbar slot for this block.
+Place a block in the hotbar slot to the right of the paint wand.=Place a block in the hotbar slot to the right of the paint wand.
+This block cannot be used as paint source: @1=This block cannot be used as paint source: @1
+Cannot paint this block: @1=Cannot paint this block: @1
+Cannot pick this block: @1=Cannot pick this block: @1
+Block selected: @1=Block selected: @1
+Use the texture painter wand=Use the texture painter wand
+Replace legacy node names in WorldEdit region (//pos1, //pos2)=Replace legacy node names in WorldEdit region (//pos1, //pos2)
+You need the worldedit or painter privilege.=You need the worldedit or painter privilege.
+Usage: /legacy_replace <old node> <new node>=Usage: /legacy_replace <old node> <new node>
+Unknown replacement block: @1=Unknown replacement block: @1
+Set a WorldEdit region with //pos1 and //pos2 first.=Set a WorldEdit region with //pos1 and //pos2 first.
+@1 block(s) replaced (@2 -> @3)=@1 block(s) replaced (@2 -> @3)
+, @1 protected (skipped)=, @1 protected (skipped)
+Paint wand (recolor blocks like a brush)=Paint wand (recolor blocks like a brush)

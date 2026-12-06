@@ -3,6 +3,9 @@
 --
 -- Mineclonia tool: replace node types while keeping param2 (rotation/facing).
 
+local modname = core.get_current_modname()
+local S = core.get_translator(modname)
+
 local WAND_NAME = "mcc_texture_painter:painter_wand"
 local HOTBAR_SIZE = 8
 local ACTIONBAR_TTL = 3
@@ -18,7 +21,7 @@ end
 local function deny_priv(player)
 	core.chat_send_player(
 		player:get_player_name(),
-		core.colorize("#FF5555", "Du brauchst das Privileg worldedit oder painter, um dieses Werkzeug zu benutzen.")
+		core.colorize("#FF5555", S("You need the worldedit or painter privilege to use this tool."))
 	)
 end
 
@@ -38,7 +41,7 @@ local function player_can_build_at(player, pos)
 	end
 	core.chat_send_player(
 		name,
-		core.colorize("#FF5555", "Dieses Gebiet ist geschützt. Du kannst hier keine Blöcke ändern.")
+		core.colorize("#FF5555", S("This area is protected. You cannot change blocks here."))
 	)
 	return false
 end
@@ -155,7 +158,7 @@ local function ensure_hotbar_reference(player, node_name)
 	if not target then
 		core.chat_send_player(
 			player:get_player_name(),
-			core.colorize("#FF5555", "No free hotbar slot to add the selected node.")
+			core.colorize("#FF5555", S("No free hotbar slot for this block."))
 		)
 		return false
 	end
@@ -231,7 +234,7 @@ local function on_wand_use(itemstack, user, pointed_thing)
 			name,
 			core.colorize(
 				"#FFAA00",
-				"Place a node in the hotbar slot to the right of the painter wand."
+				S("Place a block in the hotbar slot to the right of the paint wand.")
 			)
 		)
 		return itemstack
@@ -243,7 +246,7 @@ local function on_wand_use(itemstack, user, pointed_thing)
 			name,
 			core.colorize(
 				"#FFAA00",
-				"The selected hotbar item is not a known placeable node: " .. new_name
+				S("This block cannot be used as paint source: @1", new_name)
 			)
 		)
 		return itemstack
@@ -253,7 +256,7 @@ local function on_wand_use(itemstack, user, pointed_thing)
 	if not can_paint_onto(old.name) then
 		core.chat_send_player(
 			name,
-			core.colorize("#FFAA00", "Cannot paint this block type: " .. tostring(old.name))
+			core.colorize("#FFAA00", S("Cannot paint this block: @1", tostring(old.name)))
 		)
 		return itemstack
 	end
@@ -291,13 +294,13 @@ local function on_wand_place(itemstack, placer, pointed_thing)
 	if not can_paint_onto(node.name) then
 		core.chat_send_player(
 			name,
-			core.colorize("#FFAA00", "Cannot sample this block type: " .. tostring(node.name))
+			core.colorize("#FFAA00", S("Cannot pick this block: @1", tostring(node.name)))
 		)
 		return itemstack
 	end
 
 	if ensure_hotbar_reference(player, node.name) then
-		show_actionbar(player, "Selected node: " .. node.name)
+		show_actionbar(player, S("Block selected: @1", node.name))
 	end
 	return itemstack
 end
@@ -307,28 +310,28 @@ core.register_on_leaveplayer(function(player)
 end)
 
 core.register_privilege("painter", {
-	description = "Use the texture painter wand (node replace, eyedropper)",
+	description = S("Use the texture painter wand"),
 	give_to_singleplayer = true,
 })
 
 -- WorldEdit //replace only accepts registered node names; legacy map IDs need name-based replace.
 core.register_chatcommand("legacy_replace", {
 	params = "<legacy node> <registered node>",
-	description = "Replace legacy node names in the current WorldEdit region (//pos1, //pos2)",
+	description = S("Replace legacy node names in WorldEdit region (//pos1, //pos2)"),
 	func = function(name, param)
 		if not player_can_use(name) then
-			return false, "Need the worldedit or painter privilege."
+			return false, S("You need the worldedit or painter privilege.")
 		end
 		local search_name, replace_name = param:match("^(%S+)%s+(%S+)$")
 		if not search_name or not replace_name then
-			return false, "Usage: /legacy_replace <legacy node> <registered node>"
+			return false, S("Usage: /legacy_replace <old node> <new node>")
 		end
 		if not is_valid_paint_source(replace_name) then
-			return false, "Replace target must be a registered node: " .. replace_name
+			return false, S("Unknown replacement block: @1", replace_name)
 		end
 		local we = rawget(_G, "worldedit")
 		if not we or not we.pos1 or not we.pos1[name] or not we.pos2 or not we.pos2[name] then
-			return false, "Set a WorldEdit region with //pos1 and //pos2 first."
+			return false, S("Set a WorldEdit region with //pos1 and //pos2 first.")
 		end
 		local pos1, pos2 = sort_pos(we.pos1[name], we.pos2[name])
 		local replaced = 0
@@ -349,16 +352,16 @@ core.register_chatcommand("legacy_replace", {
 				end
 			end
 		end
-		local msg = replaced .. " node(s) replaced (" .. search_name .. " -> " .. replace_name .. ")"
+		local msg = S("@1 block(s) replaced (@2 -> @3)", replaced, search_name, replace_name)
 		if skipped_prot > 0 then
-			msg = msg .. ", " .. skipped_prot .. " protected (skipped)"
+			msg = msg .. S(", @1 protected (skipped)", skipped_prot)
 		end
 		return true, msg
 	end,
 })
 
 core.register_tool(WAND_NAME, {
-	description = "Texture & Node Painter Wand",
+	description = S("Paint wand (recolor blocks like a brush)"),
 	inventory_image = "default_stick.png",
 	wield_image = "default_stick.png",
 	stack_max = 1,

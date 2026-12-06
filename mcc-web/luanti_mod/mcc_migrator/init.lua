@@ -3,6 +3,8 @@
 --
 -- Temporary. gameid = mineclonia, only this mod in worldmods (no MTG pack).
 
+local S = core.get_translator("mcc_migrator")
+
 local map = dofile(core.get_modpath("mcc_migrator") .. "/map.lua")
 local convert_ids = dofile(core.get_modpath("mcc_migrator") .. "/mcc_convert_ids.lua")
 
@@ -48,7 +50,7 @@ CHUNK = math.max(16, math.min(CHUNK, 128))
 local active_job = nil
 
 core.register_privilege("mcc_migrate", {
-    description = "Mineclonia-Blöcke auf Standard-Nodes umschreiben",
+    description = S("Rewrite Mineclonia blocks to standard nodes"),
     give_to_singleplayer = false,
 })
 
@@ -331,7 +333,7 @@ end
 
 core.register_chatcommand("scan_mcl", {
     params = "<x1> <y1> <z1> <x2> <y2> <z2>",
-    description = "mcl-Nodes zählen (Großbereiche werden in Kacheln zerlegt)",
+    description = S("Count mcl nodes (large areas are scanned in chunks)"),
     privs = { server = true },
     func = function(name, param)
         if not allowed(name) then
@@ -357,7 +359,7 @@ core.register_chatcommand("scan_mcl", {
 
 core.register_chatcommand("convert_mcl", {
     params = "<x1> <y1> <z1> <x2> <y2> <z2>",
-    description = "mcl-Blöcke umschreiben (asynchron, Kacheln)",
+    description = S("Rewrite mcl blocks (async, chunked)"),
     privs = { server = true },
     func = function(name, param)
         if not allowed(name) then
@@ -413,7 +415,7 @@ core.register_chatcommand("convert_mcl", {
 
 core.register_chatcommand("mcc_migrator_probe", {
     params = "",
-    description = "Testet Mapping + Stub für slab_stone (nach Server-Neustart)",
+    description = S("Test mapping and slab_stone stub (after server restart)"),
     privs = { server = true },
     func = function(name)
         if not allowed(name) then
@@ -446,7 +448,7 @@ core.register_chatcommand("mcc_migrator_probe", {
 
 core.register_chatcommand("purge_migrate_entities", {
     params = "",
-    description = "Alle Objekte (Tiere, Items) in der Migrationswelt entfernen",
+    description = S("Remove all entities in the migration world"),
     privs = { server = true },
     func = function(name)
         if not allowed(name) then

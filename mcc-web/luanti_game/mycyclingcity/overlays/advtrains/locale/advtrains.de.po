@@ -1,5 +1,4 @@
 msgid ""
-# MCC-maintained overlay copy — customize translations here (see luanti_game/mycyclingcity/README.md).
 msgstr ""
 "Project-Id-Version: advtrains\n"
 "Report-Msgid-Bugs-To: advtrains-discuss@lists.sr.ht\n"
@@ -12,6 +11,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "X-Generator: Poedit 3.8\n"
+# MCC overlay — see docs/de/admin/luanti-game-mod-overlays.md
 
 #: atc.lua
 msgid "ATC Kick command warning: doors are closed."
@@ -190,19 +190,18 @@ msgstr ""
 
 #: init.lua
 msgid "Delete all train routes, force them to recalculate"
-msgstr "Erzwingt die Neuberechnung der Bewegungspfade aller Züge"
+msgstr "Alle Zug-Routen löschen und neu berechnen"
 
 #: init.lua
 msgid ""
 "Detach all players, especially the offline ones, from all trains. Use only "
 "when no one serious is on a train."
 msgstr ""
-"Bewirkt, dass alle Spieler (insbesondere Offline-Spieler) aus Waggons "
-"entfernt werden. Nur benutzen, wenn niemand ernsthaft in einem Zug sitzt."
+"Alle Spieler aus Zügen holen (auch offline) — nur im Notfall!"
 
 #: init.lua
 msgid "Disable the advtrains globalstep temporarily"
-msgstr "Advtrains-Schrittverarbeitung temporär deaktivieren"
+msgstr "Züge kurz anhalten (Admin, /at_disable_step)"
 
 #: init.lua
 msgid "Disabled advtrains successfully"
@@ -214,7 +213,7 @@ msgstr "Speichern angefordert, aber Speicherdateien wurden nie geladen!"
 
 #: init.lua
 msgid "Print advtrains status info"
-msgstr "Advtrains-Statusinformationen ausgeben"
+msgstr "Zug-System-Status anzeigen"
 
 #: init.lua
 msgid "Re-enabling advtrains globalstep..."
@@ -234,7 +233,7 @@ msgstr "Speicherstand wird in 1 Sekunde wiederhergestellt..."
 
 #: init.lua
 msgid "Returns the position of the train with the given id"
-msgstr "Gibt die Position des Zugs mit der gegebenen ID aus"
+msgstr "Wo ist dieser Zug? (Zug-ID eingeben)"
 
 #: init.lua
 msgid "Saving failed: @1"
@@ -250,7 +249,7 @@ msgstr "Teleportiere zu Zug @1"
 
 #: init.lua
 msgid "Teleports you to the position of the train with the given id"
-msgstr "Teleportiere dich zu dem Zug mit der gegebenen ID"
+msgstr "Zu einem Zug springen (Zug-ID eingeben)"
 
 #: init.lua
 msgid ""

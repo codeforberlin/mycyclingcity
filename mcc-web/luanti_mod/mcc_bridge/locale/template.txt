@@ -1,0 +1,16 @@
+# textdomain: mcc_bridge
+# Chat / privileges (init.lua). Shop formspec: see shop_ui_template.txt
+Re-request MCC session join from the server=
+Open the MCC shop window=
+List MCC shop items in chat=
+Buy a shop item for Velos=
+Sell a bought shop item for Velos=
+Shop GUI unavailable=
+Shop offline=
+Buy failed: @1=
+Velos: @1=
+Unknown shop item id=
+Not enough items in inventory=
+Could not remove items from inventory=
+Sell failed: @1=
+Buy: /mccbuy <id> [qty]  |  Sell: /mccsell <id> [qty]=

@@ -1,3 +1,5 @@
+# Translations: see [I18N.md](I18N.md) (`locale/*.en.tr`, `*.de.tr`, `template.txt`, `S()` in Lua).
+
 # Deploy (production): Git/NAS dev `luanti_mod/` → rsync to `/data/appl/mcc/mcc-web/luanti_mod/`
 # (`scripts/sync_luanti_mod.sh`, `deploy_production.py`). Game loads via symlinks only:
 # Prod: `link_luanti_mods.sh` copies `mcc_*` into games/mycyclingcity/mods (source: mcc-web/luanti_mod).

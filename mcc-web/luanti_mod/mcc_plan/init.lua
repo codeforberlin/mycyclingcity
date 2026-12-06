@@ -3,6 +3,9 @@
 --
 -- Hologram nodes for zero-Velo planning purchases (meta on normal item stacks).
 
+local modname = core.get_current_modname()
+local S = core.get_translator(modname)
+
 local HOLO_NAME = "mcc_plan:hologram"
 local HOLO_GROUP = "mcc_plan_holo"
 -- Solid collision for scaffolding while planning (still visually transparent).
@@ -561,7 +564,7 @@ end
 
 local function clone_minimal_holo_def(base, holo_can_dig_fn, holo_on_dig_fn)
     local skip_colorize = node_uses_palette(base)
-    local def = { description = "Planung (Vorschau)" }
+    local def = { description = S("Planning preview item") }
     for k, _ in pairs(VISUAL_CLONE_KEYS) do
         local v = base[k]
         if v == nil then
@@ -630,7 +633,7 @@ local function clone_nodedef_for_holo_preview(base, holo_can_dig_fn, holo_on_dig
     g.handy = 1
     g.building_block = g.building_block or 1
     def.groups = g
-    def.description = "Planung (Vorschau)"
+    def.description = S("Planning preview item")
     def.drop = ""
     if def.sunlight_propagates == nil then
         def.sunlight_propagates = true
@@ -1138,7 +1141,7 @@ local function send_hologram_info(player, pos)
 end
 
 core.register_node(HOLO_NAME, {
-    description = "Planung: Shift+Linksklick = Infos · sonst abbauen · /mccplan look",
+    description = S("Planning ghost block (Shift+click info, dig to remove, /mccplan look)"),
     drawtype = "glasslike",
     tiles = { holo_texture_name("default_glass.png", true) },
     use_texture_alpha = "blend",
@@ -2076,7 +2079,7 @@ end
 
 core.register_chatcommand("mccplan", {
     params = "[on|off|autoconvert [on|off]|status|summary|look|remove|clear [n|all]|convert [n]|discard [all|hand]]",
-    description = "Planung: autoconvert=beim Strampeln · convert=manuell",
+    description = S("Planning mode: holograms and convert (/mccplan help)"),
     func = function(name, param)
         local p = (param or ""):match("^(%S+)") or "status"
         if p == "autoconvert" then

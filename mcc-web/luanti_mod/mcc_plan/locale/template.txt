@@ -1,0 +1,5 @@
+# textdomain: mcc_plan
+Planning ghost block (Shift+click info, dig to remove, /mccplan look)=
+Planning preview item=
+Planning: autoconvert while cycling, manual convert (/mccplan)=
+Planning mode: holograms and convert (/mccplan help)=

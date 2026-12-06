@@ -1,0 +1,6 @@
+# textdomain: mcc_migrator
+Rewrite Mineclonia blocks to standard nodes=Rewrite Mineclonia blocks to standard nodes
+Count mcl nodes (large areas are scanned in chunks)=Count mcl nodes (large areas are scanned in chunks)
+Rewrite mcl blocks (async, chunked)=Rewrite mcl blocks (async, chunked)
+Test mapping and slab_stone stub (after server restart)=Test mapping and slab_stone stub (after server restart)
+Remove all entities in the migration world=Remove all entities in the migration world

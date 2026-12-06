@@ -130,11 +130,20 @@ def _maybe_compile_po(mod_dir: Path) -> None:
         out_dir = locale_dir / lang / "LC_MESSAGES"
         out_dir.mkdir(parents=True, exist_ok=True)
         mo = out_dir / f"{mod_part}.mo"
-        subprocess.run(
+        result = subprocess.run(
             [msgfmt, "-o", str(mo), str(po)],
             check=False,
             capture_output=True,
+            text=True,
         )
+        if result.returncode != 0:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "msgfmt failed for %s: %s",
+                po,
+                (result.stderr or "").strip() or result.returncode,
+            )
 
 
 def apply_game_mod_overlays(

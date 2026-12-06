@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+overlay_schema: 1
+mod_name: bike
+notes: |
+  MCC kid-friendly German locale (bike.de.tr). Re-apply after ContentDB updates.

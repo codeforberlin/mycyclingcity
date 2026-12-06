@@ -1,5 +1,19 @@
 # textdomain: mcc_bridge
 # Shop formspec: hardcoded DE in shop_gui.lua (UI table). Strings below are for init.lua chat only.
+Re-request MCC session join from the server=Session neu vom Server holen
+Open the MCC shop window=MCC-Shop öffnen
+List MCC shop items in chat=Shop-Artikel im Chat anzeigen
+Buy a shop item for Velos=Im Shop kaufen (Velos)
+Sell a bought shop item for Velos=Gekauftes im Shop verkaufen (Velos)
+Shop GUI unavailable=Shop-Fenster nicht verfügbar
+Shop offline=Shop offline
+Buy failed: @1=Kauf fehlgeschlagen: @1
+Velos: @1=Velos: @1
+Unknown shop item id=Unbekannte Shop-ID
+Not enough items in inventory=Nicht genug Items im Inventar
+Could not remove items from inventory=Items konnten nicht entfernt werden
+Sell failed: @1=Verkauf fehlgeschlagen: @1
+Buy: /mccbuy <id> [qty]  |  Sell: /mccsell <id> [qty]=Kaufen: /mccbuy <id> [qty]  |  Verkaufen: /mccsell <id> [qty]
 Categories=Kategorien
 MCC Shop=MCC-Shop
 Velos=Velos

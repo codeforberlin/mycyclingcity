@@ -6,6 +6,7 @@
 local http = core.request_http_api and core.request_http_api()
 local modname = core.get_current_modname()
 local modpath = core.get_modpath(modname)
+local S = core.get_translator(modname)
 local storage = core.get_mod_storage()
 local mcc_auth = dofile(modpath .. "/auth_handler.lua")
 
@@ -2309,7 +2310,7 @@ end)
 
 -- Re-fetch session/join from Django (fix desync after Admin freigabe).
 core.register_chatcommand("mccsession", {
-    description = "MCC Session-Join neu anfordern",
+    description = S("Re-request MCC session join from the server"),
     func = function(name)
         waiting_intro_sent[name] = nil
         request_session_join(name, { granted_chat = true })
@@ -2319,12 +2320,12 @@ core.register_chatcommand("mccsession", {
 
 -- Open graphical shop (Buy / Sell formspec).
 core.register_chatcommand("mccshop", {
-    description = "MCC Shop GUI",
+    description = S("Open the MCC shop window"),
     func = function(name)
         if mcc_bridge.open_shop_gui then
             mcc_bridge.open_shop_gui(name)
         else
-            core.chat_send_player(name, "Shop GUI unavailable")
+            core.chat_send_player(name, S("Shop GUI unavailable"))
         end
         return true
     end,
@@ -2332,11 +2333,11 @@ core.register_chatcommand("mccshop", {
 
 -- Text catalog fallback for operators / debugging.
 core.register_chatcommand("mccshop_list", {
-    description = "MCC Shop text catalog",
+    description = S("List MCC shop items in chat"),
     func = function(name)
         api_post("/api/luanti/shop/catalog/", { player = name }, function(ok, data)
             if not ok or not data then
-                core.chat_send_player(name, "Shop offline")
+                core.chat_send_player(name, S("Shop offline"))
                 return
             end
             for _, cat in ipairs(data.categories or {}) do
@@ -2353,7 +2354,7 @@ core.register_chatcommand("mccshop_list", {
                     )
                 end
             end
-            core.chat_send_player(name, "Buy: /mccbuy <id> [qty]  |  Sell: /mccsell <id> [qty]")
+            core.chat_send_player(name, S("Buy: /mccbuy <id> [qty]  |  Sell: /mccsell <id> [qty]"))
         end)
         return true
     end,
@@ -2361,7 +2362,7 @@ core.register_chatcommand("mccshop_list", {
 
 core.register_chatcommand("mccbuy", {
     params = "<item_id> [qty]",
-    description = "Buy shop item for Velos",
+    description = S("Buy a shop item for Velos"),
     func = function(name, param)
         local id, qty = param:match("^(%d+)%s*(%d*)$")
         id = tonumber(id)
@@ -2380,7 +2381,7 @@ core.register_chatcommand("mccbuy", {
         }, function(ok, data)
             if not ok or not data or not data.ok then
                 local err = (data and data.error) or "buy_failed"
-                core.chat_send_player(name, "Kauf fehlgeschlagen / buy failed: " .. tostring(err))
+                core.chat_send_player(name, S("Buy failed: @1", tostring(err)))
                 return
             end
             local player = core.get_player_by_name(name)
@@ -2397,7 +2398,7 @@ core.register_chatcommand("mccbuy", {
                     inv:add_item("main", stack)
                 end
             end
-            core.chat_send_player(name, "Velos: " .. tostring(data.velos_spendable or "?"))
+            core.chat_send_player(name, S("Velos: @1", tostring(data.velos_spendable or "?")))
         end)
         return true
     end,
@@ -2440,7 +2441,7 @@ end
 
 core.register_chatcommand("mccsell", {
     params = "<item_id> [qty]",
-    description = "Sell shop item back for Velos (only previously bought)",
+    description = S("Sell a bought shop item for Velos"),
     func = function(name, param)
         local id, qty = param:match("^(%d+)%s*(%d*)$")
         id = tonumber(id)
@@ -2459,7 +2460,7 @@ core.register_chatcommand("mccsell", {
         -- Resolve item_name from catalog, then take from inv before API credit.
         api_post("/api/luanti/shop/catalog/", {}, function(ok, cat)
             if not ok or not cat then
-                core.chat_send_player(name, "Shop offline")
+                core.chat_send_player(name, S("Shop offline"))
                 return
             end
             local item_name = nil
@@ -2475,16 +2476,16 @@ core.register_chatcommand("mccsell", {
                 end
             end
             if not item_name then
-                core.chat_send_player(name, "Unbekannte ID / unknown id")
+                core.chat_send_player(name, S("Unknown shop item id"))
                 return
             end
             local need = math.max(1, qty)
             if count_item_in_main(inv, item_name) < need then
-                core.chat_send_player(name, "Nicht genug Items im Inventar / not enough items")
+                core.chat_send_player(name, S("Not enough items in inventory"))
                 return
             end
             if not take_item_from_main(inv, item_name, need) then
-                core.chat_send_player(name, "Entfernen fehlgeschlagen / remove failed")
+                core.chat_send_player(name, S("Could not remove items from inventory"))
                 return
             end
             local tx = name .. "-sell-" .. tostring(os.time()) .. "-" .. tostring(id)
@@ -2498,7 +2499,7 @@ core.register_chatcommand("mccsell", {
                     -- Restore items if sell rejected (e.g. no purchase credit).
                     inv:add_item("main", ItemStack(item_name .. " " .. tostring(need)))
                     local err = (data and data.error) or "sell_failed"
-                    core.chat_send_player(name, "Verkauf fehlgeschlagen / sell failed: " .. tostring(err))
+                    core.chat_send_player(name, S("Sell failed: @1", tostring(err)))
                     return
                 end
                 core.chat_send_player(
