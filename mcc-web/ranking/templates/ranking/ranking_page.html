@@ -14,6 +14,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% trans "Ranking" %} - MyCyclingCity</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
@@ -410,7 +411,7 @@
     <div class="rk-main-container">
         <div class="rk-table-scroller">
             <div id="rk-dynamic-table-content" class="rk-dynamic-table-content"
-                 hx-get="{% url 'ranking:ranking_page' %}?refresh_table=true{% if group_id %}&group_id={{ group_id|urlencode }}{% elif group_name %}&group_name={{ group_name|urlencode }}{% endif %}{% if selected_snapshot_id %}&snapshot_id={{ selected_snapshot_id }}{% endif %}"
+                 hx-get="{% url 'ranking:ranking_page' %}?refresh_table=true{% if group_id %}&group_id={{ group_id|urlencode }}{% elif group_name %}&group_name={{ group_name|urlencode }}{% endif %}{% if selected_snapshot_id %}&snapshot_id={{ selected_snapshot_id }}{% elif ranking_custom_start and ranking_custom_end %}&start_date={{ ranking_custom_start }}&end_date={{ ranking_custom_end }}{% elif ranking_period_preset and ranking_period_preset != 'current' %}&period={{ ranking_period_preset }}{% endif %}"
                  hx-trigger="{% if ranking_is_archive %}load{% elif is_kiosk %}updateTable{% else %}load, every 10s{% endif %}"
                  hx-swap="innerHTML"
                  data-base-url="{% url 'ranking:ranking_page' %}"

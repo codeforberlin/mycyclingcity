@@ -17,6 +17,7 @@
     <link rel="icon" type="image/png" href="{{ favicon_url }}">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <style>
         /* Full-screen layout */
         body, html { 
@@ -2274,6 +2275,7 @@
                             urlParams.set('group_id', 'none');
                         }
                         
+                        appendRankingWindowToParams(urlParams);
                         if (urlParams.toString()) {
                             rankingUrl += '?' + urlParams.toString();
                         }
@@ -3965,6 +3967,41 @@
         // Old sidebar group selector functions (handleGroupAllChange, handleGroupChange, updateGroupSelectorText) 
         // have been removed as the sidebar group selector is no longer used in ranking view
         
+        function appendRankingWindowToParams(urlParams) {
+            var bar = document.getElementById('rk-period-bar');
+            if (!bar) {
+                var pageParams = new URLSearchParams(window.location.search);
+                ['period', 'start_date', 'end_date', 'snapshot_id'].forEach(function(key) {
+                    if (pageParams.has(key)) {
+                        urlParams.set(key, pageParams.get(key));
+                    }
+                });
+                return;
+            }
+            urlParams.delete('period');
+            urlParams.delete('start_date');
+            urlParams.delete('end_date');
+            urlParams.delete('snapshot_id');
+            if (bar.dataset.isArchive === 'true') {
+                var arch = document.getElementById('rk-archive-select');
+                if (arch && arch.value) {
+                    urlParams.set('snapshot_id', arch.value);
+                }
+                return;
+            }
+            var preset = bar.dataset.periodPreset || 'current';
+            if (preset === 'custom') {
+                var startEl = document.getElementById('rk-start-date');
+                var endEl = document.getElementById('rk-end-date');
+                if (startEl && endEl && startEl.value && endEl.value) {
+                    urlParams.set('start_date', startEl.value);
+                    urlParams.set('end_date', endEl.value);
+                }
+            } else if (preset && preset !== 'current') {
+                urlParams.set('period', preset);
+            }
+        }
+
         // Apply group filter and reload ranking content without page reload
         function applyGroupFilter(forceShowAll) {
             // Use Layer Control checkboxes (map filter) as source of truth
@@ -4025,6 +4062,7 @@
                 // Language prefix detected (e.g., /de/, /en/)
                 langPrefix = '/' + pathParts[1] + '/';
             }
+            appendRankingWindowToParams(urlParams);
             var rankingUrl = langPrefix + 'ranking/';
             if (urlParams.toString()) {
                 rankingUrl += '?' + urlParams.toString();
@@ -4182,8 +4220,8 @@
                     urlParams.set('group_id', 'none');
                 }
                 
-                // Add refresh_table parameter to get only table content
                 urlParams.set('refresh_table', 'true');
+                appendRankingWindowToParams(urlParams);
                 if (urlParams.toString()) {
                     rankingUrl += '?' + urlParams.toString();
                 }
@@ -4965,8 +5003,8 @@
                     // No groups selected, show none
                     urlParams.set('group_id', 'none');
                 }
-                // Add refresh_table parameter to get only table content
                 urlParams.set('refresh_table', 'true');
+                appendRankingWindowToParams(urlParams);
                 if (urlParams.toString()) {
                     rankingUrl += '?' + urlParams.toString();
                 }
@@ -5497,7 +5535,9 @@
             var rankingContent = document.getElementById('ranking-content');
             if (rankingContent) {
                 rankingContent.dataset.loaded = 'false';
-                var rankingUrl = '{% url "ranking:ranking_page" %}?' + newUrlParams.toString() + '&refresh_table=true';
+                newUrlParams.set('refresh_table', 'true');
+                appendRankingWindowToParams(newUrlParams);
+                var rankingUrl = '{% url "ranking:ranking_page" %}?' + newUrlParams.toString();
                 
                 // Try HTMX first
                 if (typeof htmx !== 'undefined' && htmx.process) {

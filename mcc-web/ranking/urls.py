@@ -21,6 +21,7 @@ app_name = 'ranking'
 urlpatterns = [
     path('', views.ranking_page, name='ranking_page'),
     path('kiosk/', views.ranking_page, {'kiosk': True}, name='ranking_kiosk'),
+    path('chart-data/', views.ranking_chart_data, name='ranking_chart_data'),
 ]
 
 

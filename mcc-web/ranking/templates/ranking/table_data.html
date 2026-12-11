@@ -103,23 +103,141 @@
         color: #5d4037;
         font-size: 0.95rem;
     }
+    .rk-period-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-start;
+        width: 100%;
+    }
+    .rk-period-tab {
+        padding: 8px 14px;
+        border: 1px solid #ced4da;
+        border-radius: 8px;
+        background: #f8f9fa;
+        cursor: pointer;
+        font-size: 0.95rem;
+    }
+    .rk-period-tab.is-active {
+        background: #1877f2;
+        color: #fff;
+        border-color: #1877f2;
+    }
+    .rk-period-bar-toolbar {
+        flex: 1 1 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 10px;
+        width: 100%;
+    }
+    .rk-view-toggle {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-start;
+        width: 100%;
+    }
+    .rk-view-btn {
+        padding: 8px 14px;
+        border: 1px solid #ced4da;
+        border-radius: 8px;
+        background: #fff;
+        cursor: pointer;
+        font-size: 0.95rem;
+    }
+    .rk-view-btn.is-active {
+        background: #333;
+        color: #fff;
+        border-color: #333;
+    }
+    .rk-custom-range {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        width: 100%;
+    }
+    .rk-custom-range input[type="date"] {
+        padding: 6px 10px;
+        border: 1px solid #ced4da;
+        border-radius: 8px;
+    }
+    .rk-window-hint {
+        width: 100%;
+        font-size: 0.9rem;
+        color: #555;
+    }
+    .rk-chart-panel {
+        max-width: 1200px;
+        margin: 0 auto 24px auto;
+        padding: 18px;
+        background: #fff;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    }
+    .rk-chart-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        align-items: center;
+        margin-bottom: 16px;
+    }
+    .rk-chart-group-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        margin-top: 12px;
+        font-size: 0.9rem;
+    }
 </style>
 
 <div id="rk-period-bar" class="rk-period-bar"
      data-ranking-url="{{ ranking_base_url }}"
+     data-chart-url="{{ ranking_chart_url }}"
+     data-period-preset="{{ ranking_period_preset|default:'current' }}"
      {% if group_id %}data-group-id="{{ group_id }}"{% endif %}
      {% if group_name %}data-group-name="{{ group_name }}"{% endif %}
      {% if is_kiosk %}data-is-kiosk="true"{% endif %}
-     {% if not show_cyclists %}data-show-cyclists="false"{% endif %}>
-    <label for="rk-period-select">{% trans "Zeitraum" %}:</label>
-    <select id="rk-period-select" class="rk-period-select" onchange="rkChangeRankingPeriod(this.value)">
-        <option value="" {% if not selected_snapshot_id %}selected{% endif %}>{% trans "Aktuell (laufende Periode)" %}</option>
+     {% if not show_cyclists %}data-show-cyclists="false"{% endif %}
+     {% if ranking_is_archive %}data-is-archive="true"{% endif %}
+     data-custom-start="{{ ranking_custom_start }}"
+     data-custom-end="{{ ranking_custom_end }}">
+    <div class="rk-period-bar-toolbar">
+        {% if not ranking_is_archive %}
+        <div class="rk-view-toggle" id="rk-view-toggle">
+            <button type="button" class="rk-view-btn is-active" data-rk-view="table" onclick="rkSetRankingView('table')">{% trans "Tabelle" %}</button>
+            <button type="button" class="rk-view-btn" data-rk-view="chart" onclick="rkSetRankingView('chart')">{% trans "Diagramm" %}</button>
+        </div>
+        {% endif %}
+        <div class="rk-period-tabs" role="tablist">
+            <button type="button" class="rk-period-tab{% if not selected_snapshot_id and ranking_period_preset == 'day' %} is-active{% endif %}" data-period="day" onclick="rkSelectPeriodPreset('day')">{% trans "Heute" %}</button>
+            <button type="button" class="rk-period-tab{% if not selected_snapshot_id and ranking_period_preset == 'week' %} is-active{% endif %}" data-period="week" onclick="rkSelectPeriodPreset('week')">{% trans "Diese Woche" %}</button>
+            <button type="button" class="rk-period-tab{% if not selected_snapshot_id and ranking_period_preset == 'month' %} is-active{% endif %}" data-period="month" onclick="rkSelectPeriodPreset('month')">{% trans "Dieser Monat" %}</button>
+            <button type="button" class="rk-period-tab{% if not selected_snapshot_id and ranking_period_preset == 'current' %} is-active{% endif %}" data-period="current" onclick="rkSelectPeriodPreset('current')">{% trans "Laufende Periode" %}</button>
+        </div>
+    </div>
+    <div class="rk-custom-range">
+        <label for="rk-start-date">{% trans "Von" %}</label>
+        <input type="date" id="rk-start-date" value="{{ ranking_custom_start }}">
+        <label for="rk-end-date">{% trans "Bis" %}</label>
+        <input type="date" id="rk-end-date" value="{{ ranking_custom_end }}">
+        <button type="button" class="rk-period-tab" onclick="rkApplyCustomRange()">{% trans "Anwenden" %}</button>
+        <button type="button" class="rk-period-tab" onclick="rkQuickCustomDays(7)">{% trans "Letzte 7 Tage" %}</button>
+        <button type="button" class="rk-period-tab" onclick="rkQuickCustomDays(30)">{% trans "Letzte 30 Tage" %}</button>
+    </div>
+    <label for="rk-archive-select">{% trans "Archiv" %}:</label>
+    <select id="rk-archive-select" class="rk-period-select" onchange="rkSelectArchive(this.value)">
+        <option value="">{% trans "— Kein Archiv —" %}</option>
         {% for period in ranking_periods %}
         <option value="{{ period.id }}" {% if selected_snapshot_id == period.id %}selected{% endif %}>
             {{ period.label }} — {{ period.top_group_name }}
         </option>
         {% endfor %}
     </select>
+    <div class="rk-window-hint">
+        {% trans "Velos & km" %}: <strong>{{ ranking_window_label }}</strong>
+    </div>
     {% if ranking_archive %}
     <div class="rk-archive-banner">
         📁 {% trans "Archiv" %}: <strong>{{ ranking_archive.label }}</strong>
@@ -128,6 +246,7 @@
     {% endif %}
 </div>
 
+<div id="rk-view-table">
 <div class="rk-table-wrapper {% if is_kiosk %}rk-kiosk-mode{% endif %}" style="max-width: 1200px; margin: auto;">
     {% if not hierarchy %}
     <div style="padding: 20px; text-align: center; color: #666;">
@@ -146,7 +265,7 @@
                 {% if show_km_in_ranking_headers %}
                 <div class="rk-metric-cell rk-metric-cell--km">
                     {% format_km_de_tag group.km|default:0 km_display_decimals %}
-                    <span class="rk-metric-unit">{% trans "Gesamt-km" %}</span>
+                    <span class="rk-metric-unit">{% if ranking_km_in_period %}{% trans "km" %}{% else %}{% trans "Gesamt-km" %}{% endif %}</span>
                 </div>
                 {% endif %}
             </div>
@@ -165,7 +284,7 @@
                         {% if show_km_in_ranking_headers %}
                         <div class="rk-metric-cell rk-metric-cell--km">
                             {% format_km_de_tag sub.km|default:0 km_display_decimals %}
-                            <span class="rk-metric-unit">{% trans "Gesamt-km" %}</span>
+                            <span class="rk-metric-unit">{% if ranking_km_in_period %}{% trans "km" %}{% else %}{% trans "Gesamt-km" %}{% endif %}</span>
                         </div>
                         {% endif %}
                     </div>
@@ -251,15 +370,38 @@
     </div>
     {% endif %}
 </div>
+</div>
+
+{% if not ranking_is_archive %}
+<div id="rk-view-chart" class="rk-chart-panel" style="display: none;">
+    <div class="rk-chart-controls">
+        <span class="font-weight: 600;">{% trans "Chart-Ansicht:" %}</span>
+        <div class="rk-period-tabs">
+            <button type="button" class="rk-period-tab is-active" data-chart-group-type="top_groups" onclick="rkSetChartGroupType('top_groups', this)">{% trans "TOP-Gruppen" %}</button>
+            <button type="button" class="rk-period-tab" data-chart-group-type="subgroups" onclick="rkSetChartGroupType('subgroups', this)">{% trans "Leaf-Gruppen" %}</button>
+        </div>
+        <div class="rk-period-tabs">
+            <button type="button" class="rk-period-tab is-active" data-chart-metric="velos" onclick="rkSetChartMetric('velos', this)">{% trans "Velos" %}</button>
+            <button type="button" class="rk-period-tab" data-chart-metric="km" onclick="rkSetChartMetric('km', this)">{% trans "km" %}</button>
+        </div>
+    </div>
+    <canvas id="rk-group-chart" height="120"></canvas>
+    <div class="rk-chart-group-list" id="rk-chart-group-checkboxes">
+        <span class="text-muted">{% trans "Gruppen im Chart" %}:</span>
+    </div>
+</div>
+{% endif %}
 
 <script>
-    function rkChangeRankingPeriod(snapshotId) {
-        var bar = document.getElementById('rk-period-bar');
-        if (!bar) return;
+    var rkRankingChart = null;
+    var rkChartGroupType = 'top_groups';
+    var rkChartMetric = 'velos';
 
-        var baseUrl = bar.dataset.rankingUrl;
+    function rkBuildRankingParams(snapshotId) {
+        var bar = document.getElementById('rk-period-bar');
         var params = new URLSearchParams();
         params.set('refresh_table', 'true');
+        if (!bar) return params;
         if (bar.dataset.groupId) {
             params.set('group_id', bar.dataset.groupId);
         } else if (bar.dataset.groupName) {
@@ -270,13 +412,54 @@
         }
         if (snapshotId) {
             params.set('snapshot_id', snapshotId);
+            return params;
         }
+        var preset = bar.dataset.periodPreset || 'current';
+        var startEl = document.getElementById('rk-start-date');
+        var endEl = document.getElementById('rk-end-date');
+        if (preset === 'custom' && startEl && endEl && startEl.value && endEl.value) {
+            params.set('start_date', startEl.value);
+            params.set('end_date', endEl.value);
+        } else {
+            params.set('period', preset);
+        }
+        return params;
+    }
+
+    function rkBuildChartParams() {
+        var bar = document.getElementById('rk-period-bar');
+        var params = new URLSearchParams();
+        if (!bar) return params;
+        if (bar.dataset.groupId) {
+            params.set('group_id', bar.dataset.groupId);
+        } else if (bar.dataset.groupName) {
+            params.set('group_name', bar.dataset.groupName);
+        }
+        var preset = bar.dataset.periodPreset || 'current';
+        var startEl = document.getElementById('rk-start-date');
+        var endEl = document.getElementById('rk-end-date');
+        if (preset === 'custom' && startEl && endEl && startEl.value && endEl.value) {
+            params.set('start_date', startEl.value);
+            params.set('end_date', endEl.value);
+        } else {
+            params.set('period', preset);
+        }
+        params.set('group_type', rkChartGroupType);
+        params.set('metric', rkChartMetric);
+        return params;
+    }
+
+    function rkReloadRankingTable(snapshotId) {
+        var bar = document.getElementById('rk-period-bar');
+        if (!bar) return;
+        var baseUrl = bar.dataset.rankingUrl;
+        var params = rkBuildRankingParams(snapshotId);
         var url = baseUrl + '?' + params.toString();
 
         var htmxContainer = document.getElementById('rk-dynamic-table-content');
         if (htmxContainer && typeof htmx !== 'undefined') {
             htmxContainer.setAttribute('hx-get', url);
-            if (snapshotId) {
+            if (snapshotId || bar.dataset.isArchive === 'true') {
                 htmxContainer.setAttribute('hx-trigger', 'load');
             } else if (bar.dataset.isKiosk === 'true') {
                 htmxContainer.setAttribute('hx-trigger', 'updateTable');
@@ -296,12 +479,203 @@
                     if (typeof htmx !== 'undefined') {
                         htmx.process(mapContainer);
                     }
+                    var mode = localStorage.getItem('rk_view_mode') || 'table';
+                    rkSetRankingView(mode, true);
                 })
                 .catch(function(err) {
-                    console.error('Error loading ranking archive:', err);
+                    console.error('Error loading ranking:', err);
                 });
         }
     }
+
+    function rkSelectPeriodPreset(preset) {
+        var bar = document.getElementById('rk-period-bar');
+        if (bar) {
+            bar.dataset.periodPreset = preset;
+            bar.dataset.isArchive = '';
+        }
+        var archiveSelect = document.getElementById('rk-archive-select');
+        if (archiveSelect) archiveSelect.value = '';
+        document.querySelectorAll('.rk-period-tabs .rk-period-tab[data-period]').forEach(function(btn) {
+            btn.classList.toggle('is-active', btn.getAttribute('data-period') === preset);
+        });
+        rkReloadRankingTable(null);
+        if (localStorage.getItem('rk_view_mode') === 'chart') {
+            rkLoadRankingChart();
+        }
+    }
+
+    function rkSelectArchive(snapshotId) {
+        var bar = document.getElementById('rk-period-bar');
+        if (bar && snapshotId) {
+            bar.dataset.isArchive = 'true';
+        }
+        document.querySelectorAll('.rk-period-tabs .rk-period-tab[data-period]').forEach(function(btn) {
+            btn.classList.remove('is-active');
+        });
+        rkSetRankingView('table', true);
+        rkReloadRankingTable(snapshotId || null);
+    }
+
+    function rkApplyCustomRange() {
+        var startEl = document.getElementById('rk-start-date');
+        var endEl = document.getElementById('rk-end-date');
+        if (!startEl || !endEl || !startEl.value || !endEl.value) return;
+        var bar = document.getElementById('rk-period-bar');
+        if (bar) {
+            bar.dataset.periodPreset = 'custom';
+            bar.dataset.isArchive = '';
+        }
+        var archiveSelect = document.getElementById('rk-archive-select');
+        if (archiveSelect) archiveSelect.value = '';
+        document.querySelectorAll('.rk-period-tabs .rk-period-tab[data-period]').forEach(function(btn) {
+            btn.classList.remove('is-active');
+        });
+        rkReloadRankingTable(null);
+        if (localStorage.getItem('rk_view_mode') === 'chart') {
+            rkLoadRankingChart();
+        }
+    }
+
+    function rkQuickCustomDays(days) {
+        var end = new Date();
+        var start = new Date();
+        start.setDate(end.getDate() - (days - 1));
+        var startEl = document.getElementById('rk-start-date');
+        var endEl = document.getElementById('rk-end-date');
+        if (!startEl || !endEl) return;
+        startEl.value = start.toISOString().slice(0, 10);
+        endEl.value = end.toISOString().slice(0, 10);
+        rkApplyCustomRange();
+    }
+
+    function rkSetRankingView(mode, skipStore) {
+        if (!skipStore) {
+            localStorage.setItem('rk_view_mode', mode);
+        }
+        var tableEl = document.getElementById('rk-view-table');
+        var chartEl = document.getElementById('rk-view-chart');
+        var bar = document.getElementById('rk-period-bar');
+        if (bar && bar.dataset.isArchive === 'true') {
+            mode = 'table';
+        }
+        if (tableEl) tableEl.style.display = mode === 'chart' ? 'none' : 'block';
+        if (chartEl) chartEl.style.display = mode === 'chart' ? 'block' : 'none';
+        document.querySelectorAll('#rk-view-toggle .rk-view-btn').forEach(function(btn) {
+            btn.classList.toggle('is-active', btn.getAttribute('data-rk-view') === mode);
+        });
+        if (mode === 'chart') {
+            rkLoadRankingChart();
+        }
+    }
+
+    function rkSetChartGroupType(groupType, btn) {
+        rkChartGroupType = groupType;
+        document.querySelectorAll('[data-chart-group-type]').forEach(function(el) {
+            el.classList.toggle('is-active', el === btn);
+        });
+        rkLoadRankingChart();
+    }
+
+    function rkSetChartMetric(metric, btn) {
+        rkChartMetric = metric;
+        document.querySelectorAll('[data-chart-metric]').forEach(function(el) {
+            el.classList.toggle('is-active', el === btn);
+        });
+        rkLoadRankingChart();
+    }
+
+    function rkLoadRankingChart() {
+        if (typeof Chart === 'undefined') {
+            console.warn('Chart.js not loaded');
+            return;
+        }
+        var bar = document.getElementById('rk-period-bar');
+        if (!bar || !bar.dataset.chartUrl) return;
+        var url = bar.dataset.chartUrl + '?' + rkBuildChartParams().toString();
+        fetch(url)
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                rkRenderRankingChart(data);
+            })
+            .catch(function(err) {
+                console.error('Chart load failed', err);
+            });
+    }
+
+    function rkRenderRankingChart(data) {
+        var canvas = document.getElementById('rk-group-chart');
+        if (!canvas) return;
+        var labels = data.labels || [];
+        var datasets = [];
+        var palette = ['#1877f2', '#28a745', '#ffc107', '#dc3545', '#6f42c1', '#17a2b8', '#fd7e14', '#20c997'];
+        var visible = data.default_visible_group_ids || [];
+        (data.groups || []).forEach(function(g, idx) {
+            var show = visible.indexOf(g.id) >= 0;
+            datasets.push({
+                label: g.name,
+                data: g.data,
+                hidden: !show,
+                borderColor: palette[idx % palette.length],
+                backgroundColor: palette[idx % palette.length] + '33',
+                tension: 0.25,
+            });
+        });
+        if (data.total && data.total.length) {
+            datasets.push({
+                label: '{% trans "Gesamt" %}',
+                data: data.total,
+                borderColor: '#333',
+                borderDash: [6, 4],
+                tension: 0.2,
+            });
+        }
+        if (rkRankingChart) {
+            rkRankingChart.destroy();
+        }
+        rkRankingChart = new Chart(canvas, {
+            type: 'line',
+            data: { labels: labels, datasets: datasets },
+            options: {
+                responsive: true,
+                plugins: { legend: { display: true, position: 'bottom' } },
+                scales: { y: { beginAtZero: true } },
+            },
+        });
+        rkRenderChartGroupCheckboxes(data);
+    }
+
+    function rkRenderChartGroupCheckboxes(data) {
+        var wrap = document.getElementById('rk-chart-group-checkboxes');
+        if (!wrap) return;
+        wrap.innerHTML = '<span>{% trans "Gruppen im Chart" %}:</span>';
+        (data.groups || []).forEach(function(g) {
+            var id = 'rk-chk-g-' + g.id;
+            var label = document.createElement('label');
+            label.style.marginRight = '12px';
+            var cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.id = id;
+            cb.checked = (data.default_visible_group_ids || []).indexOf(g.id) >= 0;
+            cb.addEventListener('change', function() {
+                if (!rkRankingChart) return;
+                rkRankingChart.data.datasets.forEach(function(ds) {
+                    if (ds.label === g.name) {
+                        ds.hidden = !cb.checked;
+                    }
+                });
+                rkRankingChart.update();
+            });
+            label.appendChild(cb);
+            label.appendChild(document.createTextNode(' ' + g.name));
+            wrap.appendChild(label);
+        });
+    }
+
+    (function rkInitViewFromStorage() {
+        var mode = localStorage.getItem('rk_view_mode') || 'table';
+        rkSetRankingView(mode, true);
+    })();
 
     // Store open groups in localStorage to persist across HTMX reloads
     function rkSaveOpenGroups() {

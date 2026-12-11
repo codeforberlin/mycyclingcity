@@ -14,12 +14,14 @@ Shared helper functions for building group hierarchies and data structures.
 Used by map, ranking, and leaderboard apps.
 """
 
+from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Tuple
 from django.db.models import QuerySet, Sum, Max, Q
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from django.conf import settings
 from functools import reduce
-from datetime import timedelta
+from datetime import datetime, timedelta
 import operator
 import logging
 from api.models import Group, Cyclist, CyclistDeviceCurrentMileage, HourlyMetric, YearEndSnapshot
@@ -607,12 +609,130 @@ def _calculate_group_totals_from_metrics(groups: List[Group], use_cache: bool = 
     return result
 
 
+@dataclass
+class RankingMetricWindow:
+    """Time window for ranking Velos/km (HourlyMetric). Archive uses snapshots separately."""
+
+    mode: str = 'live_preset'  # live_preset | custom_range | archive_snapshot
+    preset: str = 'current'  # current | day | week | month | custom
+
+    start_dt: Optional[timezone.datetime] = None
+    end_dt: Optional[timezone.datetime] = None
+
+    def uses_bounded_window(self) -> bool:
+        return self.preset in ('day', 'week', 'month', 'custom')
+
+    def uses_period_km(self) -> bool:
+        return self.uses_bounded_window()
+
+    def resolve_bounds(self, now: Optional[timezone.datetime] = None) -> Tuple[timezone.datetime, timezone.datetime]:
+        """Return inclusive start/end for preset or custom window."""
+        if now is None:
+            now = timezone.now()
+        if self.preset == 'custom' and self.start_dt and self.end_dt:
+            return self.start_dt, self.end_dt
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if self.preset == 'day':
+            return today_start, now
+        if self.preset == 'week':
+            week_start = (now - timedelta(days=now.weekday())).replace(
+                hour=0, minute=0, second=0, microsecond=0,
+            )
+            return week_start, now
+        if self.preset == 'month':
+            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            return month_start, now
+        return today_start, now
+
+
+def parse_ranking_metric_window(request) -> RankingMetricWindow:
+    """
+    Parse ranking period query params. snapshot_id is handled separately in views.
+    """
+    if request.GET.get('snapshot_id'):
+        return RankingMetricWindow(mode='archive_snapshot', preset='current')
+
+    start_date = (request.GET.get('start_date') or '').strip()
+    end_date = (request.GET.get('end_date') or '').strip()
+    if start_date and end_date:
+        try:
+            start_dt = timezone.make_aware(datetime.strptime(start_date, '%Y-%m-%d'))
+            end_dt = timezone.make_aware(datetime.strptime(end_date, '%Y-%m-%d').replace(
+                hour=23, minute=59, second=59, microsecond=999999,
+            ))
+        except ValueError:
+            return RankingMetricWindow(mode='live_preset', preset='current')
+        if start_dt > end_dt:
+            return RankingMetricWindow(mode='live_preset', preset='current')
+        max_days = int(getattr(settings, 'RANKING_MAX_CUSTOM_RANGE_DAYS', 366))
+        if (end_dt - start_dt).days > max_days:
+            end_dt = start_dt + timedelta(days=max_days)
+            end_dt = end_dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+        return RankingMetricWindow(
+            mode='custom_range',
+            preset='custom',
+            start_dt=start_dt,
+            end_dt=end_dt,
+        )
+
+    period = (request.GET.get('period') or 'current').strip().lower()
+    if period not in ('current', 'day', 'week', 'month', 'custom'):
+        period = 'current'
+    return RankingMetricWindow(mode='live_preset', preset=period)
+
+
+def format_ranking_window_label(window: RankingMetricWindow) -> str:
+    """Human-readable label for the active ranking time window."""
+    if window.mode == 'archive_snapshot':
+        return str(_('Archiv'))
+    if window.preset == 'current':
+        return str(_('Laufende Periode'))
+    if window.preset == 'day':
+        return str(_('Heute'))
+    if window.preset == 'week':
+        return str(_('Diese Woche'))
+    if window.preset == 'month':
+        return str(_('Dieser Monat'))
+    if window.preset == 'custom' and window.start_dt and window.end_dt:
+        return _('%(start)s – %(end)s') % {
+            'start': window.start_dt.strftime('%d.%m.%Y'),
+            'end': window.end_dt.strftime('%d.%m.%Y'),
+        }
+    return str(_('Laufende Periode'))
+
+
+def get_ranking_chart_datetime_bounds(
+    window: RankingMetricWindow,
+    group_ids: List[int],
+    now: Optional[timezone.datetime] = None,
+) -> Tuple[timezone.datetime, timezone.datetime]:
+    """Datetime bounds for ranking charts (HourlyMetric aggregation)."""
+    if now is None:
+        now = timezone.now()
+    if window.uses_bounded_window():
+        return window.resolve_bounds(now)
+    snapshot_dates = _get_latest_snapshot_date_for_groups(group_ids) if group_ids else {}
+    effective_starts = []
+    for snap_dt in snapshot_dates.values():
+        if snap_dt:
+            effective_starts.append(snap_dt + timedelta(days=1))
+    if effective_starts:
+        start_dt = min(effective_starts)
+    else:
+        start_dt = now - timedelta(days=30)
+    return start_dt, now
+
+
 def _cyclist_member_entry(
     cyclist: Cyclist,
     cyclist_velos_totals: Dict[int, int],
+    cyclist_km_totals: Optional[Dict[int, float]] = None,
 ) -> Dict[str, Any]:
     """Build a single cyclist dict for group hierarchy tables."""
-    total_km = float(cyclist.distance_total or 0)
+    if cyclist_km_totals is not None:
+        total_km = float(cyclist_km_totals.get(cyclist.id, 0))
+    else:
+        total_km = float(cyclist.distance_total or 0)
     # Sum of HourlyMetric.velos (mcc_worker syncs active sessions periodically).
     # Do not add session_velos here — after worker sync the current hour is already included.
     total_velos = int(cyclist_velos_totals.get(cyclist.id, 0))
@@ -679,6 +799,7 @@ def _members_for_group(
     group: Group,
     member_filter: Dict[str, Any],
     show_cyclists: bool,
+    metric_window: Optional[RankingMetricWindow] = None,
 ) -> List[Dict[str, Any]]:
     """Return sorted cyclist member entries for a group."""
     if not show_cyclists:
@@ -689,11 +810,20 @@ def _members_for_group(
         'cyclistdevicecurrentmileage__device__configuration',
     )
     members_list = list(members_qs)
-    cyclist_velos_totals = _calculate_cyclist_velos_from_metrics(members_list, use_cache=True)
-    members = [
-        _cyclist_member_entry(m, cyclist_velos_totals)
-        for m in members_list
-    ]
+    if metric_window and metric_window.uses_bounded_window():
+        start_dt, end_dt = metric_window.resolve_bounds()
+        cyclist_velos_totals = _calculate_cyclists_velos_in_window(members_list, start_dt, end_dt)
+        cyclist_km_totals = _calculate_cyclists_km_in_window(members_list, start_dt, end_dt)
+        members = [
+            _cyclist_member_entry(m, cyclist_velos_totals, cyclist_km_totals)
+            for m in members_list
+        ]
+    else:
+        cyclist_velos_totals = _calculate_cyclist_velos_from_metrics(members_list, use_cache=True)
+        members = [
+            _cyclist_member_entry(m, cyclist_velos_totals)
+            for m in members_list
+        ]
     return sorted(members, key=lambda x: x['velos'], reverse=True)
 
 
@@ -701,6 +831,7 @@ def build_hierarchy_from_parent_groups(
     parent_groups,
     kiosk: bool = False,
     show_cyclists: bool = True,
+    metric_window: Optional[RankingMetricWindow] = None,
 ) -> List[Dict[str, Any]]:
     """
     Build hierarchy data from a parent-group queryset (map/ranking shared helper).
@@ -719,22 +850,41 @@ def build_hierarchy_from_parent_groups(
     for p_group in parent_groups:
         groups_for_metrics.append(p_group)
         groups_for_metrics.extend(list(p_group.children.filter(**group_filter)))
-    group_velos_by_id = _calculate_group_velos_from_metrics(groups_for_metrics, use_cache=True)
+
+    window_bounded = metric_window and metric_window.uses_bounded_window()
+    if window_bounded:
+        win_start, win_end = metric_window.resolve_bounds()
+        group_velos_by_id = _calculate_group_velos_in_window(
+            groups_for_metrics, win_start, win_end, use_cache=True,
+        )
+        group_km_by_id = _calculate_group_km_in_window(
+            groups_for_metrics, win_start, win_end, use_cache=True,
+        )
+    else:
+        group_velos_by_id = _calculate_group_velos_from_metrics(groups_for_metrics, use_cache=True)
+        group_km_by_id = None
 
     for p_group in parent_groups:
-        direct_members = _members_for_group(p_group, member_filter, show_cyclists)
+        direct_members = _members_for_group(
+            p_group, member_filter, show_cyclists, metric_window=metric_window,
+        )
 
         subgroups_qs = p_group.children.filter(**group_filter).order_by('name')
 
         subgroups_data = []
         for sub in subgroups_qs:
-            sub_member_data = _members_for_group(sub, member_filter, show_cyclists)
+            sub_member_data = _members_for_group(
+                sub, member_filter, show_cyclists, metric_window=metric_window,
+            )
             sub_velos = _group_velos_for_ranking(
                 sub,
                 sub_member_data,
                 group_metric_velos=group_velos_by_id.get(sub.id, 0),
             )
-            sub_km = _group_km_for_ranking(sub)
+            if group_km_by_id is not None:
+                sub_km = group_km_by_id.get(sub.id, 0.0)
+            else:
+                sub_km = _group_km_for_ranking(sub)
             if not kiosk or (sub_velos > 0 or sub_member_data):
                 subgroups_data.append({
                     'id': sub.id,
@@ -751,7 +901,10 @@ def build_hierarchy_from_parent_groups(
             child_entries=subgroups_data,
             group_metric_velos=group_velos_by_id.get(p_group.id, 0),
         )
-        p_km = _group_km_for_ranking(p_group, child_entries=subgroups_data)
+        if group_km_by_id is not None:
+            p_km = sum(float(c.get('km', 0) or 0) for c in subgroups_data)
+        else:
+            p_km = _group_km_for_ranking(p_group, child_entries=subgroups_data)
         if not kiosk or (p_velos > 0 or subgroups_data or direct_members):
             hierarchy.append({
                 'id': p_group.id,
@@ -768,7 +921,8 @@ def build_hierarchy_from_parent_groups(
 def build_group_hierarchy(
     target_group: Optional[Group] = None,
     kiosk: bool = False,
-    show_cyclists: bool = True
+    show_cyclists: bool = True,
+    metric_window: Optional[RankingMetricWindow] = None,
 ) -> List[Dict[str, Any]]:
     """
     Build a hierarchical data structure of groups with their members and subgroups.
@@ -792,6 +946,7 @@ def build_group_hierarchy(
         parent_groups,
         kiosk=kiosk,
         show_cyclists=show_cyclists,
+        metric_window=metric_window,
     )
 
 
@@ -1221,6 +1376,143 @@ def _calculate_group_velos_from_metrics(
         from django.core.cache import cache
         cache.set(cache_key, result, 55)
 
+    return result
+
+
+def _calculate_group_velos_in_window(
+    groups: List[Group],
+    start_dt: timezone.datetime,
+    end_dt: timezone.datetime,
+    use_cache: bool = True,
+) -> Dict[int, int]:
+    """Sum HourlyMetric.velos per group_at_time in [start_dt, end_dt], with parent rollup."""
+    group_ids = [g.id for g in groups]
+    if not group_ids:
+        return {}
+
+    cache_key = (
+        f'ranking_group_velos_win_'
+        f'{"-".join(map(str, sorted(group_ids)))}_'
+        f'{start_dt.strftime("%Y%m%d%H")}_{end_dt.strftime("%Y%m%d%H")}'
+    )
+    if use_cache:
+        from django.core.cache import cache
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    rows = (
+        HourlyMetric.objects.filter(
+            group_at_time_id__in=group_ids,
+            timestamp__gte=start_dt,
+            timestamp__lte=end_dt,
+        )
+        .values('group_at_time_id')
+        .annotate(total=Sum('velos'))
+    )
+    result: Dict[int, int] = {gid: 0 for gid in group_ids}
+    for row in rows:
+        gid = row.get('group_at_time_id')
+        if gid:
+            result[gid] = int(row.get('total') or 0)
+
+    for group in groups:
+        if group.id in result and group.parent and group.parent.id in result:
+            result[group.parent.id] = result.get(group.parent.id, 0) + result[group.id]
+    for gid in group_ids:
+        result.setdefault(gid, 0)
+
+    if use_cache:
+        from django.core.cache import cache
+        cache.set(cache_key, result, 55)
+    return result
+
+
+def _calculate_group_km_in_window(
+    groups: List[Group],
+    start_dt: timezone.datetime,
+    end_dt: timezone.datetime,
+    use_cache: bool = True,
+) -> Dict[int, float]:
+    """Sum HourlyMetric.distance_km per group_at_time in [start_dt, end_dt], with parent rollup."""
+    group_ids = [g.id for g in groups]
+    if not group_ids:
+        return {}
+
+    cache_key = (
+        f'ranking_group_km_win_'
+        f'{"-".join(map(str, sorted(group_ids)))}_'
+        f'{start_dt.strftime("%Y%m%d%H")}_{end_dt.strftime("%Y%m%d%H")}'
+    )
+    if use_cache:
+        from django.core.cache import cache
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    rows = (
+        HourlyMetric.objects.filter(
+            group_at_time_id__in=group_ids,
+            timestamp__gte=start_dt,
+            timestamp__lte=end_dt,
+        )
+        .values('group_at_time_id')
+        .annotate(total=Sum('distance_km'))
+    )
+    result: Dict[int, float] = {gid: 0.0 for gid in group_ids}
+    for row in rows:
+        gid = row.get('group_at_time_id')
+        if gid:
+            result[gid] = float(row.get('total') or 0)
+
+    for group in groups:
+        if group.id in result and group.parent and group.parent.id in result:
+            result[group.parent.id] = result.get(group.parent.id, 0.0) + result[group.id]
+    for gid in group_ids:
+        result.setdefault(gid, 0.0)
+
+    if use_cache:
+        from django.core.cache import cache
+        cache.set(cache_key, result, 55)
+    return result
+
+
+def _calculate_cyclists_velos_in_window(
+    cyclists: List[Cyclist],
+    start_dt: timezone.datetime,
+    end_dt: timezone.datetime,
+) -> Dict[int, int]:
+    """HourlyMetric Velos per cyclist in window, including overlapping session."""
+    return {
+        cyclist.id: get_cyclist_velos_period(cyclist, start_dt, end_dt)
+        for cyclist in cyclists
+    }
+
+
+def _calculate_cyclists_km_in_window(
+    cyclists: List[Cyclist],
+    start_dt: timezone.datetime,
+    end_dt: timezone.datetime,
+) -> Dict[int, float]:
+    """Batch HourlyMetric.distance_km per cyclist in window."""
+    cyclist_ids = [c.id for c in cyclists]
+    if not cyclist_ids:
+        return {}
+    rows = (
+        HourlyMetric.objects.filter(
+            cyclist_id__in=cyclist_ids,
+            timestamp__gte=start_dt,
+            timestamp__lte=end_dt,
+            group_at_time__isnull=False,
+        )
+        .values('cyclist_id')
+        .annotate(total=Sum('distance_km'))
+    )
+    result = {cid: 0.0 for cid in cyclist_ids}
+    for row in rows:
+        cid = row.get('cyclist_id')
+        if cid:
+            result[cid] = float(row.get('total') or 0)
     return result
 
 
