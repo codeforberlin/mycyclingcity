@@ -84,8 +84,11 @@ This is a **Mono-Repo** containing two main sub-projects:
 
 ### PlatformIO
 - **CLI Path**: `~/.platformio/penv/bin/pio`
+- **esptool** (flash/reset; not `python -m esptool` on this host): `~/.platformio/packages/tool-esptool/esptool` — e.g. `~/.platformio/packages/tool-esptool/esptool --port /dev/ttyMCC_BOX run` for hardware reset
+- **HIL boot log capture**: `mcc-esp32/scripts/hil_serial_boot_capture.py` (esptool reset + serial read; needs PlatformIO penv `pyserial`)
+- **HIL serial symlink**: `/dev/ttyMCC_BOX` (udev via `mcc-web/scripts/setup_hil_host.sh`)
 - **Project Config**: `mcc-esp32/platformio.ini`
-- **Build Environments**: `heltec_wifi_lora_32_V3`, `heltec_wifi_lora_32_V2`, `wemos_d1_mini32`, `test_mode`, `native`
+- **Build Environments**: `heltec_wifi_lora_32_V3`, `heltec_wifi_lora_32_V2`, `wemos_d1_mini32`, `test_mode`, `native`, `wemos_d1_mini32_hil`
 
 ### Python/Django
 - **Virtual Environment (canonical)**: `/data/appl/mcc/venv` — use for host-side ops (migrate on host, `deploy_production.py`, one-off `manage.py` against `127.0.0.1` Postgres). Not for running Gunicorn/Daphne on the host in DEV.
