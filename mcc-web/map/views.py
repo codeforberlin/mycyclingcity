@@ -36,6 +36,7 @@ from api.helpers import (
     build_events_data,
     build_hierarchy_from_parent_groups,
     get_cyclist_session_velos,
+    live_session_cyclists_qs,
     sum_display_totals_from_groups_data,
     get_leaderboard_footer_period_context,
     get_external_display_settings_context,
@@ -1873,16 +1874,8 @@ def _leaderboard_implementation(request: HttpRequest) -> HttpResponse:
         ).distinct().select_related('parent').prefetch_related('members')
         current_filter = None
     
-    # Get active groups - synchronize with ticker logic
-    # Ticker uses Cyclist.last_active >= 60 seconds, so we use the same logic
-    active_cutoff_for_footer = now - timedelta(seconds=60)  # Same as ticker (60 seconds)
-    
-    # Get active cyclists using the same logic as ticker
-    active_cyclists_for_footer = Cyclist.objects.filter(
-        is_visible=True,
-        last_active__isnull=False,
-        last_active__gte=active_cutoff_for_footer
-    ).prefetch_related('groups')
+    # Tile glow = open device session (Admin: Aktive Sessions), not last_active < 60s.
+    active_cyclists_for_footer = live_session_cyclists_qs().prefetch_related('groups')
     
     # Apply the same filter as ticker if a parent group filter is active
     filtered_descendant_ids = set()  # Initialize empty set

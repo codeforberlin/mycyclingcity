@@ -295,8 +295,9 @@ class GameConfiguration(models.Model):
         default=True,
         verbose_name=_("Geräte-Sessions bei Rundenstart beenden"),
         help_text=_(
-            "Beim Spiel starten werden aktive Geräte-Sessions der im Game "
-            "konfigurierten Radler beendet (Standalone-Radler am Counter bleiben aktiv)."
+            "Beim Spiel starten werden Sessions auf den zugewiesenen Geräten "
+            "beendet (aktueller RFID-/Default-Radler am Kasten) und zusätzlich "
+            "Sessions der im Game konfigurierten Radler."
         ),
     )
     end_device_sessions_on_round_stop = models.BooleanField(

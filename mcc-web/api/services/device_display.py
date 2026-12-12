@@ -24,19 +24,20 @@ def _get_or_create_configuration(device: Device) -> DeviceConfiguration:
 
 
 def unlock_device_display(device: Device, reason: str = '') -> bool:
-    """Clear OLED round-frozen lock for a device."""
+    """Clear OLED round-frozen lock and push current display state (MQTT)."""
     config = _get_or_create_configuration(device)
-    if not config.display_velos_locked:
-        return False
-    config.display_velos_locked = False
-    config.frozen_display_velos = 0
-    config.save(update_fields=['display_velos_locked', 'frozen_display_velos', 'updated_at'])
-    logger.info(
-        "[device_display] Unlocked display for device %s (reason=%s)",
-        device.name,
-        reason or 'unspecified',
-    )
-    return True
+    was_locked = bool(config.display_velos_locked)
+    if was_locked:
+        config.display_velos_locked = False
+        config.frozen_display_velos = 0
+        config.save(update_fields=['display_velos_locked', 'frozen_display_velos', 'updated_at'])
+        logger.info(
+            "[device_display] Unlocked display for device %s (reason=%s)",
+            device.name,
+            reason or 'unspecified',
+        )
+    _push_velos_mqtt_if_enabled(device)
+    return was_locked
 
 
 def lock_device_display(device: Device, frozen_velos: int) -> None:
@@ -52,6 +53,15 @@ def lock_device_display(device: Device, frozen_velos: int) -> None:
         device.name,
         config.frozen_display_velos,
     )
+    _push_velos_mqtt_if_enabled(device)
+
+
+def _push_velos_mqtt_if_enabled(device: Device) -> None:
+    from iot.mqtt.publisher import maybe_publish_velos_for_device
+
+    session = get_active_session_for_device(device)
+    payload = build_device_display_api_payload(device, session)
+    maybe_publish_velos_for_device(device, payload)
 
 
 def unlock_devices_by_names(device_names: Iterable[str], reason: str = '') -> int:
@@ -67,6 +77,21 @@ def unlock_devices_by_names(device_names: Iterable[str], reason: str = '') -> in
         if unlock_device_display(device, reason=reason):
             unlocked += 1
     return unlocked
+
+
+def push_display_to_named_devices(device_names: Iterable[str]) -> int:
+    """Push current display payload (session_reset / velos) to named devices."""
+    pushed = 0
+    for device_name in device_names:
+        if not device_name:
+            continue
+        try:
+            device = Device.objects.get(name__iexact=device_name)
+        except Device.DoesNotExist:
+            continue
+        _push_velos_mqtt_if_enabled(device)
+        pushed += 1
+    return pushed
 
 
 def lock_devices_for_round_stop(
@@ -137,6 +162,7 @@ def build_device_display_api_payload(device: Device, session=None) -> dict:
         'display_mode': display_mode,
         'display_velos': display_velos,
         'display_velos_display': format_velos_de(display_velos),
+        'session_reset': session is None and display_mode == DISPLAY_MODE_LIVE,
     }
     payload.update(session_fields)
     return payload

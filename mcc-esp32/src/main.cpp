@@ -19,6 +19,8 @@
 #include "esp_mac.h"    // esp_read_mac() — required since Arduino-ESP32 3.x
 #include "led_control.h" // Header for LED control
 #include "device_management.h" // Device management APIs
+#include "mqtt_transport.h"
+#include "oled_status.h"
 // getFirmwareVersion() is declared in device_management.h
 
 #ifdef ENABLE_OLED
@@ -130,12 +132,37 @@ String wifi_password = "";
 String deviceName = "";
 String idTag = "";        // uid from RFID tag
 String username ="";      // internal symbolic name from admin database
+/** True only after a successful get-user-id / server assignment in this WiFi session. */
+bool usernameKnownFromServer = false;
 String lastSentIdTag = "";
 bool idTagFromRFID = false;  // Track if current idTag came from RFID detection (true) or default user (false)
 unsigned long lastServerErrorTime = 0;  // Track last server error time for backoff
 unsigned long serverErrorBackoffInterval = 60000;  // Wait 60 seconds between retries after server error
 bool apiKeyErrorActive = false;  // Track if API key error is active (don't show username error until fixed)
 int wifiConnectAttempts = 0;  // Track number of WiFi connection attempts (max 3)
+
+static void clearUsernamePendingServerQuery() {
+    username = "";
+    usernameKnownFromServer = false;
+}
+
+static void setUsernameFromServerQuery(const String& name) {
+    username = name;
+    usernameKnownFromServer = (name.length() > 0);
+}
+
+#ifdef ENABLE_OLED
+static void oledApplyRiderToSnapshot(OledStatusSnapshot* snap) {
+    if (snap == nullptr) {
+        return;
+    }
+    if (usernameKnownFromServer && username.length() > 0 && username != "NULL") {
+        snap->riderName = username.c_str();
+    } else if (idTag.length() > 0) {
+        snap->idTagFallback = idTag.c_str();
+    }
+}
+#endif
 float wheel_size = 2075.0;  // Default: 26 Zoll = 2075 mm circumference
 float paedagogischer_bonus = 0.0f;
 String serverUrl = "";
@@ -176,10 +203,11 @@ const unsigned long SPEED_TIMEOUT_MS = 5000; // After 5 seconds without pulse �
 const int SPEED_AVERAGE_COUNT = 5; // Number of pulses to average for speed smoothing
 float speedHistory[SPEED_AVERAGE_COUNT] = {0.0, 0.0, 0.0, 0.0, 0.0}; // Array to store last 5 speed values
 
-// Server-authoritative session Velos for OLED display
+// Server-authoritative frozen Velos for OLED (round_frozen); live Velos are local
 char displayedSessionVelosStr[16] = "0";
 String sessionEpoch = "";
 bool hasSessionVelosFromServer = false;
+float lastServerSessionKm = -1.0f;
 // Set when a server response changes the displayed Velos, so the OLED is
 // refreshed even without a new pulse (e.g. after a pedaling pause).
 bool oledVelosNeedsRefresh = false;
@@ -214,6 +242,7 @@ void connectToWiFi();
  * @note Side effects: Sends HTTP request, controls LED, writes to Serial
  */
 int  sendDataToServer(float currentSpeed_kmh, float distanceInInterval_mm, int pulsesInInterval, bool isTest);
+void runTestModeTick(bool allowUplink, bool accumulateDistance);
 
 /**
  * @brief Displays all configuration values stored in NVS to Serial output.
@@ -246,6 +275,13 @@ void setupDeepSleep();
  * @note Side effects: Modifies global configuration variables, writes to Serial
  */
 void getPreferences();
+
+static void reloadPreferencesAfterConfigExit() {
+    preferences.begin("bike-tacho", false);
+    getPreferences();
+    preferences.end();
+    loadMqttSettingsFromNvs();
+}
 
 /**
  * @brief Resets all distance and pulse counters to zero.
@@ -582,7 +618,6 @@ void setup() {
         configMode = true; // Always activate configuration mode on restart
         
         Serial.println("Starting configuration mode (Automatic on every restart).");
-        configModeStartTime = millis(); // Start of timeout
         
         // Store current idTag value to detect if a new RFID tag is detected during config mode
         // This prevents false triggers from the idTag loaded from NVS
@@ -602,7 +637,7 @@ void setup() {
 
         textline = deviceName.c_str();
         textWidth = display.getStrWidth(textline);
-        display.setCursor((128 - textWidth) / 2, 28); 
+        display.setCursor((128 - textWidth) / 2, 28);
         display.print(textline);
 
         textline = "Firmware Version";
@@ -630,7 +665,7 @@ void setup() {
 
         textline = deviceName.c_str();
         textWidth = display.getStrWidth(textline);
-        display.setCursor((128 - textWidth) / 2, 28); 
+        display.setCursor((128 - textWidth) / 2, 28);
         display.print(textline);
               
         display.drawStr(0, 44, "SSID: ");  
@@ -645,6 +680,8 @@ void setup() {
         play_startup_tone(); // <-- CALL: 3x short
 
         setupConfigServer();
+        // Timeout starts after firmware splash + config OLED (not during the 5s version screen).
+        configModeStartTime = millis();
 
         // Don't end setup here so code in loop() runs and checks timeout/pulse.
     } else {
@@ -766,12 +803,24 @@ void loop() {
         // Check if an RFID tag was detected (idTag was updated by RFID_MFRC522_loop_handler)
         // IMPORTANT: Only react if idTag was actually changed by RFID detection, not if it was loaded from NVS
         
+        static int16_t pulseCountAtConfigStart = 0;
+        static bool pulseBaselineAtConfigReady = false;
+
         // Initialize idTagAtConfigStart on first entry to config mode
         if (!idTagAtConfigStartInitialized) {
             idTagAtConfigStart = idTag; // Store idTag value when config mode started
             idTagAtConfigStartInitialized = true;
+            pulseBaselineAtConfigReady = false;
             if (debugEnabled) {
                 Serial.printf("DEBUG: Config mode started with idTag: %s\n", idTagAtConfigStart.c_str());
+            }
+        }
+        if (!pulseBaselineAtConfigReady) {
+            pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
+            pulseCountAtConfigStart = currentPulseCount;
+            pulseBaselineAtConfigReady = true;
+            if (debugEnabled) {
+                Serial.printf("DEBUG: Config pulse baseline: %d\n", pulseCountAtConfigStart);
             }
         }
         
@@ -780,6 +829,7 @@ void loop() {
         // 2. idTag is different from what it was when config mode started (means new RFID tag detected)
         if (idTag.length() > 0 && idTag != idTagAtConfigStart) {
             idTagAtConfigStartInitialized = false; // Reset for next config mode entry
+            pulseBaselineAtConfigReady = false;
             Serial.println("\nINFO: RFID tag detected. Ending configuration mode and switching to normal operation.");
             
             // Note: Tag detected tone is already played in RFID_MFRC522_loop_handler() for every tag detection
@@ -798,8 +848,8 @@ void loop() {
             display.setFont(u8g2_font_7x14_tf);
             display.drawStr(20, 12, "ID Tag erkannt!");
             display.drawStr(20, 28, idTag.c_str());
-            display.drawStr(20, 44, "Wechsel zu");
-            display.drawStr(20, 60, "Normalbetrieb");
+            oledDrawCenteredLine(display, "Wechsel zu", 44);
+            oledDrawCenteredLine(display, "Normalbetrieb", 60);
             display.sendBuffer();
             delay(2000);
             #endif
@@ -826,10 +876,9 @@ void loop() {
             if (debugEnabled) {
                 Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
             }
+            reloadPreferencesAfterConfigExit();
             connectToWiFi();
-            
-            // Reset lastSentIdTag so the RFID tag is recognized as new and counting starts immediately
-            lastSentIdTag = "";
+            lastSentIdTag = idTag;
             
             // Continue with normal operation (no restart needed)
             // The RFID tag in idTag will be used immediately for pulse counting
@@ -887,6 +936,7 @@ void loop() {
             // All critical configs are present - switch to normal operation
             // Reset static variables for next config mode entry
             idTagAtConfigStartInitialized = false;
+            pulseBaselineAtConfigReady = false;
             
             Serial.println("\nINFO: Configuration mode timeout reached. All critical configurations present. Switching to normal operation and connecting to server.");
             
@@ -894,8 +944,8 @@ void loop() {
             display.clearBuffer();
             display.setFont(u8g2_font_7x14_tf);
             display.drawStr(20, 12, "Config Timeout");
-            display.drawStr(20, 28, "Wechsel zu");
-            display.drawStr(20, 44, "Normalbetrieb");
+            oledDrawCenteredLine(display, "Wechsel zu", 28);
+            oledDrawCenteredLine(display, "Normalbetrieb", 44);
             display.sendBuffer();
             delay(2000);
             #endif
@@ -918,19 +968,14 @@ void loop() {
             // End configuration mode
             configMode = false;
             
-            // Reload preferences to get latest values (user might have saved config)
-            preferences.begin("bike-tacho", false);
-            getPreferences();
-            preferences.end();
+            reloadPreferencesAfterConfigExit();
             
             // Connect to WiFi and start normal operation (this will also connect to server)
             if (debugEnabled) {
                 Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
             }
             connectToWiFi();
-            
-            // Reset lastSentIdTag so the default_id_tag is recognized as new and counting starts immediately
-            lastSentIdTag = "";
+            lastSentIdTag = idTag;
             
             // Continue with normal operation (no restart needed)
             return; // Exit config mode handling, continue with normal mode in next loop iteration
@@ -938,9 +983,10 @@ void loop() {
 
         // Optional: Pulse detection in config mode for quick switch to normal mode
         pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
-        if (currentPulseCount > 0) { // Pulse detected - always allow exit from config mode
+        if (currentPulseCount > pulseCountAtConfigStart) {
             // Reset static variables for next config mode entry
             idTagAtConfigStartInitialized = false;
+            pulseBaselineAtConfigReady = false;
             
             Serial.println("\nINFO: Pulse detected. Ending configuration mode and switching to normal operation.");
             
@@ -952,8 +998,8 @@ void loop() {
             display.clearBuffer();
             display.setFont(u8g2_font_7x14_tf);
             display.drawStr(20, 12, "Puls erkannt!");
-            display.drawStr(20, 44, "Wechsel zu");
-            display.drawStr(20, 60, "Normalbetrieb");
+            oledDrawCenteredLine(display, "Wechsel zu", 44);
+            oledDrawCenteredLine(display, "Normalbetrieb", 60);
             display.sendBuffer();
             delay(2000);
             #endif
@@ -976,14 +1022,12 @@ void loop() {
             // End configuration mode
             configMode = false;
             
-            // Connect to WiFi and start normal operation
+            reloadPreferencesAfterConfigExit();
             if (debugEnabled) {
                 Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
             }
             connectToWiFi();
-            
-            // Reset lastSentIdTag so the default_id_tag is recognized as new and counting starts immediately
-            lastSentIdTag = "";
+            lastSentIdTag = idTag;
             
             // Continue with normal operation (no restart needed)
             // Pulse counting will start immediately
@@ -1028,7 +1072,7 @@ void loop() {
                     bool usernameChanged = (wasUsernameNull != isUsernameNull) || (username != newUsername);
                     
                     if (usernameChanged) {
-                        username = newUsername;
+                        setUsernameFromServerQuery(newUsername);
             
             #ifdef ENABLE_OLED
                         // Always update display when ID tag changes (new query was made)
@@ -1097,15 +1141,17 @@ void loop() {
             }
         }
         
-        // Note: Heartbeat is only sent:
-        // 1. At first start (after WiFi connection in connectToWiFi)
-        // 2. After wakeup from deep sleep (in setup, when wakeup_reason == ESP_SLEEP_WAKEUP_EXT0)
-        // This reduces the number of heartbeats and server load
-        
         // Note: Firmware checks are done:
         // 1. After WiFi connection (in setup/connectToWiFi)
         // 2. Before deep sleep (below, when no pulses detected)
         // This avoids interrupting active pulse data collection
+
+        if (WiFi.status() == WL_CONNECTED) {
+            mqttLoop();
+            if (shouldSendHeartbeat()) {
+                sendHeartbeat();
+            }
+        }
     
         // Only count pulses if data can be sent (valid username and no API key error)
         // Block pulse counting if errors are active, as it makes no sense to count pulses that cannot be sent
@@ -1236,14 +1282,8 @@ void loop() {
         }
         
         // Test mode (Admin test_mode + test_distance_km / test_interval_seconds via config fetch)
-        if (testActive && WiFi.status() == WL_CONNECTED && !apiKeyErrorActive
-            && (millis() - lastDataSendTime >= (unsigned long)testInterval_sec * 1000)) {
-            int responseCode = sendDataToServer(0.0f, 0.0f, 0, true);
-            lastDataSendTime = millis();
-            if (responseCode > 0 && responseCode < 300) {
-                lastServerErrorTime = 0;
-                apiKeyErrorActive = false;
-            }
+        if (testActive && (millis() - lastDataSendTime >= (unsigned long)testInterval_sec * 1000)) {
+            runTestModeTick(true, true);
         }
 
         // Logic for normal send mode
@@ -1262,6 +1302,7 @@ void loop() {
             }
             // Convert speed from mm/s to km/h: (mm/s) * (3600 s/h) / (1000000 mm/km) = (mm/s) * 0.0036
             speed_kmh = (distanceInInterval_mm / (float)sendInterval_sec) * 0.0036;
+            publishMotionTelemetry(speed_kmh, debugEnabled);
             
             // Send data only if distance has changed
             if (distanceInInterval_mm > 0) {
@@ -1365,7 +1406,7 @@ void loop() {
                         bool usernameChanged = (wasUsernameNull != isUsernameNull) || (username != newUsername);
                         
                         if (usernameChanged) {
-                            username = newUsername;
+                            setUsernameFromServerQuery(newUsername);
                             
                             #ifdef ENABLE_OLED
                             // Show updated display (username or default message)
@@ -1399,7 +1440,7 @@ void loop() {
         #ifdef ENABLE_OLED
         if (oledVelosNeedsRefresh) {
             oledVelosNeedsRefresh = false;
-            if (hasValidUsername) {
+            if (testActive || hasValidUsername) {
                 display_Data();
             }
         }
@@ -1489,6 +1530,8 @@ void loop() {
  * @note Side effects: Modifies WiFi state, updates OLED display, writes to Serial
  */
 void connectToWiFi() {
+    clearUsernamePendingServerQuery();
+
     if (debugEnabled) {
       Serial.print("DEBUG: Connecting to WiFi ");
       Serial.println(wifi_ssid);
@@ -1506,7 +1549,7 @@ void connectToWiFi() {
 
     textline = deviceName.c_str();
     textWidth = display.getStrWidth(textline);
-    display.setCursor((128 - textWidth) / 2, 28); 
+    display.setCursor((128 - textWidth) / 2, 28);
     display.print(textline);
 
  
@@ -1568,37 +1611,36 @@ void connectToWiFi() {
             #endif
         }
         
-        // Report device configuration to server after successful WiFi connection
-        // This allows the server to detect configuration differences
+        // Pull server policy first (test_mode, MQTT, …) before reporting stale NVS snapshot.
         if (debugEnabled) {
-          Serial.println("DEBUG: Reporting device configuration to server...");
+            Serial.println("DEBUG: Fetching server-side configuration after WiFi connection...");
+        }
+        bool fetchSuccess = fetchDeviceConfig();
+        if (fetchSuccess) {
+            lastConfigFetchTime = millis();
+            loadMqttSettingsFromNvs();
+            if (testActive) {
+                lastDataSendTime = 0;
+                if (debugEnabled) {
+                    Serial.printf(
+                        "DEBUG: Test mode active (interval %u s, distance %.2f km)\n",
+                        testInterval_sec,
+                        testDistance);
+                }
+            }
+            if (debugEnabled) {
+                Serial.println("DEBUG: Config fetched successfully after WiFi connection");
+            }
+        } else if (debugEnabled) {
+            Serial.println("DEBUG: Config fetch failed after WiFi connection, will retry later");
+        }
+
+        if (debugEnabled) {
+            Serial.println("DEBUG: Reporting device configuration to server...");
         }
         bool configReported = reportDeviceConfig();
         if (debugEnabled) {
             Serial.printf("DEBUG: reportDeviceConfig() returned: %s\n", configReported ? "true" : "false");
-        }
-        
-        // Fetch server-side configuration if available
-        // Only fetch if config was successfully reported (server is reachable)
-        if (configReported) {
-            if (debugEnabled) {
-                Serial.println("DEBUG: Fetching server-side configuration after WiFi connection...");
-            }
-            bool fetchSuccess = fetchDeviceConfig();
-            if (fetchSuccess) {
-                lastConfigFetchTime = millis();
-                if (debugEnabled) {
-                    Serial.println("DEBUG: Config fetched successfully after WiFi connection");
-                }
-            } else {
-                if (debugEnabled) {
-                    Serial.println("DEBUG: Config fetch failed after WiFi connection, will retry later");
-                }
-            }
-        } else {
-            if (debugEnabled) {
-                Serial.println("DEBUG: Skipping fetchDeviceConfig() because reportDeviceConfig() returned false");
-            }
         }
         
         // Check for firmware update immediately after WiFi connection
@@ -1684,17 +1726,18 @@ void connectToWiFi() {
                 bool isUsernameNull = (newUsername == "NULL");
                 bool usernameChanged = (wasUsernameNull != isUsernameNull) || (username != newUsername);
                 
-                username = newUsername;
+                setUsernameFromServerQuery(newUsername);
                 
                 // Always update display after successful query (especially after WLAN reconnection)
                 // queryWasSuccessful = true because newUsername.length() > 0 means query was successful
                 // Note: If HTTP 404, username was already set to "NULL" in getUserIdFromTag() and error was already shown
                 #ifdef ENABLE_OLED
-                if (username.length() > 0 && username != "NULL") {
+                if (testActive) {
+                    display_Data();
+                } else if (username.length() > 0 && username != "NULL") {
                     display_IdTag_Name(username.c_str(), idTagFromRFID, true);
-    } else {
+                } else {
                     // HTTP 404 - error message was already shown in getUserIdFromTag(), don't overwrite it
-                    // Just keep the "Radler nicht gefunden" message that was already displayed
                 }
                 #endif
             }
@@ -1710,6 +1753,15 @@ void connectToWiFi() {
                     Serial.println("DEBUG: Username query failed (backoff or connection error).");
                 }
             }
+        }
+
+        lastSentIdTag = idTag;
+
+        if (testActive && WiFi.status() == WL_CONNECTED) {
+            if (debugEnabled) {
+                Serial.println("DEBUG: Test mode — immediate uplink after WiFi connect");
+            }
+            runTestModeTick(true, totalDistance_mm <= 0.0f);
         }
 
     } else {
@@ -1806,6 +1858,37 @@ void connectToWiFi() {
  * @note Hardware interaction: LED_PIN (blinks during transmission)
  * @note Side effects: Sends HTTP request, controls LED, writes to Serial
  */
+void runTestModeTick(bool allowUplink, bool accumulateDistance) {
+    if (accumulateDistance) {
+        totalDistance_mm += testDistance * 1000000.0f;
+        if (debugEnabled) {
+            Serial.printf(
+                "DEBUG: Test mode local distance += %.2f km (total %.3f km)\n",
+                testDistance,
+                totalDistance_mm / 1000000.0f);
+        }
+    }
+    lastDataSendTime = millis();
+    if (allowUplink && WiFi.status() == WL_CONNECTED) {
+        if (debugEnabled) {
+            Serial.println("DEBUG: Test mode uplink tick");
+        }
+        int responseCode = sendDataToServer(0.0f, 0.0f, 0, true);
+        mqttLoop();
+        if (responseCode > 0 && responseCode < 300) {
+            lastServerErrorTime = 0;
+            apiKeyErrorActive = false;
+        } else if (debugEnabled) {
+            Serial.printf("DEBUG: Test uplink failed, code=%d\n", responseCode);
+        }
+    } else if (debugEnabled) {
+        Serial.println("DEBUG: Test mode local tick (no uplink)");
+    }
+#ifdef ENABLE_OLED
+    display_Data();
+#endif
+}
+
 int sendDataToServer(float currentSpeed_kmh, float distanceInInterval_mm, int pulsesInInterval, bool isTest) {
   if (serverUrl.length() == 0 || wifi_ssid.length() == 0) {
     digitalWrite(LED_PIN, LOW);  // Turn off LED on error
@@ -1866,6 +1949,13 @@ int sendDataToServer(float currentSpeed_kmh, float distanceInInterval_mm, int pu
   String jsonPayload;
   serializeJson(doc, jsonPayload);
 
+  if (distanceUplinkUsesMqtt()) {
+    ledSendActivityBegin();
+    int mqttCode = publishDistanceMqtt(jsonPayload, debugEnabled);
+    ledSendActivityEnd();
+    return mqttCode;
+  }
+
   // Combine base URL + specific path ---
   String finalUrl = serverUrl;
   
@@ -1905,11 +1995,9 @@ int sendDataToServer(float currentSpeed_kmh, float distanceInInterval_mm, int pu
     http.addHeader("X-Api-Key", apiKey);
   }
   
-  digitalWrite(LED_PIN, HIGH);  // Turn on LED when sending
-    
-  int httpCode = http.POST(jsonPayload);
+  ledSendActivityBegin();
 
-  digitalWrite(LED_PIN, LOW);  // OFF
+  int httpCode = http.POST(jsonPayload);
 
   if (httpCode > 0 && httpCode < 300) {
     String response = http.getString();
@@ -1929,6 +2017,7 @@ int sendDataToServer(float currentSpeed_kmh, float distanceInInterval_mm, int pu
   }
 
   http.end();
+  ledSendActivityEnd();
 
   return httpCode; // Return HTTP code (e.g. 200, 400, -11)
 }
@@ -1967,7 +2056,7 @@ bool applyOperatorResetFromResponse(JsonDocument& responseDoc) {
 
     idTagFromRFID = false;
     resetDistanceCounters();
-    username = defaultUser.length() > 0 ? defaultUser : String("NULL");
+    setUsernameFromServerQuery(defaultUser.length() > 0 ? defaultUser : String("NULL"));
     lastSentIdTag = idTag;
 
     if (debugEnabled) {
@@ -2061,7 +2150,7 @@ String getUserIdFromTag(String& tagId) {
                 http.end();
                 lastServerErrorTime = 0;
                 apiKeyErrorActive = false;
-                username = operatorUserId;
+                setUsernameFromServerQuery(operatorUserId);
                 #ifdef ENABLE_OLED
                 display_OperatorReset(
                     didReset,
@@ -2093,7 +2182,7 @@ String getUserIdFromTag(String& tagId) {
                 bool usernameChanged = (wasUsernameNull != isUsernameNull) || (username != userId);
                 
                 if (userId.length() > 0) {
-                    username = userId;
+                    setUsernameFromServerQuery(userId);
                 }
                 
                 // Always update display after successful query (especially after errors are resolved)
@@ -2101,8 +2190,9 @@ String getUserIdFromTag(String& tagId) {
                 // queryWasSuccessful = true because userId was successfully retrieved from server
                 if (wasApiKeyError || usernameChanged || hadServerError || userId.length() > 0) {
                     #ifdef ENABLE_OLED
-                    // Show normal display (username or default message) - error is resolved
-                    if (userId.length() > 0 && userId != "NULL") {
+                    if (testActive) {
+                        display_Data();
+                    } else if (userId.length() > 0 && userId != "NULL") {
                         display_IdTag_Name(userId.c_str(), idTagFromRFID, true);
                     } else {
                         display_IdTag_Name("NULL", idTagFromRFID, true);
@@ -2153,7 +2243,7 @@ String getUserIdFromTag(String& tagId) {
             // This ensures pulse counting is blocked immediately
             if (httpCode == 404) {
                 // Update username to "NULL" immediately to block pulse counting
-                username = "NULL";
+                setUsernameFromServerQuery("NULL");
                 
                 #ifdef ENABLE_OLED
                 // Show specific message for cyclist not found
@@ -2392,6 +2482,7 @@ void getPreferences() {
     // Load config fetch interval from NVS
     // NVS key max length is 15 characters, so use shorter key
     configFetchInterval_sec = preferences.getUInt("cfg_fetch_int", configFetchInterval_sec);
+    loadMqttSettingsFromNvs();
     if (debugEnabled) {
         Serial.printf("DEBUG: Config fetch interval loaded from NVS: %u seconds\n", configFetchInterval_sec);
     }
@@ -2516,10 +2607,12 @@ void resetDistanceCounters() {
 
     strcpy(displayedSessionVelosStr, "0");
     sessionEpoch = "";
+    oledServerDisplayMode = OledDisplayMode::Live;
     hasSessionVelosFromServer = false;
+    lastServerSessionKm = -1.0f;
 
     if (debugEnabled) {
-        Serial.println("DEBUG: Distance values reset to zero due to ID tag change.");
+        Serial.println("DEBUG: Local distance/velos counters reset to zero.");
     }
 }
 
@@ -2840,72 +2933,31 @@ void display_IdTag_Name(const char* id_name, bool isRfidDetected, bool queryWasS
             textWidth = display.getStrWidth(textline);
             display.setCursor((128 - textWidth) / 2, 60);
             display.print(textline);
-        } else if (nameNotFound) {
-            // Name is NULL but we can't show error (WiFi not connected or API key error)
-            // Just show the default user info without error message
-            if (isRfidDetected) {
-        textline = "Id Tag erkannt!";
-        textWidth = display.getStrWidth(textline);
-        display.setCursor((128 - textWidth) / 2, 12);
-        display.print(textline);
-
-        textline = "Nun strampelt:";
-        textWidth = display.getStrWidth(textline);
-                display.setCursor((128 - textWidth) / 2, 28);
-                display.print(textline);
-                
-                textline = idTag.c_str();
-                textWidth = display.getStrWidth(textline);
-                display.setCursor((128 - textWidth) / 2, 50);
-                display.print(textline);
-            } else {
-                // Default user - just show the tag ID
-                textline = "Benutzer:";
-                textWidth = display.getStrWidth(textline);
-                display.setCursor((128 - textWidth) / 2, 28);
-                display.print(textline);
-                
-                textline = idTag.c_str();
-                textWidth = display.getStrWidth(textline);
-                display.setCursor((128 - textWidth) / 2, 50);
-                display.print(textline);
-            }
+            display.sendBuffer();
         } else {
-            // Only show "ID Tag erkannt!" if RFID tag was actually detected
+            OledStatusSnapshot snap;
+            fillOledStatusSnapshot(&snap);
+            if (debugEnabled) {
+                Serial.printf("OLED: status_line=%s\n", formatStatusLine1(snap).c_str());
+            }
+            const char* secondaryLine = idTag.c_str();
+            if (queryWasSuccessful && !nameNotFound) {
+                secondaryLine = id_name;
+            } else if (nameNotFound) {
+                secondaryLine = idTag.c_str();
+            }
             if (isRfidDetected) {
-                textline = "Id Tag erkannt!";
-                textWidth = display.getStrWidth(textline);
-                display.setCursor((128 - textWidth) / 2, 12);
-                display.print(textline);
-
-                textline = "Nun strampelt:";
-                textWidth = display.getStrWidth(textline);
-        display.setCursor((128 - textWidth) / 2, 28);
-        display.print(textline);
-
-        textWidth = display.getStrWidth(id_name);
-        display.setCursor((128 - textWidth) / 2, 50);
-        display.print(id_name);
+                drawUserIntroScreen(display, snap, "Id Tag erkannt!", secondaryLine, true);
             } else {
-                // Default user - just show the name without "ID Tag erkannt!"
-                textline = "Benutzer:";
-                textWidth = display.getStrWidth(textline);
-                display.setCursor((128 - textWidth) / 2, 28);
-                display.print(textline);
-
-                textWidth = display.getStrWidth(id_name);
-                display.setCursor((128 - textWidth) / 2, 50);
-                display.print(id_name);
+                drawUserIntroScreen(display, snap, "Benutzer:", secondaryLine, true);
             }
         }
-        
-        display.sendBuffer();
 }
 
 /**
  * @brief Displays current cycling data on OLED display.
  * 
- * Shows username, current speed, and server-provided session Velos.
+ * Shows username, local speed/km, and local Velos (frozen Velos when locked).
  * 
  * @note Hardware interaction: OLED display (I2C communication)
  * @note Side effects: Updates OLED display buffer and sends to display
@@ -2927,42 +2979,12 @@ void display_Data() {
             }
         }
         
-        display.clearBuffer();
-        display.setFont(u8g2_font_7x14_tf);
-
-        //display.drawStr(10, 12, "Es strampelt:");
-        textline = "Es strampelt:";
-        textWidth = display.getStrWidth(textline);
-        // X-Koordinate: (Gesamtbreite - Textbreite) / 2
-        display.setCursor((128 - textWidth) / 2, 12);
-        display.print(textline);
-
-        // Only display username if it's valid (not "NULL" or empty)
-        if (username.length() > 0 && username != "NULL") {
-        textWidth = display.getStrWidth(username.c_str());
-        // X-Koordinate: (Gesamtbreite - Textbreite) / 2
-        display.setCursor((128 - textWidth) / 2, 28);
-        display.print(username.c_str());
-        } else {
-            // Show default user tag ID instead
-            textline = "Benutzer:";
-            textWidth = display.getStrWidth(textline);
-            display.setCursor((128 - textWidth) / 2, 28);
-            display.print(textline);
-            
-            textline = idTag.c_str();
-            textWidth = display.getStrWidth(textline);
-            display.setCursor((128 - textWidth) / 2, 44);
-            display.print(textline);
+        OledStatusSnapshot snap;
+        fillOledStatusSnapshot(&snap);
+        oledApplyRiderToSnapshot(&snap);
+        if (debugEnabled) {
+            Serial.printf("OLED: status_line=%s\n", formatStatusLine1(snap).c_str());
         }
-
-        // Display speed instead of pulse count
-        display.drawStr(0, 44,  "Geschw.:");  // 
-        String speedStr = String(currentSpeed_kmh, 1) + " km/h";
-        display.drawStr(70, 44, speedStr.c_str());  // 
-        display.drawStr(0, 60,  "Velos:");  //
-        display.drawStr(70, 60, hasSessionVelosFromServer ? displayedSessionVelosStr : "0");
-        display.sendBuffer();     
-
+        drawCyclingScreen(display, snap);
 }
 #endif

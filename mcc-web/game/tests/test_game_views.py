@@ -432,3 +432,41 @@ class TestRoundTimerViews:
         assert response.status_code == 200
         assert 'roundTimerExpired' not in response.get('HX-Trigger-After-Swap', '')
         assert b'data-play-timer-sound="1"' not in response.content
+
+
+@pytest.mark.django_db
+class TestGameResultsTable:
+    def test_results_use_velos_from_device_session_not_slot_cyclist(self, client):
+        from decimal import Decimal
+
+        from api.models import CyclistDeviceCurrentMileage
+        from api.tests.conftest import CyclistFactory, DeviceFactory, GroupFactory
+        from api.velos import calculate_session_velos
+
+        group = GroupFactory()
+        CyclistFactory(user_id='Kette')
+        rider = CyclistFactory(user_id='RFIDRider')
+        device = DeviceFactory(name='game-box-1', group=group)
+        config = device.configuration
+        config.wheel_size = 2300.0
+        config.paedagogischer_bonus = 0.0
+        config.save()
+        CyclistDeviceCurrentMileage.objects.create(
+            cyclist=rider,
+            device=device,
+            cumulative_mileage=Decimal('1.00000'),
+        )
+        expected = calculate_session_velos(Decimal('1.00000'), device)
+
+        session = client.session
+        session['device_assignments'] = {'game-box-1': 'Kette'}
+        session['start_distances'] = {'Kette': 0.0}
+        session['is_game_stopped'] = False
+        session.save()
+
+        response = client.get(reverse('game:render_results_table'))
+        assert response.status_code == 200
+        results = response.context['game_results']
+        assert len(results) == 1
+        assert results[0]['velos'] == expected
+        assert expected > 0

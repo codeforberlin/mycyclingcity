@@ -26,6 +26,7 @@ from api.models import (
 )
 from eventboard.models import Event, EventHistory, GroupEventStatus
 from kiosk.models import KioskDevice, KioskPlaylistEntry
+from iot.models import DeviceManagementSettings
 import logging
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,14 @@ class Command(BaseCommand):
             Permission.objects.get(codename='delete_kioskplaylistentry', content_type=ContentType.objects.get_for_model(KioskPlaylistEntry)),
             Permission.objects.get(codename='view_kioskplaylistentry', content_type=ContentType.objects.get_for_model(KioskPlaylistEntry)),
         ])
+
+        # MQTT read-only diagnostics (IoT Management)
+        permissions_to_assign.append(
+            Permission.objects.get(
+                codename='view_mqtt_diagnostics',
+                content_type=ContentType.objects.get_for_model(DeviceManagementSettings),
+            )
+        )
         
         # Assign all permissions
         group.permissions.set(permissions_to_assign)

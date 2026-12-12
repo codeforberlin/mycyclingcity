@@ -1267,6 +1267,43 @@ def get_cyclist_session_km(cyclist: Cyclist):
     return session.cumulative_mileage or Decimal('0.00000')
 
 
+def live_session_cyclists_qs() -> QuerySet:
+    """
+    Visible cyclists with an open device session (Admin: Aktive Sessions).
+
+    Leaderboard/map tiles use this so a group lights up for the whole session,
+    not only while Cyclist.last_active is younger than 60 seconds.
+    """
+    return Cyclist.objects.filter(
+        is_visible=True,
+        cyclistdevicecurrentmileage__isnull=False,
+    )
+
+
+def get_active_session_on_device(device: Optional[Device]):
+    """Return the live CyclistDeviceCurrentMileage on *device*, if any."""
+    if device is None:
+        return None
+    return (
+        CyclistDeviceCurrentMileage.objects.filter(device=device)
+        .select_related('device', 'cyclist')
+        .first()
+    )
+
+
+def get_device_session_velos_and_km(device: Optional[Device]) -> Tuple[int, Any]:
+    """Velos and km from whoever is currently riding *device* (RFID or slot)."""
+    from decimal import Decimal
+
+    from api.velos import calculate_session_velos
+
+    session = get_active_session_on_device(device)
+    if not session:
+        return 0, Decimal('0.00000')
+    km = session.cumulative_mileage or Decimal('0.00000')
+    return calculate_session_velos(km, session.device), km
+
+
 def snapshot_session_velos(cyclist: Cyclist) -> int:
     """Snapshot session Velos before ending a device session (e.g. game round stop)."""
     return get_cyclist_session_velos(cyclist)

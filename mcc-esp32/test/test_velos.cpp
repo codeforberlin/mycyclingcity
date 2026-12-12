@@ -44,4 +44,24 @@ void test_velos() {
 
     formatVelosDE(1000, formatted, sizeof(formatted));
     TEST_ASSERT_EQUAL_STRING("1.000", formatted);
+
+    TEST_ASSERT_EQUAL_INT(16, parseVelosDisplay("16"));
+    TEST_ASSERT_EQUAL_INT(1520, parseVelosDisplay("1.520"));
+    TEST_ASSERT_EQUAL_INT(16, liveVelosForDisplay(15, "16", true));
+    TEST_ASSERT_EQUAL_INT(18, liveVelosForDisplay(18, "16", true));
+    TEST_ASSERT_EQUAL_INT(15, liveVelosForDisplay(15, "16", false));
+
+    char kmFormatted[16];
+    formatLocalKmDE(0.0f, kmFormatted, sizeof(kmFormatted));
+    TEST_ASSERT_EQUAL_STRING("0,00", kmFormatted);
+    formatLocalKmDE(1.5f, kmFormatted, sizeof(kmFormatted));
+    TEST_ASSERT_EQUAL_STRING("1,50", kmFormatted);
+    formatLocalKmDE(12.345f, kmFormatted, sizeof(kmFormatted));
+    TEST_ASSERT_EQUAL_STRING("12,35", kmFormatted);
+
+    const float localKm = 2075000.0f / 1000000.0f;
+    TEST_ASSERT_EQUAL_INT(
+        calcVelos(localKm, 2075.0f, 0.0f),
+        calcVelos(2.075f, 2075.0f, 0.0f)
+    );
 }

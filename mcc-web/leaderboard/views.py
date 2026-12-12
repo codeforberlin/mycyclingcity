@@ -32,6 +32,7 @@ from api.helpers import (
     are_all_parents_visible,
     _get_latest_snapshot_date_for_groups,
     get_cyclist_session_velos,
+    live_session_cyclists_qs,
     _calculate_group_velos_periods,
     sum_display_totals_from_groups_data,
     get_leaderboard_footer_period_context,
@@ -722,16 +723,9 @@ def _leaderboard_implementation(request: HttpRequest) -> HttpResponse:
         ).distinct().select_related('parent').prefetch_related('members')
         current_filter = None
     
-    # Get active groups - synchronize with ticker logic
-    # Ticker uses Cyclist.last_active >= 60 seconds, so we use the same logic
-    active_cutoff_for_footer = now - timedelta(seconds=60)  # Same as ticker (60 seconds)
-    
-    # Get active cyclists using the same logic as ticker
-    active_cyclists_for_footer = Cyclist.objects.filter(
-        is_visible=True,
-        last_active__isnull=False,
-        last_active__gte=active_cutoff_for_footer
-    ).prefetch_related('groups')
+    # Tile glow = open device session (Admin: Aktive Sessions), not last_active < 60s.
+    # MQTT send interval and content poll are often 60s, so last_active was too tight.
+    active_cyclists_for_footer = live_session_cyclists_qs().prefetch_related('groups')
     
     # Apply the same filter as ticker if a parent group filter is active
     filtered_descendant_ids = set()  # Initialize empty set
@@ -1182,11 +1176,8 @@ def _leaderboard_implementation(request: HttpRequest) -> HttpResponse:
             }
             yearly_record_value = top_yearly_group['yearly_velos']
     
-    # Count active groups - synchronize with ticker logic
-    # Ticker shows cyclists active in last 60 seconds, so we count leaf-groups with active cyclists
-    # Use the same logic as ticker: count only leaf-groups (groups with direct members) that have active cyclists
-    # This matches what the ticker displays
-    active_count = len(active_leaf_group_ids)  # Only count leaf-groups, not parent groups
+    # Count leaf-groups with an open session (same set as glowing tiles)
+    active_count = len(active_leaf_group_ids)
     
     # Total Velos across all displayed leaf groups (same tiles as groups_data).
     # Top-level parents have no direct HourlyMetric rows; summing leaf velos_total is correct.

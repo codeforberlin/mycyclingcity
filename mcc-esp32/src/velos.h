@@ -19,6 +19,9 @@ static const int VELOS_PER_KM = 100;
 float calcFkmFactor(float radumfang_mm, float paedagogischer_bonus);
 int calcVelosFromFkm(float km, float fkm_factor);
 int calcVelos(float km, float radumfang_mm, float paedagogischer_bonus);
+int parseVelosDisplay(const char* text);
+int liveVelosForDisplay(int localVelos, const char* serverDisplay, bool hasServerVelos);
 void formatVelosDE(int velos, char* buffer, size_t bufferSize);
+void formatLocalKmDE(float km, char* buffer, size_t bufferSize);
 
 #endif

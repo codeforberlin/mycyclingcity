@@ -23,7 +23,7 @@ from eventboard.models import Event, GroupEventStatus, EventHistory, LeafGroupEv
 from iot.models import (
     Device, DeviceConfiguration, DeviceConfigurationReport, DeviceConfigurationDiff,
     FirmwareImage, DeviceManagementSettings, DeviceHealth, ConfigTemplate,
-    DeviceAuditLog, WebhookConfiguration
+    DeviceAuditLog, WebhookConfiguration, DeviceGameRealtimeBinding,
 )
 from kiosk.models import KioskDevice, KioskPlaylistEntry
 from django.urls import reverse
@@ -1790,12 +1790,57 @@ LEAFLET_ASSETS = {
 
 class DeviceConfigurationForm(forms.ModelForm):
     """Form for DeviceConfiguration with custom wheel size widget."""
+
+    mqtt_distance_enabled = forms.BooleanField(
+        required=False,
+        label=_("MQTT Distanz-Uplink"),
+        help_text=_(
+            "Wenn aktiv, sendet das Gerät Distanz per MQTT; Ack und Velos kommen "
+            "ebenfalls per MQTT. Aus = HTTP wie bisher. Config, Heartbeat und "
+            "Firmware bleiben HTTPS."
+        ),
+    )
+
     class Meta:
         model = DeviceConfiguration
-        fields = '__all__'
+        exclude = (
+            'distance_uplink_transport',
+            'velos_downlink_transport',
+        )
         widgets = {
             'wheel_size': WheelSizeWidget(),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        mqtt = DeviceConfiguration.TransportProtocol.MQTT
+        if self.instance and getattr(self.instance, "distance_uplink_transport", None):
+            self.fields["mqtt_distance_enabled"].initial = (
+                self.instance.distance_uplink_transport == mqtt
+            )
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        mqtt = DeviceConfiguration.TransportProtocol.MQTT
+        http = DeviceConfiguration.TransportProtocol.HTTP
+        proto = mqtt if self.cleaned_data.get("mqtt_distance_enabled") else http
+        instance.distance_uplink_transport = proto
+        instance.velos_downlink_transport = proto
+        if commit:
+            instance.save()
+        return instance
+
+def _fieldsets_without_fields(fieldsets, exclude_names: set):
+    """Remove named fields from admin fieldsets (for permission-gated readonly blocks)."""
+    cleaned = []
+    for title, options in fieldsets:
+        opts = dict(options)
+        fields = opts.get("fields")
+        if fields:
+            opts["fields"] = tuple(f for f in fields if f not in exclude_names)
+        cleaned.append((title, opts))
+    return cleaned
+
 
 class DeviceConfigurationInline(admin.StackedInline):
     """Inline configuration for Device."""
@@ -1804,6 +1849,10 @@ class DeviceConfigurationInline(admin.StackedInline):
     extra = 0
     max_num = 1
     can_delete = False
+    exclude = (
+        'distance_uplink_transport',
+        'velos_downlink_transport',
+    )
     fieldsets = (
         (_("API-Key-Verwaltung"), {
             'fields': ('api_key_status_display', 'device_specific_api_key', 'api_key_rotation_enabled', 'api_key_rotation_interval_days', 'api_key_last_rotated', 'generate_api_key_button', 'test_rotation_button'),
@@ -1815,6 +1864,19 @@ class DeviceConfigurationInline(admin.StackedInline):
         }),
         (_("Kommunikation"), {
             'fields': ('send_interval_seconds', 'server_url')
+        }),
+        (_("MQTT (Phase 5)"), {
+            'fields': (
+                'mqtt_distance_enabled',
+                'game_realtime_enabled',
+                'game_realtime_profile',
+                'mqtt_status_display',
+            ),
+            'description': _(
+                "HTTP bleibt Standard für Config, Firmware und Heartbeat. "
+                "MQTT Distanz-Uplink nutzt denselben Kanal für Ack und Velos. "
+                "Spiel-Echtzeit (Motion) ist unabhängig."
+            ),
         }),
         (_("WLAN-Einstellungen"), {
             'fields': ('wifi_ssid', 'wifi_password'),
@@ -1835,7 +1897,7 @@ class DeviceConfigurationInline(admin.StackedInline):
             'fields': ('assigned_firmware', 'last_synced_at')
         }),
     )
-    readonly_fields = ('last_synced_at', 'api_key_status_display', 'api_key_last_rotated', 'generate_api_key_button', 'test_rotation_button', 'force_rotation_button', 'reported_device_name_display', 'fkm_factor_preview')
+    readonly_fields = ('last_synced_at', 'api_key_status_display', 'api_key_last_rotated', 'generate_api_key_button', 'test_rotation_button', 'force_rotation_button', 'reported_device_name_display', 'fkm_factor_preview', 'mqtt_status_display')
     
     def fkm_factor_preview(self, obj):
         if obj and obj.wheel_size:
@@ -1949,6 +2011,25 @@ class DeviceConfigurationInline(admin.StackedInline):
             return _("Noch nicht vom Gerät gemeldet")
         return "-"
     reported_device_name_display.short_description = _("Gerätename (vom Gerät gemeldet)")
+
+    def mqtt_status_display(self, obj):
+        from iot.mqtt_admin_display import render_mqtt_status_display
+
+        return render_mqtt_status_display(obj)
+
+    mqtt_status_display.short_description = _("MQTT-Diagnose")
+
+    def get_fieldsets(self, request, obj=None):
+        fieldsets = super().get_fieldsets(request, obj)
+        if request.user.has_perm("iot.view_mqtt_diagnostics"):
+            return fieldsets
+        return _fieldsets_without_fields(fieldsets, {"mqtt_status_display"})
+    
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if not request.user.has_perm("iot.view_mqtt_diagnostics"):
+            fields = [f for f in fields if f != "mqtt_status_display"]
+        return fields
     
     def api_key_status_display(self, obj):
         """Display which API key is currently being used by this device."""
@@ -6323,6 +6404,7 @@ class KioskDeviceAdmin(RetryOnDbLockMixin, admin.ModelAdmin):
 # --- IOT MANAGEMENT ---
 @admin.register(Device)
 class DeviceAdmin(RetryOnDbLockMixin, BaseAdmin):
+    search_fields = ('name', 'display_name')
     list_display = (
         'display_name', 'name', 'group',
         'distance_total_display', 'distance_lifetime_display', 'config_status',
@@ -6480,6 +6562,14 @@ class DeviceConfigurationReportAdmin(admin.ModelAdmin):
             return mark_safe(f'<span style="color: red;">{count} Unterschiede</span>')
         return "0"
     diff_count.short_description = _("Offene Unterschiede")
+
+
+@admin.register(DeviceGameRealtimeBinding)
+class DeviceGameRealtimeBindingAdmin(admin.ModelAdmin):
+    list_display = ("device", "game_session_id", "is_active", "active_until", "created_at")
+    list_filter = ("is_active",)
+    search_fields = ("device__name", "game_session_id")
+    raw_id_fields = ("device",)
 
 
 @admin.register(DeviceConfigurationDiff)
@@ -7013,8 +7103,22 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
     """Standalone admin for DeviceConfiguration with API key generation."""
     
     form = DeviceConfigurationForm
-    readonly_fields = ('reported_device_name_display', 'api_key_status_display', 'api_key_last_rotated', 'generate_api_key_button', 'test_rotation_button', 'force_rotation_button', 'fkm_factor_preview')
-    exclude = ('apache_base64_auth_key', 'device_name')  # Remove deprecated Apache Base64 Auth Key field and device_name (use reported name instead)
+    readonly_fields = (
+        'reported_device_name_display',
+        'api_key_status_display',
+        'api_key_last_rotated',
+        'generate_api_key_button',
+        'test_rotation_button',
+        'force_rotation_button',
+        'fkm_factor_preview',
+        'mqtt_status_display',
+    )
+    exclude = (
+        'apache_base64_auth_key',
+        'device_name',
+        'distance_uplink_transport',
+        'velos_downlink_transport',
+    )
     
     fieldsets = (
         (_("API-Key-Verwaltung"), {
@@ -7027,6 +7131,19 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
         }),
         (_("Kommunikation"), {
             'fields': ('send_interval_seconds', 'server_url')
+        }),
+        (_("MQTT (Phase 5)"), {
+            'fields': (
+                'mqtt_distance_enabled',
+                'game_realtime_enabled',
+                'game_realtime_profile',
+                'mqtt_status_display',
+            ),
+            'description': _(
+                "HTTP bleibt Standard für Config, Firmware und Heartbeat. "
+                "MQTT Distanz-Uplink nutzt denselben Kanal für Ack und Velos. "
+                "Spiel-Echtzeit (Motion) ist unabhängig."
+            ),
         }),
         (_("WLAN-Einstellungen"), {
             'fields': ('wifi_ssid', 'wifi_password'),
@@ -7057,6 +7174,25 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
             return _("Noch nicht vom Gerät gemeldet")
         return "-"
     reported_device_name_display.short_description = _("Gerätename (vom Gerät gemeldet)")
+
+    def mqtt_status_display(self, obj):
+        from iot.mqtt_admin_display import render_mqtt_status_display
+
+        return render_mqtt_status_display(obj)
+
+    mqtt_status_display.short_description = _("MQTT-Diagnose")
+
+    def get_fieldsets(self, request, obj=None):
+        fieldsets = super().get_fieldsets(request, obj)
+        if request.user.has_perm("iot.view_mqtt_diagnostics"):
+            return fieldsets
+        return _fieldsets_without_fields(fieldsets, {"mqtt_status_display"})
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if not request.user.has_perm("iot.view_mqtt_diagnostics"):
+            fields = [f for f in fields if f != "mqtt_status_display"]
+        return fields
     
     def fkm_factor_preview(self, obj):
         if obj and obj.wheel_size:
@@ -7723,6 +7859,26 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
             app_dict['api']['models'],
             trailing_custom=trailing,
         )
+
+    if request.user.has_perm("iot.view_mqtt_diagnostics"):
+        mqtt_diag_menu = {
+            "name": _("MQTT-Diagnose"),
+            "object_name": "MQTT Diagnostics",
+            "perms": {"add": False, "change": False, "delete": False, "view": True},
+            "admin_url": reverse("admin:iot_mqtt_diagnostics"),
+            "add_url": None,
+            "view_only": True,
+        }
+        if "iot" in app_dict:
+            app_dict["iot"]["models"].insert(0, mqtt_diag_menu)
+        else:
+            app_dict["iot"] = {
+                "name": _("IoT Management"),
+                "app_label": "iot",
+                "app_url": reverse("admin:iot_mqtt_diagnostics"),
+                "has_module_perms": True,
+                "models": [mqtt_diag_menu],
+            }
     
     # Keep Eventboard app in menu (will be reordered below)
     
@@ -8973,6 +9129,7 @@ class YearEndSnapshotDetailAdmin(admin.ModelAdmin):
 # Register analytics, log file viewer, server control, and deployment URLs with the admin site
 from mgmt.log_file_viewer import log_file_list, log_file_viewer, log_file_api
 from mgmt.server_control import server_control, server_action, server_metrics_api, server_health_api
+from iot.mqtt_diagnostics_views import mqtt_diagnostics_overview
 from mgmt.views_deployment import backup_control, create_backup, download_backup, delete_backup
 from mgmt.maintenance_control import maintenance_control, maintenance_action
 from minecraft.admin_views import (
@@ -9082,6 +9239,7 @@ def get_urls_with_custom_views():
         path('server/action/<str:action>/', admin.site.admin_view(server_action), name='mgmt_server_action'),
         path('server/metrics/', admin.site.admin_view(server_metrics_api), name='mgmt_server_metrics_api'),
         path('server/health/', admin.site.admin_view(server_health_api), name='mgmt_server_health_api'),
+        path('iot/mqtt-diagnostics/', admin.site.admin_view(mqtt_diagnostics_overview), name='iot_mqtt_diagnostics'),
         # Backup URLs
         path('backup/', admin.site.admin_view(backup_control), name='mgmt_backup_control'),
         path('backup/create/', admin.site.admin_view(create_backup), name='mgmt_backup_create'),

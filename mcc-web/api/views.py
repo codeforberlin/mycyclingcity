@@ -480,14 +480,6 @@ def update_data(request):
     
     api_key_header = request.headers.get('X-Api-Key')
     logger.debug(f"[update_data] API Key received: {api_key_header[:10] + '...' if api_key_header and len(api_key_header) > 10 else api_key_header}")
-    
-    # Validate API key (global or device-specific)
-    # Note: We validate the key first, but device_id is extracted from JSON body later
-    # So we do a basic validation here and full device validation after parsing JSON
-    is_valid, device_from_initial_key = validate_api_key(api_key_header)
-    if not is_valid:
-        logger.warning(f"[update_data] Invalid API key - API key validation failed (API key logged in validate_api_key)")
-        return JsonResponse({"error": _("Ungültiger API-Key")}, status=403)
 
     # Handle JSON POST requests
     try:
@@ -513,112 +505,14 @@ def update_data(request):
     except Exception as e:
         logger.error(f"[update_data] Data processing error: {str(e)}", exc_info=True)
         return JsonResponse({"error": _("Datenfehler"), "details": str(e)}, status=400)
-    
-    id_tag = data.get('id_tag')
-    device_id = data.get('device_id')
-    distance_delta = Decimal(str(data.get('distance', 0)))
-    
-    logger.debug(f"[update_data] Extracted values - id_tag: {id_tag}, device_id: {device_id}, distance: {distance_delta}")
-    
-    if not id_tag:
-        logger.warning(f"[update_data] Missing id_tag in request data")
-        return JsonResponse({"error": _("id_tag fehlt")}, status=400)
-    if not device_id:
-        logger.warning(f"[update_data] Missing device_id in request data")
-        return JsonResponse({"error": _("device_id fehlt")}, status=400)
-    
-    # Validate API key with device_id (now that we have it from JSON body)
-    # This ensures device-specific API keys match the device_id in the request
-    is_valid, device_from_key, config = validate_device_api_key(request, device_id)
-    if not is_valid:
-        logger.warning(f"[update_data] Invalid API key for device {device_id} - API key validation failed (API key logged in validate_device_api_key)")
-        return JsonResponse({"error": _("Ungültiger API-Key")}, status=403)
-    
-    try:
-        cyclist_obj = Cyclist.objects.get(id_tag__iexact=id_tag)
-        logger.debug(f"[update_data] Found cyclist: {cyclist_obj.id_tag} (ID: {cyclist_obj.pk})")
-    except Cyclist.DoesNotExist:
-        logger.warning(f"[update_data] Cyclist not found: id_tag={id_tag}")
-        return JsonResponse({"error": _("Radler nicht gefunden"), "id_tag": id_tag}, status=404)
-    
-    try:
-        device_obj = Device.objects.get(name__iexact=device_id)
-        logger.debug(f"[update_data] Found device: {device_obj.name} (ID: {device_obj.pk})")
-    except Device.DoesNotExist:
-        logger.warning(f"[update_data] Device not found: device_id={device_id}")
-        return JsonResponse({"error": _("Gerät nicht gefunden"), "device_id": device_id}, status=404)
-    
-    # If device was found via API key, verify it matches the device_id from JSON
-    if device_from_key and device_from_key.name != device_id:
-        logger.warning(f"[update_data] Device ID mismatch: API key belongs to {device_from_key.name}, but request is for {device_id}")
-        return JsonResponse({"error": _("API-Key gehört zu einem anderen Gerät")}, status=403)
 
-    # Check if kilometer collection is enabled for cyclist and device
-    if not cyclist_obj.is_km_collection_enabled:
-        logger.info(f"[update_data] Kilometer collection disabled for cyclist: {cyclist_obj.id_tag} (ID: {cyclist_obj.pk})")
-        from api.services.device_display import (
-            build_device_display_api_payload,
-            get_active_session_for_device,
-            handle_boot_reason,
-        )
-        handle_boot_reason(device_obj, data.get('boot_reason'))
-        payload = {
-            "success": False,
-            "message": _("Kilometer-Erfassung für diesen Radler ist deaktiviert"),
-            "skipped": True,
-        }
-        payload.update(
-            build_device_display_api_payload(
-                device_obj,
-                get_active_session_for_device(device_obj),
-            )
-        )
-        return JsonResponse(payload, status=200)
-    
-    if not device_obj.is_km_collection_enabled:
-        logger.info(f"[update_data] Kilometer collection disabled for device: {device_obj.name} (ID: {device_obj.pk})")
-        from api.services.device_display import (
-            build_device_display_api_payload,
-            get_active_session_for_device,
-            handle_boot_reason,
-        )
-        handle_boot_reason(device_obj, data.get('boot_reason'))
-        payload = {
-            "success": False,
-            "message": _("Kilometer-Erfassung für dieses Gerät ist deaktiviert"),
-            "skipped": True,
-        }
-        payload.update(
-            build_device_display_api_payload(
-                device_obj,
-                get_active_session_for_device(device_obj),
-            )
-        )
-        return JsonResponse(payload, status=200)
+    from api.services.device_distance_update import process_distance_update_payload
 
-    from api.services.device_display import handle_boot_reason
-    handle_boot_reason(device_obj, data.get('boot_reason'))
-
-    # Process the update with retry mechanism for database locks
-    try:
-        return _process_update_with_retry(cyclist_obj, device_obj, distance_delta, id_tag, device_id)
-    except OperationalError as e:
-        # If all retries failed, return a 503 Service Unavailable response
-        error_str = str(e).lower()
-        if 'database is locked' in error_str or 'locked' in error_str:
-            logger.error(
-                f"[update_data] Database locked after all retries for id_tag: {id_tag}, "
-                f"device_id: {device_id}. Request could not be processed."
-            )
-            return JsonResponse({
-                "error": _("Datenbank temporär nicht verfügbar"),
-                "message": _("Bitte versuchen Sie es später erneut"),
-                "retry_after": 5
-            }, status=503)
-        else:
-            # Other OperationalError, re-raise as 500
-            logger.error(f"[update_data] Database error: {e}", exc_info=True)
-            raise
+    status_code, payload = process_distance_update_payload(
+        api_key=api_key_header,
+        data=data,
+    )
+    return JsonResponse(payload, status=status_code)
 
 
 @retry_on_db_lock(max_retries=10, base_delay=0.05, max_delay=5.0)
@@ -858,7 +752,7 @@ def _process_update_with_retry(cyclist_obj, device_obj, distance_delta, id_tag, 
         )
     except CyclistDeviceCurrentMileage.DoesNotExist:
         response_payload.update(build_device_display_api_payload(device_obj))
-    return JsonResponse(response_payload)
+    return response_payload
 
 def get_mapped_minecraft_players(request):
     """Returns the complete player mapping structure."""

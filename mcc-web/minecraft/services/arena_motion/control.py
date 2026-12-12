@@ -551,7 +551,10 @@ def _reset_arena_device_sessions_for_start(
     Analogous to MCC Game round start: unlock OLED and end device sessions
     so session-km / Velos begin at zero for the next pulses.
     """
-    from api.services.device_display import unlock_devices_by_names
+    from api.services.device_display import (
+        push_display_to_named_devices,
+        unlock_devices_by_names,
+    )
     from api.services.device_session import end_game_round_device_sessions
     from minecraft.models import MinecraftArenaMotionSettings
 
@@ -559,13 +562,12 @@ def _reset_arena_device_sessions_for_start(
     if not mapping:
         return
 
-    unlock_devices_by_names(mapping.keys(), reason="arena_race_start")
-
     settings_obj = MinecraftArenaMotionSettings.get_solo()
-    if not settings_obj.end_device_sessions_on_race_start:
-        return
+    if settings_obj.end_device_sessions_on_race_start:
+        end_game_round_device_sessions(mapping, reason="arena_race_start")
 
-    end_game_round_device_sessions(mapping, reason="arena_race_start")
+    unlock_devices_by_names(mapping.keys(), reason="arena_race_start")
+    push_display_to_named_devices(mapping.keys())
 
 
 def update_sim_rates(raw_rates: list[dict[str, Any]]) -> dict[str, Any]:

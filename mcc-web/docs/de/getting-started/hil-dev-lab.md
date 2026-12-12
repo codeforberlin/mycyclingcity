@@ -38,7 +38,7 @@ Das OLED zeigt kurz **„WLAN verbunden“**, danach oft **„keine Verbindung�
 |--------|-------------------|
 | 1 | Hotspot: `nmcli device status` → `wlp9s0` **MCC-DEV-LAB**, IP **10.42.0.1** (Connection autoconnect ist ok) |
 | 2 | **`route_localnet`** (einmal pro Boot, sonst AP-Clients erreichen Docker nicht): `sudo sysctl -w net.ipv4.conf.wlp9s0.route_localnet=1` (auch in `setup_hil_host.sh` beim Hotspot-Start) |
-| 3 | **Docker-Stack** (wird nach manuellem `docker compose stop` **nicht** von `restart: unless-stopped` wieder hochgefahren): `cd /data/appl/mcc/mcc-web && MCC_DOCKER_HIL_OVERRIDE=1 ./scripts/mcc-docker.sh start` |
+| 3 | **Docker-Stack** inkl. `mosquitto` + `mqtt_ingest` (wird nach manuellem `docker compose stop` **nicht** von `restart: unless-stopped` wieder hochgefahren): `cd /data/appl/mcc/mcc-web && MCC_DOCKER_HIL_OVERRIDE=1 ./scripts/mcc-docker.sh start` — danach `./scripts/mcc-docker.sh manage sync_mqtt_broker_acl` |
 | 4 | API: `curl -s -o /dev/null -w '%{http_code}\n' http://10.42.0.1:8001/admin/login/` → **302** |
 | 5 | **Erst dann** ESP32 resetten (oder ~10 s Config-Timeout abwarten), damit er nicht gegen einen noch gestoppten Gunicorn sendet |
 

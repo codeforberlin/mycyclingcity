@@ -86,7 +86,10 @@ void setPendingBootReason(const char* reason);
 bool appendPendingBootReasonToJson(JsonObject doc);
 
 /**
- * @brief Apply server display Velos fields from API JSON (update_data / heartbeat).
+ * @brief Apply display_mode / session_epoch (and optional frozen Velos) from API JSON.
+ *
+ * Live OLED kilometres and Velos are computed locally; this path is for
+ * round-frozen lock and MQTT/HTTP acknowledgements.
  */
 bool applyDisplayVelosFromResponse(const String& response);
 

@@ -178,6 +178,44 @@ class DeviceConfiguration(models.Model):
         verbose_name=_("Config-Abruf-Intervall (Sekunden)"),
         help_text=_("Intervall in Sekunden zum regelmäßigen Abrufen der Konfiguration vom Server. 0 = deaktiviert. Wird auch verwendet, wenn Deep Sleep deaktiviert ist.")
     )
+
+    class TransportProtocol(models.TextChoices):
+        HTTP = "http", _("HTTP (Standard)")
+        MQTT = "mqtt", _("MQTT")
+
+    class GameRealtimeProfile(models.TextChoices):
+        GENERIC = "generic", _("Generisch")
+        LUANTI_CART = "luanti_cart", _("Luanti Loren")
+        LUANTI_BIKE = "luanti_bike", _("Luanti Bike")
+
+    distance_uplink_transport = models.CharField(
+        max_length=8,
+        choices=TransportProtocol.choices,
+        default=TransportProtocol.HTTP,
+        verbose_name=_("Distanz-Uplink"),
+        help_text=_(
+            "HTTP (Standard) oder MQTT für Distanz. Bei MQTT kommen Ack und Velos "
+            "ebenfalls per MQTT."
+        ),
+    )
+    velos_downlink_transport = models.CharField(
+        max_length=8,
+        choices=TransportProtocol.choices,
+        default=TransportProtocol.HTTP,
+        verbose_name=_("Velos-Downlink"),
+        help_text=_("Intern: folgt Distanz-Uplink (MQTT-Ack/Push oder HTTP)."),
+    )
+    game_realtime_enabled = models.BooleanField(
+        default=False,
+        verbose_name=_("Spiel-Echtzeit (Motion)"),
+        help_text=_("Zusätzliche Motion-Telemetrie per MQTT (nur bei aktiver Game-Bindung)."),
+    )
+    game_realtime_profile = models.CharField(
+        max_length=32,
+        choices=GameRealtimeProfile.choices,
+        default=GameRealtimeProfile.GENERIC,
+        verbose_name=_("Spiel-Echtzeit-Profil"),
+    )
     
     request_config_comparison = models.BooleanField(
         default=False,
@@ -318,15 +356,8 @@ class DeviceConfiguration(models.Model):
         return f"{_('Configuration for')} {self.device.name}"
     
     def save(self, *args, **kwargs):
-        """Override save to handle automatic API key assignment.
-        
-        Note: We do NOT set device_specific_api_key to the IoT Shared Key here because
-        device_specific_api_key is unique=True and the Shared Key should be usable by multiple devices.
-        Instead, we leave device_specific_api_key empty, and validate_device_api_key() will
-        check the IoT Shared Key when device_specific_api_key is empty.
-        
-        This method is kept for potential future use (e.g., logging or other initialization).
-        """
+        """Keep Velos downlink on the same transport as distance uplink."""
+        self.velos_downlink_transport = self.distance_uplink_transport
         super().save(*args, **kwargs)
     
     def generate_api_key(self) -> str:
@@ -380,9 +411,52 @@ class DeviceConfiguration(models.Model):
         
         return False
     
+    def mqtt_requires_device_key(self) -> bool:
+        return (
+            self.distance_uplink_transport == self.TransportProtocol.MQTT
+            or self.velos_downlink_transport == self.TransportProtocol.MQTT
+            or self.game_realtime_enabled
+        )
+
+    def mqtt_client_config_block(self) -> dict:
+        """Broker credentials and topics for config/fetch (HTTPS only)."""
+        if not self.mqtt_requires_device_key():
+            return {}
+        if not self.device_specific_api_key:
+            return {
+                "mqtt_setup_required": True,
+                "mqtt_setup_message": "device_specific_api_key required for MQTT",
+            }
+        from django.conf import settings
+
+        device_name = self.device.name
+        prefix = getattr(settings, "MQTT_TOPIC_PREFIX", "mcc/device")
+        base = f"{prefix}/{device_name}"
+        block = {
+            "distance_uplink_transport": self.distance_uplink_transport,
+            "velos_downlink_transport": self.distance_uplink_transport,
+            "game_realtime_enabled": self.game_realtime_enabled,
+            "game_realtime_profile": self.game_realtime_profile,
+            "mqtt_broker_host": settings.MQTT_CLIENT_HOST,
+            "mqtt_broker_port": settings.MQTT_CLIENT_PORT,
+            "mqtt_username": device_name,
+            "mqtt_password": self.device_specific_api_key,
+            "mqtt_topic_distance": f"{base}/distance",
+            "mqtt_topic_distance_ack": f"{base}/distance/ack",
+            "mqtt_topic_velos": f"{base}/velos",
+            "mqtt_topic_motion": f"{base}/motion",
+            "motion_schema_version": 1,
+        }
+        binding = DeviceGameRealtimeBinding.objects.filter(
+            device=self.device, is_active=True
+        ).first()
+        if binding and binding.is_currently_active():
+            block["game_session_id"] = binding.game_session_id
+        return block
+
     def to_dict(self) -> dict:
         """Convert configuration to dictionary for JSON serialization."""
-        return {
+        payload = {
             # Note: device_name is NOT included - it's only configurable via device WebGUI
             # This ensures the device can always send data even if server config is missing
             'default_id_tag': self.default_id_tag or '',
@@ -401,6 +475,8 @@ class DeviceConfiguration(models.Model):
             'device_api_key': self.device_specific_api_key or '',
             'config_fetch_interval_seconds': self.config_fetch_interval_seconds,
         }
+        payload.update(self.mqtt_client_config_block())
+        return payload
     
     def get_reported_device_name(self) -> str:
         """
@@ -423,6 +499,46 @@ class DeviceConfiguration(models.Model):
         except Exception:
             pass
         return ''
+
+
+class DeviceGameRealtimeBinding(models.Model):
+    """Active game session for motion MQTT (server-side gate for ingest)."""
+
+    device = models.ForeignKey(
+        Device,
+        on_delete=models.CASCADE,
+        related_name="game_realtime_bindings",
+        verbose_name=_("Gerät"),
+    )
+    game_session_id = models.CharField(
+        max_length=128,
+        verbose_name=_("Spiel-Session-ID"),
+    )
+    is_active = models.BooleanField(default=True, verbose_name=_("Aktiv"))
+    active_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name=_("Aktiv bis"),
+        help_text=_("Leer = keine automatische Ablaufzeit."),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("Spiel-Echtzeit-Bindung")
+        verbose_name_plural = _("Spiel-Echtzeit-Bindungen")
+        indexes = [
+            models.Index(fields=["device", "is_active"]),
+        ]
+
+    def is_currently_active(self) -> bool:
+        if not self.is_active:
+            return False
+        if self.active_until and timezone.now() > self.active_until:
+            return False
+        return True
+
+    def __str__(self) -> str:
+        return f"{self.device.name} → {self.game_session_id}"
 
 
 class DeviceConfigurationReport(models.Model):
@@ -657,7 +773,10 @@ class DeviceManagementSettings(models.Model):
     class Meta:
         verbose_name = _("Geräteverwaltungs-Einstellungen")
         verbose_name_plural = _("Geräteverwaltungs-Einstellungen")
-    
+        permissions = [
+            ("view_mqtt_diagnostics", _("MQTT-Diagnose anzeigen")),
+        ]
+
     def __str__(self):
         enabled = _("Enabled") if self.email_notifications_enabled else _("Disabled")
         return f"{_('Geräteverwaltungs-Einstellungen')} ({enabled})"

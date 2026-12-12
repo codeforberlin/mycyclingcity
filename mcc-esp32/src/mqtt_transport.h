@@ -1,0 +1,36 @@
+/* Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#ifndef MQTT_TRANSPORT_H
+#define MQTT_TRANSPORT_H
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+
+extern String distanceUplinkTransport;
+extern String velosDownlinkTransport;
+extern bool gameRealtimeEnabled;
+extern String mqttBrokerHost;
+extern uint16_t mqttBrokerPort;
+extern String mqttUsername;
+extern String mqttPassword;
+extern String mqttTopicDistance;
+extern String mqttTopicDistanceAck;
+extern String mqttTopicVelos;
+extern String mqttTopicMotion;
+extern String gameSessionId;
+extern uint32_t mqttDistanceSeq;
+
+void applyMqttConfigFromServer(JsonObject config);
+void loadMqttSettingsFromNvs();
+bool mqttTransportWanted();
+bool mqttEnsureConnected();
+void mqttLoop();
+int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled);
+void publishMotionTelemetry(float speedKmh, bool debugEnabled);
+bool distanceUplinkUsesMqtt();
+bool velosDownlinkUsesMqtt();
+bool mqttIsConnected();
+
+#endif

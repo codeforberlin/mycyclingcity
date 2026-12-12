@@ -1,0 +1,301 @@
+/* Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include "mqtt_transport.h"
+#include "device_management.h"
+#include <PubSubClient.h>
+#include <WiFi.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+
+String distanceUplinkTransport = "http";
+String velosDownlinkTransport = "http";
+bool gameRealtimeEnabled = false;
+String mqttBrokerHost = "";
+uint16_t mqttBrokerPort = 1883;
+String mqttUsername = "";
+String mqttPassword = "";
+String mqttTopicDistance = "";
+String mqttTopicDistanceAck = "";
+String mqttTopicVelos = "";
+String mqttTopicMotion = "";
+String gameSessionId = "";
+uint32_t mqttDistanceSeq = 0;
+static uint32_t mqttBootId = 0;
+
+static WiFiClient mqttWifiClient;
+static PubSubClient mqttClient(mqttWifiClient);
+static unsigned long lastMotionPublishMs = 0;
+static const unsigned long MOTION_INTERVAL_MS = 200;
+
+extern bool debugEnabled;
+
+static void mqttSubscribeDownlinkTopics() {
+  if (mqttTopicDistanceAck.length() > 0) {
+    mqttClient.subscribe(mqttTopicDistanceAck.c_str(), 1);
+    if (debugEnabled) {
+      Serial.printf("DEBUG: MQTT subscribe ack topic=%s\n", mqttTopicDistanceAck.c_str());
+    }
+  }
+  if (velosDownlinkTransport == "mqtt" && mqttTopicVelos.length() > 0) {
+    mqttClient.subscribe(mqttTopicVelos.c_str(), 1);
+    if (debugEnabled) {
+      Serial.printf("DEBUG: MQTT subscribe velos topic=%s\n", mqttTopicVelos.c_str());
+    }
+  }
+}
+
+static void mqttReconnectAndSubscribe() {
+  if (!mqttTransportWanted()) {
+    if (mqttClient.connected()) {
+      mqttClient.disconnect();
+    }
+    return;
+  }
+  if (mqttClient.connected()) {
+    mqttClient.disconnect();
+  }
+  mqttEnsureConnected();
+}
+
+static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+  String message;
+  message.reserve(length + 1);
+  for (unsigned int i = 0; i < length; i++) {
+    message += (char)payload[i];
+  }
+  String topicStr = String(topic);
+  if (debugEnabled) {
+    Serial.printf("DEBUG: MQTT rx topic=%s len=%u\n", topicStr.c_str(), length);
+  }
+  if (topicStr == mqttTopicDistanceAck || topicStr == mqttTopicVelos) {
+    applyDisplayVelosFromResponse(message);
+  }
+}
+
+void loadMqttSettingsFromNvs() {
+  Preferences preferences;
+  preferences.begin("config", true);
+  distanceUplinkTransport = preferences.getString("dist_uplink", "http");
+  velosDownlinkTransport = preferences.getString("velos_down", "http");
+  gameRealtimeEnabled = preferences.getBool("game_rt", false);
+  mqttBrokerHost = preferences.getString("mqtt_host", "");
+  mqttBrokerPort = (uint16_t)preferences.getUInt("mqtt_port", 1883);
+  mqttUsername = preferences.getString("mqtt_user", "");
+  mqttPassword = preferences.getString("mqtt_pass", "");
+  mqttTopicDistance = preferences.getString("mqtt_t_dist", "");
+  mqttTopicDistanceAck = preferences.getString("mqtt_t_dack", "");
+  mqttTopicVelos = preferences.getString("mqtt_t_velos", "");
+  mqttTopicMotion = preferences.getString("mqtt_t_motion", "");
+  gameSessionId = preferences.getString("game_sess", "");
+  preferences.end();
+}
+
+void applyMqttConfigFromServer(JsonObject config) {
+  const String prevUplink = distanceUplinkTransport;
+  const String prevDownlink = velosDownlinkTransport;
+  const bool prevGameRt = gameRealtimeEnabled;
+  const String prevHost = mqttBrokerHost;
+  const uint16_t prevPort = mqttBrokerPort;
+  const String prevUser = mqttUsername;
+  const String prevPass = mqttPassword;
+  const String prevDist = mqttTopicDistance;
+  const String prevAck = mqttTopicDistanceAck;
+  const String prevVelos = mqttTopicVelos;
+  const String prevMotion = mqttTopicMotion;
+
+  Preferences preferences;
+  preferences.begin("config", false);
+
+  if (config.containsKey("distance_uplink_transport")) {
+    distanceUplinkTransport = config["distance_uplink_transport"].as<String>();
+    preferences.putString("dist_uplink", distanceUplinkTransport);
+  }
+  if (config.containsKey("velos_downlink_transport")) {
+    velosDownlinkTransport = config["velos_downlink_transport"].as<String>();
+    preferences.putString("velos_down", velosDownlinkTransport);
+  }
+  if (config.containsKey("game_realtime_enabled")) {
+    gameRealtimeEnabled = config["game_realtime_enabled"].as<bool>();
+    preferences.putBool("game_rt", gameRealtimeEnabled);
+  }
+  if (config.containsKey("mqtt_broker_host")) {
+    mqttBrokerHost = config["mqtt_broker_host"].as<String>();
+    preferences.putString("mqtt_host", mqttBrokerHost);
+  }
+  if (config.containsKey("mqtt_broker_port")) {
+    mqttBrokerPort = (uint16_t)config["mqtt_broker_port"].as<uint16_t>();
+    preferences.putUInt("mqtt_port", mqttBrokerPort);
+  }
+  if (config.containsKey("mqtt_username")) {
+    mqttUsername = config["mqtt_username"].as<String>();
+    preferences.putString("mqtt_user", mqttUsername);
+  }
+  if (config.containsKey("mqtt_password")) {
+    mqttPassword = config["mqtt_password"].as<String>();
+    preferences.putString("mqtt_pass", mqttPassword);
+  }
+  if (config.containsKey("mqtt_topic_distance")) {
+    mqttTopicDistance = config["mqtt_topic_distance"].as<String>();
+    preferences.putString("mqtt_t_dist", mqttTopicDistance);
+  }
+  if (config.containsKey("mqtt_topic_distance_ack")) {
+    mqttTopicDistanceAck = config["mqtt_topic_distance_ack"].as<String>();
+    preferences.putString("mqtt_t_dack", mqttTopicDistanceAck);
+  }
+  if (config.containsKey("mqtt_topic_velos")) {
+    mqttTopicVelos = config["mqtt_topic_velos"].as<String>();
+    preferences.putString("mqtt_t_velos", mqttTopicVelos);
+  }
+  if (config.containsKey("mqtt_topic_motion")) {
+    mqttTopicMotion = config["mqtt_topic_motion"].as<String>();
+    preferences.putString("mqtt_t_motion", mqttTopicMotion);
+  }
+  if (config.containsKey("game_session_id")) {
+    gameSessionId = config["game_session_id"].as<String>();
+    preferences.putString("game_sess", gameSessionId);
+  }
+  preferences.end();
+
+  const bool mqttChanged =
+      prevUplink != distanceUplinkTransport
+      || prevDownlink != velosDownlinkTransport
+      || prevGameRt != gameRealtimeEnabled
+      || prevHost != mqttBrokerHost
+      || prevPort != mqttBrokerPort
+      || prevUser != mqttUsername
+      || prevPass != mqttPassword
+      || prevDist != mqttTopicDistance
+      || prevAck != mqttTopicDistanceAck
+      || prevVelos != mqttTopicVelos
+      || prevMotion != mqttTopicMotion;
+  if (mqttChanged) {
+    if (debugEnabled) {
+      Serial.println("DEBUG: MQTT config changed, reconnecting");
+    }
+    mqttReconnectAndSubscribe();
+  }
+}
+
+bool mqttTransportWanted() {
+  return distanceUplinkTransport == "mqtt"
+      || velosDownlinkTransport == "mqtt"
+      || gameRealtimeEnabled;
+}
+
+bool distanceUplinkUsesMqtt() {
+  return distanceUplinkTransport == "mqtt";
+}
+
+bool velosDownlinkUsesMqtt() {
+  return velosDownlinkTransport == "mqtt";
+}
+
+bool mqttIsConnected() {
+  return mqttClient.connected();
+}
+
+bool mqttEnsureConnected() {
+  if (!mqttTransportWanted() || WiFi.status() != WL_CONNECTED) {
+    return false;
+  }
+  if (mqttBrokerHost.length() == 0 || mqttTopicDistance.length() == 0) {
+    return false;
+  }
+  if (mqttClient.connected()) {
+    return true;
+  }
+  mqttClient.setServer(mqttBrokerHost.c_str(), mqttBrokerPort);
+  mqttClient.setCallback(onMqttMessage);
+  mqttClient.setBufferSize(512);
+  String clientId = "mcc-" + mqttUsername;
+  bool ok = mqttClient.connect(
+      clientId.c_str(),
+      mqttUsername.c_str(),
+      mqttPassword.c_str());
+  if (!ok) {
+    return false;
+  }
+  mqttSubscribeDownlinkTopics();
+  return true;
+}
+
+void mqttLoop() {
+  if (mqttClient.connected()) {
+    mqttClient.loop();
+  } else if (mqttTransportWanted()) {
+    mqttEnsureConnected();
+  }
+}
+
+int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled) {
+  if (!mqttEnsureConnected()) {
+    return -1;
+  }
+  StaticJsonDocument<384> doc;
+  DeserializationError err = deserializeJson(doc, jsonPayload);
+  if (err) {
+    return -2;
+  }
+  mqttDistanceSeq++;
+  if (mqttBootId == 0) {
+    mqttBootId = static_cast<uint32_t>(esp_random());
+    if (mqttBootId == 0) {
+      mqttBootId = 1;
+    }
+  }
+  doc["seq"] = mqttDistanceSeq;
+  doc["boot_id"] = mqttBootId;
+  String payload;
+  serializeJson(doc, payload);
+
+  bool published = mqttClient.publish(
+      mqttTopicDistance.c_str(),
+      payload.c_str(),
+      false);
+  if (debugEnabled) {
+    Serial.printf("DEBUG: MQTT publish distance topic=%s seq=%lu boot_id=%lu\n",
+                  mqttTopicDistance.c_str(),
+                  (unsigned long)mqttDistanceSeq,
+                  (unsigned long)mqttBootId);
+  }
+  if (!published) {
+    return -3;
+  }
+  unsigned long start = millis();
+  while (millis() - start < 2000) {
+    mqttClient.loop();
+    delay(5);
+  }
+  return 200;
+}
+
+void publishMotionTelemetry(float speedKmh, bool debugEnabled) {
+  if (!gameRealtimeEnabled || gameSessionId.length() == 0) {
+    return;
+  }
+  unsigned long now = millis();
+  if (now - lastMotionPublishMs < MOTION_INTERVAL_MS) {
+    return;
+  }
+  lastMotionPublishMs = now;
+  if (!mqttEnsureConnected()) {
+    return;
+  }
+  float speedMps = speedKmh / 3.6f;
+  StaticJsonDocument<256> doc;
+  doc["schema_version"] = 1;
+  doc["device_id"] = mqttUsername;
+  doc["game_session_id"] = gameSessionId;
+  doc["seq"] = mqttDistanceSeq;
+  doc["device_ts_ms"] = (uint64_t)now;
+  doc["speed_mps"] = speedMps;
+  doc["steering_deg"] = 0;
+  String payload;
+  serializeJson(doc, payload);
+  mqttClient.publish(mqttTopicMotion.c_str(), payload.c_str(), false);
+  if (debugEnabled) {
+    Serial.println("DEBUG: MQTT motion published");
+  }
+}

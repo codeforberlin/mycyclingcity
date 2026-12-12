@@ -73,9 +73,10 @@ def end_game_round_device_sessions(
     reason: str = 'game_round_start',
 ) -> EndSessionsResult:
     """
-    End sessions for game-configured cyclists.
+    End sessions on game-assigned devices, then remaining configured cyclists.
 
-    Standalone cyclists (active on device but not in assignments) are left untouched.
+    Whoever is currently tagged on an assigned box (RFID or default) is reset
+    with the round; configured cyclists on other devices are ended as well.
     """
     result = EndSessionsResult()
     if not device_assignments:
@@ -84,31 +85,17 @@ def end_game_round_device_sessions(
     game_user_ids = set(device_assignments.values())
     ended_ids: set[int] = set()
 
-    for device_name, configured_user_id in device_assignments.items():
+    for device_name in device_assignments:
         try:
-            device = Device.objects.get(name=device_name)
+            device = Device.objects.get(name__iexact=device_name)
         except Device.DoesNotExist:
             logger.warning("[device_session] Unknown device in assignments: %s", device_name)
             continue
 
-        active = (
-            CyclistDeviceCurrentMileage.objects.filter(device=device)
-            .select_related('cyclist')
-            .first()
-        )
-        if active and active.cyclist.user_id not in game_user_ids:
-            result.skipped_device_names.append(device_name)
-            logger.debug(
-                "[device_session] Skipping device %s — standalone cyclist %s has priority",
-                device_name,
-                active.cyclist.user_id,
-            )
-            continue
-
-        if active and active.cyclist.user_id == configured_user_id:
-            if end_cyclist_device_session(active.cyclist, reason=reason):
-                ended_ids.add(active.cyclist.id)
-                result.ended_cyclist_ids.append(active.cyclist.id)
+        ended = end_device_session_for_device(device, reason=reason)
+        if ended:
+            ended_ids.add(ended.id)
+            result.ended_cyclist_ids.append(ended.id)
 
     configured_cyclists = Cyclist.objects.filter(user_id__in=game_user_ids)
     for cyclist in configured_cyclists:

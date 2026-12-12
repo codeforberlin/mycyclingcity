@@ -7,6 +7,15 @@ services:
   web:
     ports:
       - "10.42.0.1:8001:8001"
+    environment:
+      MQTT_CLIENT_HOST: "10.42.0.1"
   asgi:
     ports:
       - "10.42.0.1:8002:8002"
+  mosquitto:
+    ports:
+      - "10.42.0.1:1883:1883"
+      - "127.0.0.1:1883:1883"
+  mqtt_ingest:
+    environment:
+      MQTT_CLIENT_HOST: "10.42.0.1"

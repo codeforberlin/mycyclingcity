@@ -37,4 +37,16 @@ void setupLed(bool enabled);
  */
 void updateLed(bool pulseDetected);
 
+/**
+ * @brief Turn on LED for a network send/uplink (distance, MQTT publish, etc.).
+ *
+ * Separate from pulse LED; keeps the indicator visible for at least ~80 ms.
+ */
+void ledSendActivityBegin();
+
+/**
+ * @brief End send LED pulse (respects minimum on-time from ledSendActivityBegin).
+ */
+void ledSendActivityEnd();
+
 #endif

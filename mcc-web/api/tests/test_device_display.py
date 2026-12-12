@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import json
+from unittest.mock import patch
+
 import pytest
 from decimal import Decimal
 from django.test import Client
@@ -45,6 +47,7 @@ class TestDeviceDisplayLock:
         assert payload['display_velos'] == expected_velos
         assert payload['display_velos_display'] == format_velos_de(expected_velos)
         assert payload['session_velos'] == expected_velos
+        assert payload['session_reset'] is False
 
     def test_build_payload_round_frozen(self):
         device = DeviceFactory()
@@ -55,6 +58,14 @@ class TestDeviceDisplayLock:
         assert payload['display_mode'] == DISPLAY_MODE_ROUND_FROZEN
         assert payload['display_velos'] == 142
         assert payload['display_velos_display'] == '142'
+        assert payload['session_reset'] is False
+
+    def test_build_payload_session_reset_when_no_live_session(self):
+        device = DeviceFactory()
+        payload = build_device_display_api_payload(device)
+        assert payload['display_mode'] == DISPLAY_MODE_LIVE
+        assert payload['session_reset'] is True
+        assert payload['display_velos'] == 0
 
     def test_boot_reason_unlocks_display(self, api_key):
         device = DeviceFactory()
@@ -125,3 +136,11 @@ class TestDeviceDisplayLock:
         assert unlock_device_display(device, reason='test') is True
         device.configuration.refresh_from_db()
         assert device.configuration.display_velos_locked is False
+
+    def test_unlock_pushes_display_when_already_live(self):
+        device = DeviceFactory()
+        with patch(
+            'api.services.device_display._push_velos_mqtt_if_enabled'
+        ) as push_mock:
+            assert unlock_device_display(device, reason='round_start') is False
+            push_mock.assert_called_once_with(device)

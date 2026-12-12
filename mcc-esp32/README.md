@@ -181,6 +181,39 @@ These are only used if NVS (Non-Volatile Storage) is empty.
 - Configurable test distance and interval
 - Overrides user ID tag with test identifier
 
+### OLED layout (128×64, `ENABLE_OLED`)
+
+During normal riding (`display_Data`), four text lines use font `u8g2_font_7x14_tf`:
+
+| Line (y) | Content |
+|----------|---------|
+| 1 (12) | **Operating mode** — distance uplink `HTTP` or `MQTT` (same as IoT Distanz-Uplink); see status legend |
+| 2 (28) | Rider short name, or `Tag: <id_tag>` if unassigned |
+| 3 (44) | `v: <speed>` left (max ~54 px), `km: <local km>` in the right band from x≈56 (fits `km: 123,45`); speed unit km/h omitted. km and v are always local (pulses / test ticks) |
+| 4 (60) | `Velos: <value>` live = max(local `calcVelos`, last server session Velos) so an ack of 16 replaces a local 15; `*` suffix when frozen server-side |
+
+**Status line 1 (first match wins; fullscreen error screens override this layout):**
+
+| Situation | Example |
+|-----------|---------|
+| Config AP active | `CONFIG` |
+| Test + MQTT distance uplink | `TEST MQTT` |
+| Test + HTTP | `TEST HTTP` |
+| Normal + MQTT | `TACHO MQTT` |
+| Normal + HTTP (default) | `TACHO HTTP` |
+| Future FTMS trainer (reserved) | `FTMS HTTP` / `FTMS MQTT` via `oledPulseSource`; later also compact extras e.g. `FTMS: %`, `FTMS: Watt` (BLE not implemented yet) |
+| Round frozen Velos | `… *` suffix on line 1; `Velos: … *` on line 4 |
+| Game realtime bound | `… GAME` appended when motion uplink is active |
+| Wi‑Fi down (riding UI still shown) | `WLAN: offline` |
+
+Kilometres and speed on line 3 start from local pulses (`totalDistance_mm`, `currentSpeed_kmh`) so the bike stays readable during outages. After a live distance ack/heartbeat, local km is raised to `session_km` when the server is ahead (e.g. after a session reset that zeroed the ESP while the same packet already opened a new session). Unsent local pulses remain if they are higher. Live Velos on line 4 are `max(local calcVelos, last server Velos)`. Frozen rounds show server Velos with `*`.
+
+**Session reset (game round start):** local counters are zeroed, then km is set from `session_km` in the same response when present. Triggers: `session_reset: true`, `session_km` drop/zero, `session_epoch` change, unlock (`round_frozen` → `live`), or heartbeat after the session ended.
+
+**HIL checklist (serial `debugEnabled=1`):** verify line 1 for HTTP vs MQTT admin setting, test mode, and 10 s config AP; confirm `OLED: status_line=…` and local km/Velos after pulses or test ticks. MQTT: `DEBUG: MQTT rx topic=…` after a distance publish when ack subscribe works. In **test mode** the OLED always uses the cycling layout (lines 3–4 with `v:` / `km:` / `Velos:`), including without pedaling and **without Wi‑Fi** (simulated km accumulate locally; uplink only when connected).
+
+Implementation: `src/oled_status.cpp` / `oled_status.h`.
+
 ## API Endpoints
 
 The firmware communicates with the backend server via:

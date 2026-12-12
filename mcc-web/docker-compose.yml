@@ -43,6 +43,8 @@ services:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
       REDIS_URL: redis://redis:6379/0
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
       DB_CONN_MAX_AGE: "60"
       # Same data tree as host (staticfiles, media, logs) — see volume below
       MCC_DATA_DIR: /data/var/mcc
@@ -78,6 +80,42 @@ services:
     volumes:
       - /:/host
     command: ["sleep", "infinity"]
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    volumes:
+      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - /data/var/mcc/mosquitto:/mosquitto/config/credentials
+    ports:
+      - "127.0.0.1:1883:1883"
+    restart: unless-stopped
+
+  mqtt_ingest:
+    build: .
+    user: "${MCC_CONTAINER_UID:-0}:${MCC_CONTAINER_GID:-0}"
+    command: ["python", "manage.py", "run_mqtt_ingest"]
+    env_file:
+      - ${MCC_DOTENV_PATH:-.env}
+    environment:
+      DB_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
+      MCC_DATA_DIR: /data/var/mcc
+      MCC_APP_DIR: /data/appl/mcc
+    volumes:
+      - .:/app
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/var/mcc:/data/var/mcc
+    depends_on:
+      mosquitto:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   asgi:

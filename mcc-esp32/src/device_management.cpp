@@ -7,12 +7,15 @@
  */
 
 #include "device_management.h"
+#include "mqtt_transport.h"
+#include "oled_status.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Update.h>
 #include <Preferences.h>
 #include <cmath>
+#include <cstdlib>
 
 static String pendingBootReason;
 
@@ -49,6 +52,9 @@ extern char displayedSessionVelosStr[16];
 extern String sessionEpoch;
 extern bool hasSessionVelosFromServer;
 extern bool oledVelosNeedsRefresh;
+extern float lastServerSessionKm;
+extern float totalDistance_mm;
+extern void resetDistanceCounters();
 extern float testDistance;
 extern bool apiKeyErrorActive;  // Track if API key error is active
 extern unsigned int testInterval_sec;
@@ -527,11 +533,12 @@ bool fetchDeviceConfig() {
                     if (config.containsKey("test_mode")) {
                         bool newTest = config["test_mode"].as<bool>();
                         if (debugEnabled) {
-                            Serial.printf("DEBUG: [Config Update] test_mode from server: %s, current: %s\n", newTest ? "true" : "false", testActive ? "true" : "false");
+                            Serial.printf(
+                                "DEBUG: [Config Update] test_mode from server: %s, current: %s\n",
+                                newTest ? "true" : "false",
+                                testActive ? "true" : "false");
                         }
                         if (newTest != testActive) {
-                            preferences.putBool("testModeEnabled", newTest);
-                            testActive = newTest;  // Update global variable immediately
                             configChanged = true;
                             if (debugEnabled) {
                                 Serial.printf("DEBUG: [Config Update] test_mode updated to: %s\n", newTest ? "true" : "false");
@@ -539,6 +546,8 @@ bool fetchDeviceConfig() {
                         } else if (debugEnabled) {
                             Serial.println("DEBUG: [Config Update] test_mode unchanged, no update needed");
                         }
+                        preferences.putBool("testModeEnabled", newTest);
+                        testActive = newTest;
                     }
                     
                     // Handle test_distance_km from server
@@ -668,6 +677,8 @@ bool fetchDeviceConfig() {
                     }
                     
                     // Handle config_fetch_interval_seconds from server
+                    applyMqttConfigFromServer(config);
+
                     if (config.containsKey("config_fetch_interval_seconds")) {
                         unsigned int newInterval = config["config_fetch_interval_seconds"].as<unsigned int>();
                         // Only update if server provides a real (non-zero) value
@@ -818,18 +829,15 @@ bool sendHeartbeat() {
                 Serial.println(response);
             }
             
-            StaticJsonDocument<512> responseDoc;
+            StaticJsonDocument<1536> responseDoc;
             DeserializationError error = deserializeJson(responseDoc, response);
-            
+            lastHeartbeatTime = millis();
+            preferences.putULong64("last_hb_time", lastHeartbeatTime);
+            applyDisplayVelosFromResponse(response);
             if (!error && responseDoc.containsKey("success")) {
                 success = responseDoc["success"].as<bool>();
-                
-                // Update last heartbeat time
-                lastHeartbeatTime = millis();
-                preferences.putULong64("last_hb_time", lastHeartbeatTime);
-
-                String responseJson = response;
-                applyDisplayVelosFromResponse(responseJson);
+            } else {
+                success = true;
             }
         } else {
             if (debugEnabled) {
@@ -1262,7 +1270,7 @@ bool applyDisplayVelosFromResponse(const String& response) {
         return false;
     }
 
-    StaticJsonDocument<512> responseDoc;
+    StaticJsonDocument<1536> responseDoc;
     DeserializationError error = deserializeJson(responseDoc, response);
     if (error) {
         if (debugEnabled) {
@@ -1271,47 +1279,112 @@ bool applyDisplayVelosFromResponse(const String& response) {
         return false;
     }
 
+    const OledDisplayMode previousMode = oledServerDisplayMode;
+    const String previousEpoch = sessionEpoch;
     String displayMode = responseDoc["display_mode"] | "";
-    String newDisplay;
+    String newEpoch = responseDoc["session_epoch"] | "";
+    const bool goingFrozen = (displayMode == "round_frozen");
+    const bool goingLive = !goingFrozen && (displayMode == "live" || displayMode.length() > 0);
+    const bool hadEpoch =
+        previousEpoch.length() > 0 && previousEpoch != "legacy";
+    const bool epochChanged =
+        newEpoch.length() > 0 && hadEpoch && newEpoch != previousEpoch;
+    const bool unlocked = (previousMode == OledDisplayMode::RoundFrozen) && goingLive;
+    const bool sessionCleared =
+        goingLive && !responseDoc.containsKey("session_epoch") && hadEpoch;
+    const bool explicitReset = responseDoc["session_reset"] | false;
 
+    float serverKm = -1.0f;
+    if (responseDoc.containsKey("session_km")) {
+        if (responseDoc["session_km"].is<float>() || responseDoc["session_km"].is<double>()) {
+            serverKm = responseDoc["session_km"].as<float>();
+        } else {
+            const char* rawKm = responseDoc["session_km"].as<const char*>();
+            if (rawKm != nullptr && rawKm[0] != '\0') {
+                serverKm = atof(rawKm);
+            } else {
+                serverKm = 0.0f;
+            }
+        }
+    }
+    const bool serverKmZero =
+        goingLive && serverKm >= 0.0f && serverKm < 0.0005f && totalDistance_mm > 0.5f;
+    const bool serverKmDropped =
+        goingLive && lastServerSessionKm >= 0.0f && serverKm >= 0.0f
+        && (serverKm + 0.0005f) < lastServerSessionKm;
+
+    if (explicitReset || serverKmZero || serverKmDropped
+            || (goingLive && (epochChanged || unlocked || sessionCleared))) {
+        if (debugEnabled) {
+            Serial.printf(
+                "DEBUG: Server session reset (epoch %s -> %s, unlocked=%d, cleared=%d, "
+                "flag=%d, km_zero=%d, km_dropped=%.3f->%.3f)\n",
+                previousEpoch.c_str(),
+                newEpoch.length() > 0 ? newEpoch.c_str() : "(none)",
+                unlocked ? 1 : 0,
+                sessionCleared ? 1 : 0,
+                explicitReset ? 1 : 0,
+                serverKmZero ? 1 : 0,
+                lastServerSessionKm,
+                serverKm);
+        }
+        resetDistanceCounters();
+        oledVelosNeedsRefresh = true;
+    }
+
+    // Live OLED km is pulse-based and is zeroed on session reset. The ack that
+    // triggered the reset already contains the new session_km (this packet), so
+    // catch up when the server is ahead. Unsent local pulses stay if they are higher.
+    if (goingLive && serverKm >= 0.0f) {
+        const float serverMm = serverKm * 1000000.0f;
+        if (serverMm > totalDistance_mm) {
+            if (debugEnabled) {
+                Serial.printf(
+                    "DEBUG: Local km catch-up to session_km %.5f (was %.5f)\n",
+                    serverKm,
+                    totalDistance_mm / 1000000.0f);
+            }
+            totalDistance_mm = serverMm;
+        }
+    }
+
+    if (serverKm >= 0.0f) {
+        lastServerSessionKm = serverKm;
+    }
+
+    if (goingFrozen) {
+        oledServerDisplayMode = OledDisplayMode::RoundFrozen;
+        if (newEpoch.length() > 0 && newEpoch != sessionEpoch) {
+            sessionEpoch = newEpoch;
+        }
+    } else if (goingLive) {
+        oledServerDisplayMode = OledDisplayMode::Live;
+        if (newEpoch.length() > 0 && newEpoch != sessionEpoch) {
+            sessionEpoch = newEpoch;
+        } else if (newEpoch.length() == 0 && !hasSessionVelosFromServer) {
+            sessionEpoch = "legacy";
+        }
+    } else if (newEpoch.length() > 0 && newEpoch != sessionEpoch) {
+        sessionEpoch = newEpoch;
+    }
+
+    String newDisplay;
     if (responseDoc.containsKey("display_velos_display")) {
         newDisplay = responseDoc["display_velos_display"].as<String>();
     } else if (responseDoc.containsKey("session_velos_display")) {
         newDisplay = responseDoc["session_velos_display"].as<String>();
-    } else {
-        return false;
     }
 
-    if (displayMode == "round_frozen") {
-        String newEpoch = responseDoc["session_epoch"] | "";
-        if (newEpoch.length() > 0 && newEpoch != sessionEpoch) {
-            sessionEpoch = newEpoch;
+    if (newDisplay.length() > 0) {
+        if (newDisplay.length() >= sizeof(displayedSessionVelosStr)) {
+            newDisplay = newDisplay.substring(0, sizeof(displayedSessionVelosStr) - 1);
         }
-    } else {
-        String newEpoch = responseDoc["session_epoch"] | "";
-        if (newEpoch.length() > 0 && newEpoch != sessionEpoch) {
-            sessionEpoch = newEpoch;
-        } else if (newEpoch.length() == 0) {
-            if (!hasSessionVelosFromServer) {
-                sessionEpoch = "legacy";
-            }
-        }
+        strncpy(displayedSessionVelosStr, newDisplay.c_str(), sizeof(displayedSessionVelosStr) - 1);
+        displayedSessionVelosStr[sizeof(displayedSessionVelosStr) - 1] = '\0';
+        hasSessionVelosFromServer = true;
     }
 
-    if (newDisplay.length() >= sizeof(displayedSessionVelosStr)) {
-        newDisplay = newDisplay.substring(0, sizeof(displayedSessionVelosStr) - 1);
-    }
-
-    // Trigger an OLED refresh when the displayed value or first server value
-    // changes, so the update is visible without waiting for the next pulse.
-    bool changed = (!hasSessionVelosFromServer) || (newDisplay != displayedSessionVelosStr);
-
-    strncpy(displayedSessionVelosStr, newDisplay.c_str(), sizeof(displayedSessionVelosStr) - 1);
-    displayedSessionVelosStr[sizeof(displayedSessionVelosStr) - 1] = '\0';
-    hasSessionVelosFromServer = true;
-    if (changed) {
-        oledVelosNeedsRefresh = true;
-    }
+    oledVelosNeedsRefresh = true;
 
     if (debugEnabled) {
         Serial.printf(

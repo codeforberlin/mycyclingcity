@@ -1,0 +1,125 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block title %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block extrahead %}
+{{ block.super }}
+<meta http-equiv="refresh" content="{{ refresh_interval_sec }}">
+<style>
+    .mqtt-diag { margin: 1rem 0; }
+    .mqtt-diag .card {
+        background: rgba(255,255,255,0.85);
+        border: 1px solid rgba(0,0,0,0.08);
+        border-radius: 8px;
+        padding: 1rem 1.25rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    }
+    .mqtt-diag table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .mqtt-diag th, .mqtt-diag td { padding: 6px 8px; border-bottom: 1px solid #eee; text-align: left; }
+    .mqtt-diag th { background: #f8f9fa; }
+    .light-green { color: #28a745; font-weight: 600; }
+    .light-yellow { color: #e0a800; font-weight: 600; }
+    .light-red { color: #dc3545; font-weight: 600; }
+    .light-na { color: #6c757d; }
+    .mqtt-diag th[title], .mqtt-diag [title] { cursor: help; }
+    pre.compose-ps { background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 4px; font-size: 12px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="mqtt-diag">
+    <h1>{{ title }}</h1>
+    <p>{% trans "Read-only Diagnose: Broker-Erreichbarkeit, mqtt_ingest-Heartbeat (Redis) und letzte verarbeitete MQTT-Nachrichten pro Gerät. Keine Payload-Speicherung." %}</p>
+
+    <div class="card">
+        <h2>{% trans "Infrastruktur" %}</h2>
+        <ul>
+            <li>
+                {% trans "Broker TCP" %}:
+                {% if global_diag.broker_tcp.ok %}
+                    <span class="light-green">{% trans "OK" %}</span>
+                    ({{ global_diag.broker_tcp.host }}:{{ global_diag.broker_tcp.port }},
+                    {{ global_diag.broker_tcp.latency_ms }} ms)
+                {% else %}
+                    <span class="light-red">{% trans "Fehler" %}</span> — {{ global_diag.broker_tcp.error }}
+                {% endif %}
+            </li>
+            <li>
+                mqtt_ingest (Redis):
+                {% if global_diag.ingest.ok %}
+                    <span class="light-green">{% trans "aktiv" %}</span>
+                {% else %}
+                    <span class="light-red">{% trans "stale/down" %}</span>
+                {% endif %}
+                — {% trans "Alter" %}: {{ global_diag.ingest.age_sec|default:"—" }} s,
+                {% trans "Präfix" %}: {{ global_diag.topic_prefix }}
+            </li>
+            <li>
+                {% trans "ACL-Datei" %}:
+                {% if global_diag.acl_files.acl_exists %}{% trans "vorhanden" %}{% else %}{% trans "fehlt" %}{% endif %}
+            </li>
+        </ul>
+        {% if global_diag.broker_sys and global_diag.broker_sys.topics %}
+            <h3>$SYS (Mosquitto)</h3>
+            <ul>
+                {% for topic, value in global_diag.broker_sys.topics.items %}
+                    <li><code>{{ topic }}</code>: {{ value }}</li>
+                {% endfor %}
+            </ul>
+            <p><a href="?refresh_sys=1">{% trans "$SYS neu laden" %}</a></p>
+        {% else %}
+            <p><small>{% trans "Kein $SYS-Snapshot (sys_interval am Broker aktivieren oder kurz warten)." %}
+                <a href="?refresh_sys=1">{% trans "Jetzt abfragen" %}</a></small></p>
+        {% endif %}
+        {% if global_diag.compose_services.ps_output %}
+            <h3>{% trans "Docker Compose (mosquitto, mqtt_ingest)" %}</h3>
+            <pre class="compose-ps">{{ global_diag.compose_services.ps_output }}</pre>
+        {% endif %}
+        <p><small>{% trans "Erzeugt" %}: {{ global_diag.generated_at }}</small></p>
+    </div>
+
+    <div class="card">
+        <h2>{% trans "Geräte mit MQTT-Bezug" %}</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th title="{% trans 'Gerätename; Link zur Device-Admin-Seite.' %}">{% trans "Gerät" %}</th>
+                    <th title="{% trans 'Distanz-Uplink der Gerätekonfiguration (mqtt oder http). Bei mqtt kommen Ack und Velos ebenfalls per MQTT.' %}">{% trans "MQTT Distanz" %}</th>
+                    <th title="{% trans 'Spiel-Echtzeit: zusätzliche Motion-Telemetrie per MQTT (nur bei aktiver Game-Bindung).' %}">{% trans "Motion" %}</th>
+                    <th title="{% trans 'Ampel der letzten erfolgreichen MQTT-Distanz: grün = jünger als 2× Sendeintervall (mindestens 120 s), gelb = bis 4×, rot = älter oder nie, na = Uplink nicht MQTT.' %}">{% trans "Distanz" %}</th>
+                    <th title="{% trans 'Seq-Nummer der letzten erfolgreichen MQTT-Distanz (nicht die Uhrzeit). Tooltip in der Zelle zeigt Seq und lokale Uhrzeit.' %}">{% trans "Letzte OK" %}</th>
+                    <th title="{% trans 'Letzter Ingest-Fehler. Wird nach einer späteren OK-Distanz ausgeblendet. transport_http = MQTT empfangen, obwohl Distanz-Uplink in der Konfiguration HTTP war.' %}">{% trans "Fehler" %}</th>
+                    <th title="{% trans 'Letzter HTTP-Kontakt der Box: Heartbeat, Konfigurationsabruf (config/fetch) oder Config-Report. Unabhängig vom MQTT-Distanz-Uplink. Anzeige in lokaler Zeit.' %}">{% trans "HB HTTP" %}</th>
+                    <th title="{% trans 'Ob in der Mosquitto-ACL ein Eintrag „user Gerätename“ existiert. Nach API-Key-Änderung ACL syncen.' %}">{% trans "ACL" %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr>
+                    <td title="{{ row.device_title }}">
+                        <a href="{% url 'admin:iot_device_change' row.device_pk %}">{{ row.display_name }}</a>
+                    </td>
+                    <td title="{{ row.distance_uplink_title }}">{{ row.distance_uplink }}</td>
+                    <td title="{{ row.motion_title }}">{% if row.game_realtime %}{% trans "ja" %}{% else %}{% trans "nein" %}{% endif %}</td>
+                    <td>
+                        <span class="light-{{ row.distance_light }}" title="{{ row.distance_light_title }}">{{ row.distance_light }}</span>
+                    </td>
+                    <td title="{{ row.last_ok_title }}">
+                        {% if row.distance_status.last_ok_at %}
+                            {{ row.distance_status.last_seq|default:"" }}
+                        {% else %}—{% endif %}
+                    </td>
+                    <td title="{{ row.distance_error_title }}">{{ row.distance_error.reason|default:"—" }}</td>
+                    <td title="{{ row.last_heartbeat_http_title }}">{{ row.last_heartbeat_http|default:"—" }}</td>
+                    <td title="{{ row.acl_title }}">{% if row.acl_entry %}{% trans "ja" %}{% else %}{% trans "nein" %}{% endif %}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8">{% trans "Keine Geräte mit MQTT-Konfiguration." %}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

@@ -12,6 +12,11 @@ static bool ledIsOn = false;
 static unsigned long ledOnTime = 0;
 static bool ledEnabled = false;
 
+/** Minimum time the send LED stays on so each uplink is visible (ms). */
+static const unsigned long kSendLedMinMs = 80;
+static bool sendLedActive = false;
+static unsigned long sendLedOnTime = 0;
+
 /**
  * @brief Initializes the LED pin and enables/disables LED functionality.
  * 
@@ -51,6 +56,26 @@ void updateLed(bool pulseDetected) {
     
     if (ledIsOn && millis() - ledOnTime >= 50) {
         ledIsOn = false;
-        digitalWrite(LED_PIN, LOW);
+        if (!sendLedActive) {
+            digitalWrite(LED_PIN, LOW);
+        }
     }
+}
+
+void ledSendActivityBegin() {
+    sendLedActive = true;
+    sendLedOnTime = millis();
+    digitalWrite(LED_PIN, HIGH);
+}
+
+void ledSendActivityEnd() {
+    if (!sendLedActive) {
+        return;
+    }
+    unsigned long elapsed = millis() - sendLedOnTime;
+    if (elapsed < kSendLedMinMs) {
+        delay(kSendLedMinMs - elapsed);
+    }
+    digitalWrite(LED_PIN, LOW);
+    sendLedActive = false;
 }

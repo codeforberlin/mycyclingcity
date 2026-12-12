@@ -27,6 +27,27 @@ int calcVelos(float km, float radumfang_mm, float paedagogischer_bonus) {
     return calcVelosFromFkm(km, calcFkmFactor(radumfang_mm, paedagogischer_bonus));
 }
 
+int parseVelosDisplay(const char* text) {
+    if (text == nullptr) {
+        return 0;
+    }
+    int value = 0;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (*p >= '0' && *p <= '9') {
+            value = value * 10 + (*p - '0');
+        }
+    }
+    return value;
+}
+
+int liveVelosForDisplay(int localVelos, const char* serverDisplay, bool hasServerVelos) {
+    if (!hasServerVelos) {
+        return localVelos;
+    }
+    const int serverVelos = parseVelosDisplay(serverDisplay);
+    return serverVelos > localVelos ? serverVelos : localVelos;
+}
+
 void formatVelosDE(int velos, char* buffer, size_t bufferSize) {
     if (buffer == nullptr || bufferSize == 0) {
         return;
@@ -57,4 +78,21 @@ void formatVelosDE(int velos, char* buffer, size_t bufferSize) {
     }
 
     buffer[out] = '\0';
+}
+
+void formatLocalKmDE(float km, char* buffer, size_t bufferSize) {
+    if (buffer == nullptr || bufferSize == 0) {
+        return;
+    }
+    if (bufferSize < 2) {
+        buffer[0] = '\0';
+        return;
+    }
+    char temp[16];
+    snprintf(temp, sizeof(temp), "%.2f", km);
+    size_t j = 0;
+    for (size_t i = 0; temp[i] != '\0' && j < bufferSize - 1; i++) {
+        buffer[j++] = (temp[i] == '.') ? ',' : temp[i];
+    }
+    buffer[j] = '\0';
 }

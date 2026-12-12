@@ -28,7 +28,11 @@ from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
 from django.urls import reverse
 from api.models import Cyclist, Group
-from api.helpers import get_cyclist_session_velos, get_cyclist_session_km
+from api.helpers import (
+    get_cyclist_session_km,
+    get_cyclist_session_velos,
+    get_device_session_velos_and_km,
+)
 from iot.models import Device
 from django.db.models import Q
 from django.db.models.functions import Coalesce
@@ -261,17 +265,28 @@ def _freeze_game_round(request):
     device_assignments = request.session.get('device_assignments', {})
     if device_assignments:
         user_ids = device_assignments.values()
-        cyclists = Cyclist.objects.filter(user_id__in=user_ids).select_related(
-            'cyclistdevicecurrentmileage__device'
-        )
+        cyclists = Cyclist.objects.filter(user_id__in=user_ids)
+        cyclist_data = {c.user_id: c for c in cyclists}
+        devices = Device.objects.filter(name__in=device_assignments.keys())
+        device_by_name = {d.name: d for d in devices}
+        device_by_name_ci = {d.name.lower(): d for d in devices}
         stop_session_velos = {}
         stop_session_km = {}
         stop_distances = {}
-        for cyclist in cyclists:
-            uid = cyclist.user_id
-            stop_session_velos[uid] = get_cyclist_session_velos(cyclist)
-            stop_session_km[uid] = float(get_cyclist_session_km(cyclist))
-            stop_distances[uid] = float(cyclist.distance_total)
+        for device_name, uid in device_assignments.items():
+            device = device_by_name.get(device_name) or device_by_name_ci.get(
+                str(device_name).lower()
+            )
+            velos, km = get_device_session_velos_and_km(device)
+            if velos == 0 and km == 0:
+                cyclist = cyclist_data.get(uid)
+                if cyclist:
+                    velos = get_cyclist_session_velos(cyclist)
+                    km = get_cyclist_session_km(cyclist)
+            stop_session_velos[uid] = int(velos)
+            stop_session_km[uid] = float(km)
+            cyclist = cyclist_data.get(uid)
+            stop_distances[uid] = float(cyclist.distance_total) if cyclist else 0.0
         request.session['stop_session_velos'] = stop_session_velos
         request.session['stop_session_km'] = stop_session_km
         request.session['stop_distances'] = stop_distances
@@ -794,6 +809,8 @@ def render_results_table(request):
     device_display_map = {
         d.name: (d.display_name if d.display_name else d.name) for d in devices
     }
+    device_by_name = {d.name: d for d in devices}
+    device_by_name_ci = {d.name.lower(): d for d in devices}
     user_ids = device_assignments.values()
     
     logger.info(f"🔍 Device names: {list(device_names)}, User IDs: {list(user_ids)}")
@@ -829,12 +846,19 @@ def render_results_table(request):
             continue  # Skip if cyclist not found
         
         cyclist = cyclist_data[user_id]
+        device_obj = device_by_name.get(device_name) or device_by_name_ci.get(
+            str(device_name).lower()
+        )
         
         if game_is_active and not is_game_stopped:
-            session_velos = get_cyclist_session_velos(cyclist)
-            distance_km = float(get_cyclist_session_km(cyclist))
+            session_velos, distance_km = get_device_session_velos_and_km(device_obj)
+            if session_velos == 0 and not distance_km:
+                session_velos = get_cyclist_session_velos(cyclist)
+                distance_km = get_cyclist_session_km(cyclist)
+            distance_km = float(distance_km)
             logger.debug(
-                f"🔍 Session velos (running): user_id={user_id}, velos={session_velos}, km={distance_km}"
+                f"🔍 Session velos (running): device={device_name}, slot={user_id}, "
+                f"velos={session_velos}, km={distance_km}"
             )
         elif game_is_active and is_game_stopped:
             session_velos = int(stop_session_velos.get(user_id, 0))
@@ -1024,14 +1048,18 @@ def start_game(request):
             return JsonResponse({"status": "game_stopped"})
 
         device_assignments = request.session.get('device_assignments', {})
-        from api.services.device_display import unlock_devices_by_names
-        unlock_devices_by_names(device_assignments.keys(), reason='round_start')
+        from api.services.device_display import (
+            push_display_to_named_devices,
+            unlock_devices_by_names,
+        )
         logger.debug(_(f"🔍 Start-Game Request: device_assignments={device_assignments}, session_key={request.session.session_key}"))
         if not device_assignments:
              logger.warning(_("❌ Start fehlgeschlagen: Keine Zuweisungen in der Session gefunden."))
-             return JsonResponse({"error": _("Keine Zuweisungen aktiv.")}, status=400) 
+             return JsonResponse({"error": _("Keine Zuweisungen aktiv.")}, status=400)
 
         _end_round_device_sessions_if_configured(request, on_stop=False)
+        unlock_devices_by_names(device_assignments.keys(), reason='round_start')
+        push_display_to_named_devices(device_assignments.keys())
 
         timer_on = timer_requested or bool(request.session.get('timer_enabled'))
         if room_code:

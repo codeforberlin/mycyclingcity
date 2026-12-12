@@ -58,15 +58,15 @@ class TestEndGameRoundDeviceSessions:
         assert default.id in result.ended_cyclist_ids
         assert not CyclistDeviceCurrentMileage.objects.filter(device=device).exists()
 
-    def test_skips_standalone_cyclist_on_device(self, db):
+    def test_ends_rfid_session_on_assigned_device(self, db):
         group = GroupFactory()
         default = CyclistFactory(user_id='Kette')
-        standalone = CyclistFactory(user_id='Standalone')
+        rfid_rider = CyclistFactory(user_id='Standalone')
         device = DeviceFactory(name='Counter-B', group=group)
         DeviceConfiguration.objects.filter(device=device).update(default_id_tag=default.id_tag)
 
         CyclistDeviceCurrentMileage.objects.create(
-            cyclist=standalone,
+            cyclist=rfid_rider,
             device=device,
             cumulative_mileage=Decimal('3.00000'),
         )
@@ -75,8 +75,8 @@ class TestEndGameRoundDeviceSessions:
             {'Counter-B': 'Kette'},
             reason='game_round_start',
         )
-        assert device.name in result.skipped_device_names
-        assert CyclistDeviceCurrentMileage.objects.filter(device=device).exists()
+        assert rfid_rider.id in result.ended_cyclist_ids
+        assert not CyclistDeviceCurrentMileage.objects.filter(device=device).exists()
 
 
 @pytest.mark.unit

@@ -15,13 +15,19 @@ Tests cover:
 """
 
 import pytest
+from datetime import timedelta
 from django.test import Client
 from django.utils import timezone
 from unittest.mock import patch
 from decimal import Decimal
 
 from leaderboard.views import leaderboard_page, leaderboard_ticker, _calculate_group_totals_from_metrics
-from api.tests.conftest import GroupFactory, CyclistFactory, HourlyMetricFactory
+from api.tests.conftest import (
+    GroupFactory,
+    CyclistFactory,
+    HourlyMetricFactory,
+    CyclistDeviceCurrentMileageFactory,
+)
 
 
 @pytest.mark.unit
@@ -92,3 +98,31 @@ class TestLeaderboardViews:
         
         # Results should be the same (from cache)
         assert result1 == result2
+
+    def test_group_tile_active_when_device_session_exists(self):
+        """Open session lights the group tile even if last_active is older than 60s."""
+        group = GroupFactory()
+        cyclist = CyclistFactory(last_active=timezone.now() - timedelta(minutes=5))
+        cyclist.groups.add(group)
+        HourlyMetricFactory(group_at_time=group, cyclist=cyclist, velos=10)
+        CyclistDeviceCurrentMileageFactory(cyclist=cyclist)
+
+        client = Client()
+        response = client.get('/de/leaderboard/')
+        assert response.status_code == 200
+        tiles = {g['id']: g['state'] for g in response.context['groups']}
+        assert tiles[group.id] == 'active'
+        assert response.context['active_count'] >= 1
+
+    def test_group_tile_not_active_without_session(self):
+        """Recent last_active without a device session does not light the tile."""
+        group = GroupFactory()
+        cyclist = CyclistFactory(last_active=timezone.now() - timedelta(seconds=10))
+        cyclist.groups.add(group)
+        HourlyMetricFactory(group_at_time=group, cyclist=cyclist, velos=10)
+
+        client = Client()
+        response = client.get('/de/leaderboard/')
+        assert response.status_code == 200
+        tiles = {g['kiosk_label']: g['state'] for g in response.context['groups']}
+        assert tiles[group.get_kiosk_label()] != 'active'
