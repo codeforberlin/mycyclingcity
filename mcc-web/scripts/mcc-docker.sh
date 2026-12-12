@@ -217,6 +217,10 @@ compose_args() {
     if [[ "${MCC_DOCKER_PROD_OVERRIDE:-0}" == "1" ]] && [[ -f "$COMPOSE_DIR/docker-compose.prod.yml" ]]; then
         COMPOSE_ARGS+=(-f "$COMPOSE_DIR/docker-compose.prod.yml")
     fi
+    # Isolated DEV-WLAN (10.42.0.1): ESP32/tablet — see scripts/setup_hil_host.sh
+    if [[ "${MCC_DOCKER_HIL_OVERRIDE:-0}" == "1" ]] && [[ -f "$COMPOSE_DIR/docker-compose.hil.override.yml" ]]; then
+        COMPOSE_ARGS+=(-f "$COMPOSE_DIR/docker-compose.hil.override.yml")
+    fi
 }
 
 require_compose() {

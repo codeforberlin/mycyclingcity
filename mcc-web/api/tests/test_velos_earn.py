@@ -207,6 +207,28 @@ class TestUpdateDataVelosIntegration:
         assert child_group.velos_total == expected_velos
         assert child_group.velos_spendable == expected_velos
 
+    def test_update_data_accumulates_intervals_and_last_reported(self, api_key):
+        cyclist, device, _leaf_group = self._setup()
+        client = Client()
+        for distance in ('0.05000', '0.05000'):
+            response = client.post(
+                reverse('update_data'),
+                data=json.dumps({
+                    'id_tag': cyclist.id_tag,
+                    'device_id': device.name,
+                    'distance': distance,
+                }),
+                content_type='application/json',
+                HTTP_X_API_KEY=api_key,
+            )
+            assert response.status_code == 200
+        device.refresh_from_db()
+        cyclist.refresh_from_db()
+        assert device.distance_total == Decimal('0.10000')
+        assert cyclist.distance_total == Decimal('0.10000')
+        assert device.last_reported_interval == Decimal('0.05000')
+        assert device.last_reported_at is not None
+
     def test_redemption_does_not_change_hourly_metric_velos(self, api_key):
         cyclist, device, child_group = self._setup()
 

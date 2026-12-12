@@ -837,6 +837,8 @@ def _process_update_with_retry(cyclist_obj, device_obj, distance_delta, id_tag, 
             device_obj.distance_lifetime_km = (
                 device_obj.distance_lifetime_km or Decimal("0.00000")
             ) + distance_delta
+        device_obj.last_reported_interval = distance_delta
+        device_obj.last_reported_at = now
         device_obj.last_active = now
         device_obj.save()
         logger.debug(f"[update_data] Device '{device_obj.name}' - old_distance: {old_device_distance}, new_distance: {device_obj.distance_total}, lifetime: {device_obj.distance_lifetime_km}")

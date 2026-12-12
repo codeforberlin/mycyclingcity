@@ -1,0 +1,12 @@
+# Isolated DEV-WLAN (host AP 10.42.0.1): ESP32 + tablet — not internal LAN / not Fritzbox WiFi.
+# Firefox on this host keeps using http://127.0.0.1:8001
+#
+# Enable: MCC_DOCKER_HIL_OVERRIDE=1 ./scripts/mcc-docker.sh start
+#   or: docker compose -f docker-compose.yml -f docker-compose.hil.override.yml up -d
+services:
+  web:
+    ports:
+      - "10.42.0.1:8001:8001"
+  asgi:
+    ports:
+      - "10.42.0.1:8002:8002"

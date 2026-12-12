@@ -85,6 +85,12 @@ CSRF_TRUSTED_ORIGINS = config(
     default=_CSRF_DEFAULT,
     cast=Csv(),
 )
+# Isolated HIL DEV-WLAN on lab host (tablet Admin); append unless .env overrides fully.
+_MCC_HIL_DEV_LAB_CSRF = (
+    'http://10.42.0.1:8001',
+    'http://127.0.0.1:8001',
+)
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*CSRF_TRUSTED_ORIGINS, *_MCC_HIL_DEV_LAB_CSRF]))
 
 # AJAX dashboards (Bau-/Spieler-Sessions) expect JSON on CSRF failure, not HTML 403.
 CSRF_FAILURE_VIEW = 'config.csrf.csrf_failure'

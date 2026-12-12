@@ -104,7 +104,10 @@ const char* API_UPDATE_DATA_PATH = "/api/update-data"; // Path for sending tacho
 const char* API_GET_USER_ID_PATH = "/api/get-user-id"; // Path for retrieving user data
 
 // global variables for configuration mode
-const unsigned long CONFIG_TIMEOUT_SEC = 300; // Timeout in seconds (5 minutes)
+#ifndef MCC_CONFIG_TIMEOUT_SEC
+#define MCC_CONFIG_TIMEOUT_SEC 300 // Production default: 5 minutes
+#endif
+const unsigned long CONFIG_TIMEOUT_SEC = MCC_CONFIG_TIMEOUT_SEC;
 unsigned long configModeTimeout_sec = CONFIG_TIMEOUT_SEC;
 unsigned long configModeStartTime = 0; // Start time for timeout
 bool wasConfigExit = false;  // Temporary flag for restart reason
@@ -1232,6 +1235,17 @@ void loop() {
             }
         }
         
+        // Test mode (Admin test_mode + test_distance_km / test_interval_seconds via config fetch)
+        if (testActive && WiFi.status() == WL_CONNECTED && !apiKeyErrorActive
+            && (millis() - lastDataSendTime >= (unsigned long)testInterval_sec * 1000)) {
+            int responseCode = sendDataToServer(0.0f, 0.0f, 0, true);
+            lastDataSendTime = millis();
+            if (responseCode > 0 && responseCode < 300) {
+                lastServerErrorTime = 0;
+                apiKeyErrorActive = false;
+            }
+        }
+
         // Logic for normal send mode
         // Only send data if username is valid (assigned on server)
         if (!testActive && hasValidUsername && (millis() - lastDataSendTime >= (unsigned long)sendInterval_sec * 1000)) {
