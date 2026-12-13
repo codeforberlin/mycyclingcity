@@ -149,6 +149,12 @@ backups/
 fp-info-cache
 ~*.lck
 _autosave-*
+\#auto_saved_files#
+ERC.rpt
+DRC.rpt
+*.kicad_sch-bak
+*.kicad_pcb-bak
+rescue-backup/
 
 # Archive Files (optional - kann entfernt werden wenn gewünscht)
 # Includes manufacturer Gerber zips. Commit the individual Gerber and drill files.
