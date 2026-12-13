@@ -139,7 +139,19 @@ virtualenv/
 *.temp
 backups/
 
+# ============================================
+# mcc-hardware - KiCad / mechanical CAD
+# ============================================
+
+# KiCad local state, backups and autosave (design sources stay tracked)
+*-backups/
+*.kicad_prl
+fp-info-cache
+~*.lck
+_autosave-*
+
 # Archive Files (optional - kann entfernt werden wenn gewünscht)
+# Includes manufacturer Gerber zips. Commit the individual Gerber and drill files.
 *.zip
 *.tar
 *.tar.gz

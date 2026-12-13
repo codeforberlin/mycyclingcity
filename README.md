@@ -17,7 +17,7 @@ MyCyclingCity is a comprehensive cycling tracking platform that uses ESP32-based
 
 ## Repository Structure
 
-This is a **mono-repository** containing two main sub-projects:
+This is a **mono-repository** containing three main sub-projects:
 
 ### [mcc-esp32](mcc-esp32/)
 
@@ -30,6 +30,12 @@ ESP32 firmware for bicycle tachometers. Built with PlatformIO, supports multiple
 Django web application providing the backend API, admin interface, map visualization, leaderboards, and game functionality.
 
 **See [mcc-web/README.md](mcc-web/README.md) for detailed documentation.**
+
+### [mcc-hardware](mcc-hardware/)
+
+Open hardware design for the MCC-Box: KiCad sources, fabrication data, enclosure and build notes. The firmware that runs on the box stays in `mcc-esp32/`.
+
+**See [mcc-hardware/README.md](mcc-hardware/README.md) for the layout, wiring and license.**
 
 ## CI/CD Status
 
@@ -62,6 +68,7 @@ python manage.py runserver
 
 - [ESP32 Firmware Documentation](mcc-esp32/README.md)
 - [Web Application Documentation](mcc-web/README.md)
+- [MCC-Box Hardware Documentation](mcc-hardware/README.md)
 - [API Reference](mcc-web/docs/api_reference.md)
 
 ## Contributing
@@ -80,8 +87,10 @@ This project is licensed under multiple open-source licenses:
 
 - **mcc-web**: Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](mcc-web/LICENSE)
 - **mcc-esp32**: Licensed under the [GNU General Public License v3.0 (GPL-3.0)](mcc-esp32/LICENSE)
+- **mcc-hardware**: Licensed under the [CERN Open Hardware Licence v2 - Weakly Reciprocal (CERN-OHL-W-2.0)](mcc-hardware/LICENSE)
 
 For the full license texts, please refer to:
 - [mcc-web/LICENSE](mcc-web/LICENSE) - AGPL-3.0
 - [mcc-esp32/LICENSE](mcc-esp32/LICENSE) - GPL-3.0
+- [mcc-hardware/LICENSE](mcc-hardware/LICENSE) - CERN-OHL-W-2.0
 - [Root LICENSE](LICENSE) - License overview

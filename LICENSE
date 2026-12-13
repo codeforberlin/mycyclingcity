@@ -6,8 +6,11 @@ This project is licensed under multiple open-source licenses.
 
 The web application (mcc-web/) is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 
-The hardware firmware (mcc-esp32/) is licensed under the GNU General Public License v3.0 (GPL-3.0).
+The firmware (mcc-esp32/) is licensed under the GNU General Public License v3.0 (GPL-3.0).
+
+The hardware design (mcc-hardware/) is licensed under the CERN Open Hardware Licence Version 2 - Weakly Reciprocal (CERN-OHL-W v2).
 
 For the full license texts, please refer to:
 - mcc-web/LICENSE (AGPL-3.0)
 - mcc-esp32/LICENSE (GPL-3.0)
+- mcc-hardware/LICENSE (CERN-OHL-W-2.0)

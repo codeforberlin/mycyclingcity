@@ -378,7 +378,9 @@ The project includes a GitHub Actions workflow (`.github/workflows/mcc-esp32-ci.
 
 ## License
 
-[Add license information here]
+Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
+
+This firmware is licensed under the GNU General Public License v3.0 (GPL-3.0). See [LICENSE](LICENSE).
 
 ## Contributing
 

@@ -1,0 +1,63 @@
+NOTICE
+
+Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
+
+The design files in this directory are Covered Source under the CERN Open
+Hardware Licence Version 2 - Weakly Reciprocal (SPDX: CERN-OHL-W-2.0).
+The full licence text is in LICENSE.
+
+Source Location: https://github.com/codeforberlin/mycyclingcity/tree/main/mcc-hardware
+
+Available Components
+--------------------
+
+The parts below are not designed in this repository. Under CERN-OHL-W v2
+section 1.7 they are Available Components. Recipients obtain them from
+their manufacturers, together with the manufacturer's documentation of
+interfaces and characteristics. This directory records how those parts
+connect in the MCC-Box.
+
+On the MCC-Box carrier in kicad/ (title-block revision 0):
+
+- ESP32 D1 mini module (Wemos D1 Mini32 class), firmware environment
+  wemos_d1_mini32
+- MFRC522 / RC522 RFID reader module
+- SSD1306 128x64 OLED display (I2C)
+- Active buzzer
+- BMI270 gyro module
+- USB-C breakout
+- Bicycle pulse sensor
+- Commodity fasteners, connectors and cable
+
+Heltec WiFi LoRa 32 V2 and Heltec WiFi LoRa 32 V3 are purchased alternative
+boards for the same firmware. They are not part of this carrier. Their pin
+maps are documented in mcc-esp32/README.md.
+
+KiCad libraries
+---------------
+
+Symbols, footprints and 3D models that come from the official KiCad
+libraries stay under the Creative Commons Attribution-ShareAlike 4.0
+International licence (CC-BY-SA-4.0), the licence of those libraries.
+When they are taken from a normal KiCad installation they are Available
+Components (section 1.7(b)(ii)). This repository does not vendor those
+libraries. The placed symbols and footprints are embedded in the KiCad
+schematic and PCB.
+
+kicad/libs/ESP32_mini/ is the ESP32 D1 mini symbol and footprint from
+https://github.com/r0oland/ESP32_mini_KiCad_Library
+(Copyright the upstream authors). It stays under the Apache License 2.0.
+The upstream LICENSE and README.md are in that directory. It is not
+relicensed under CERN-OHL-W-2.0.
+
+Original MCC-Box design files in this directory (schematic, PCB, project)
+are CERN-OHL-W-2.0.
+
+Firmware and web application
+----------------------------
+
+The firmware in mcc-esp32/ is licensed under GPL-3.0. The web application
+in mcc-web/ is licensed under AGPL-3.0. Those licences cover the software.
+They do not replace CERN-OHL-W-2.0 for the hardware design in this
+directory, and this hardware licence does not replace them for the
+software.

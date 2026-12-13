@@ -1,0 +1,41 @@
+# KiCad sources and fabrication notes are text (KiCad 6+ s-expressions, Gerber, Excellon).
+*.kicad_pro text eol=lf
+*.kicad_sch text eol=lf
+*.kicad_pcb text eol=lf
+*.kicad_sym text eol=lf
+*.kicad_mod text eol=lf
+*.kicad_dru text eol=lf
+*.kicad_wks text eol=lf
+fp-lib-table text eol=lf
+sym-lib-table text eol=lf
+
+# Gerber and drill outputs
+*.gbr text eol=lf
+*.gbrjob text eol=lf
+*.ger text eol=lf
+*.gbl text eol=lf
+*.gtl text eol=lf
+*.gbo text eol=lf
+*.gto text eol=lf
+*.gbs text eol=lf
+*.gts text eol=lf
+*.gtp text eol=lf
+*.gbp text eol=lf
+*.gm1 text eol=lf
+*.gko text eol=lf
+*.gd1 text eol=lf
+*.gg1 text eol=lf
+*.drl text eol=lf
+*.xln text eol=lf
+
+# Mechanical and documentation binaries. Use Git LFS only if a single file grows past about 10 MB.
+*.step binary
+*.stp binary
+*.stl binary
+*.FCStd binary
+*.wrl binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.pdf binary
