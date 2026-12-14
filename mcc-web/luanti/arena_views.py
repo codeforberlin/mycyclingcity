@@ -26,6 +26,17 @@ from luanti.services.arena_assign import (
     assert_luanti_arena_sim_roster,
     assignments_for_sim,
 )
+from luanti.services.arena_race import (
+    ArenaRaceError,
+    get_status as get_race_status,
+    persist_race_options,
+    request_clear_all,
+    request_init,
+    request_start,
+    request_stop,
+)
+from luanti.services.arena_race import state as race_state
+from luanti.services.arena_race.tick import race_tick_once
 from luanti.services.arena_sim import get_sim_status, start_sim_run, stop_sim_run
 from luanti.services.bridge_process import (
     bridge_status,
@@ -134,10 +145,23 @@ def luanti_arena(request):
                 settings_obj.enabled = not settings_obj.enabled
                 settings_obj.save(update_fields=["enabled", "updated_at"])
                 messages.success(request, _("Arena-Status aktualisiert."))
-            elif action == "clear_carts":
-                LuantiEventConsumer.push_to_all_sync(clear_all_carts_command())
-                messages.success(request, _("Clear-Carts gesendet."))
+            elif action == "save_race_mode":
+                persist_race_options(
+                    race_mode=request.POST.get("race_mode"),
+                    target_laps=request.POST.get("target_laps") or None,
+                    time_limit_minutes=request.POST.get("time_limit_minutes") or None,
+                    continue_after_finish=str(
+                        request.POST.get("continue_after_finish") or ""
+                    )
+                    in {"1", "on", "true", "yes"},
+                )
+                messages.success(request, _("Rennmodus gespeichert."))
+            elif action == "clear_carts" or action == "clear_all":
+                request_clear_all()
+                messages.success(request, _("Reset: Loren gelöscht."))
             elif action == "save_assignments":
+                if race_state.load_state().get("status") == race_state.STATUS_RUNNING:
+                    raise ArenaRaceError(_("Zuweisungen nur bei gestopptem Rennen."))
                 lanes = request.POST.getlist("lane_id")
                 cyclists = request.POST.getlist("cyclist")
                 devices = request.POST.getlist("device_name")
@@ -183,9 +207,26 @@ def luanti_arena(request):
                         msg += " " + _("%(n)d ohne freie Spur.") % {"n": result["overflow"]}
                     messages.success(request, msg)
             elif action == "init":
-                for row in assignments_for_sim():
-                    _spawn_lane_cart(row.lane, device_id=row.device.name)
+                request_init()
                 messages.success(request, _("Init: Loren für zugewiesene Spuren gesendet."))
+            elif action == "start":
+                persist_race_options(
+                    race_mode=request.POST.get("race_mode"),
+                    target_laps=request.POST.get("target_laps") or None,
+                    time_limit_minutes=request.POST.get("time_limit_minutes") or None,
+                    continue_after_finish=str(
+                        request.POST.get("continue_after_finish") or ""
+                    )
+                    in {"1", "on", "true", "yes"},
+                )
+                _ensure_motion_bridge()
+                request_start(sim_distance=False, api_live_pulse=False)
+                messages.success(request, _("Rennen gestartet (Live MQTT/ESP)."))
+            elif action == "stop":
+                request_stop()
+                stop_sim_run()
+                _stop_arena_sim_publisher()
+                messages.success(request, _("Stop."))
             elif action == "spawn_lane":
                 lane = get_object_or_404(LuantiArenaLane, pk=request.POST.get("lane_id"))
                 device_id = ""
@@ -197,7 +238,7 @@ def luanti_arena(request):
                 messages.success(request, _("Spawn gesendet."))
             else:
                 messages.error(request, _("Unbekannte Aktion."))
-        except ArenaAssignError as exc:
+        except (ArenaAssignError, ArenaRaceError) as exc:
             messages.error(request, str(exc))
         except Exception:
             logger.exception("[luanti_arena] action failed")
@@ -216,13 +257,15 @@ def luanti_arena(request):
         top_group_id,
         allowed_top_group_ids=allowed_scope,
     )
+    race = get_race_status()
     return render(
         request,
         "admin/luanti/luanti_arena.html",
         {
             "title": title,
             "settings": settings_obj,
-            "lane_cards": lane_cards_for_control(),
+            "race": race,
+            "lane_cards": race.get("lane_cards") or lane_cards_for_control(),
             "top_groups": top_groups,
             "selected_top_group_id": top_group_id,
             "cyclists": cyclists,
@@ -232,6 +275,21 @@ def luanti_arena(request):
             "can_run_sim": user_can_run_luanti_arena_sim(request.user),
         },
     )
+
+
+@staff_member_required
+@user_passes_test(
+    lambda u: user_can_access_luanti_arena(u) or user_can_run_luanti_arena_sim(u)
+)
+@require_GET
+def luanti_arena_status_json(request):
+    """Live race status for Admin poll; also advances race tick while running."""
+    try:
+        if race_state.load_state().get("status") == race_state.STATUS_RUNNING:
+            race_tick_once()
+    except Exception:
+        logger.exception("[luanti_arena] status tick failed")
+    return JsonResponse(get_race_status())
 
 
 @staff_member_required
@@ -307,33 +365,42 @@ def luanti_arena_sim(request):
                     else LuantiArenaMotionSettings.SIM_MODE_SIM
                 )
                 _ensure_motion_bridge()
+                # Race Init if needed, then race start + motion publisher flags
+                st = race_state.load_state()
+                if not st.get("initialized"):
+                    request_init()
+                request_start(
+                    sim_distance=(mode == LuantiArenaMotionSettings.SIM_MODE_SIM),
+                    api_live_pulse=(mode == LuantiArenaMotionSettings.SIM_MODE_LIVE),
+                )
                 start_sim_run(mode)
                 if mode == LuantiArenaMotionSettings.SIM_MODE_SIM:
                     _start_arena_sim_publisher()
                     messages.success(
                         request,
-                        _("Simulation gestartet (MQTT wie ESP → Ingest → Motion)."),
+                        _("Simulation gestartet (Race + MQTT wie ESP → Motion)."),
                     )
                 else:
                     _stop_arena_sim_publisher()
-                    messages.success(request, _("API-Live gestartet (MQTT/ESP → Motion)."))
+                    messages.success(request, _("API-Live gestartet (Race + MQTT/ESP)."))
             elif action == "stop":
+                request_stop()
                 stop_sim_run()
                 _stop_arena_sim_publisher()
                 messages.success(request, _("Stop."))
             elif action == "init":
                 assert_luanti_arena_sim_roster()
-                for row in assignments_for_sim():
-                    _spawn_lane_cart(row.lane, device_id=row.device.name)
+                request_init()
                 messages.success(request, _("Init gesendet."))
             elif action == "clear_all":
+                request_stop()
                 stop_sim_run()
                 _stop_arena_sim_publisher()
-                LuantiEventConsumer.push_to_all_sync(clear_all_carts_command())
+                request_clear_all()
                 messages.success(request, _("Loren gelöscht."))
             else:
                 messages.error(request, _("Unbekannte Aktion."))
-        except ArenaAssignError as exc:
+        except (ArenaAssignError, ArenaRaceError) as exc:
             messages.error(request, str(exc))
         except Exception:
             logger.exception("[luanti_arena_sim] action failed")

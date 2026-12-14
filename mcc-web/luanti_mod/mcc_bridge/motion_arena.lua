@@ -488,6 +488,17 @@ function M.spawn_cart(cmd)
         applied_speed[key] = 0
         applied_speed_t[key] = core.get_us_time() / 1e6
     end
+    -- Nametag: cyclist name only by default (live metrics go to screen HUD).
+    local nametag = tostring(cmd.nametag or cmd.cyclist or "")
+    if nametag ~= "" then
+        pcall(function()
+            obj:set_nametag_attributes({
+                text = nametag,
+                color = { a = 255, r = 255, g = 255, b = 255 },
+                bgcolor = { a = 120, r = 0, g = 0, b = 0 },
+            })
+        end)
+    end
     local on_rail = is_rail_at(spawn_pos)
     core.log(
         "action",
@@ -495,6 +506,8 @@ function M.spawn_cart(cmd)
             .. device_id
             .. " lane="
             .. lane_id
+            .. " nametag="
+            .. nametag
             .. " pos="
             .. core.pos_to_string(spawn_pos)
             .. " rail="
@@ -648,5 +661,511 @@ end
 function M.handle_motion_tick(cmd)
     M.drive(cmd)
 end
+
+-- ---- Race finish zones + HUD ------------------------------------------------
+
+local race_lanes = {} -- lane_id -> finish config
+local last_lap_at = {} -- lane_id -> monotonic seconds
+local last_z = {} -- lane_id -> last z
+local was_in_finish = {} -- lane_id -> bool (for band edge)
+local lane_armed = {} -- lane_id -> true after leaving finish once (avoids spawn false lap)
+local rider_hud_ids = {} -- player_name -> hud id
+local board_hud_ids = {} -- player_name -> hud id
+local last_hud_payload = nil
+local hud_ends_at = nil -- unix seconds; local 1 Hz countdown for velos header
+local hud_last_remaining_s = nil
+
+local function lane_has_finish(cfg)
+    if not cfg then
+        return false
+    end
+    if cfg.finish_x_min == nil or cfg.finish_x_max == nil then
+        return false
+    end
+    if cfg.finish_z_trigger ~= nil then
+        return true
+    end
+    return cfg.finish_z_min ~= nil and cfg.finish_z_max ~= nil
+end
+
+local function in_finish_band(cfg, pos)
+    if not pos or not cfg then
+        return false
+    end
+    local xmin = math.min(cfg.finish_x_min, cfg.finish_x_max)
+    local xmax = math.max(cfg.finish_x_min, cfg.finish_x_max)
+    if pos.x < xmin or pos.x > xmax then
+        return false
+    end
+    if cfg.finish_z_trigger ~= nil then
+        -- Trigger mode: "inside" means near the line (for arming leave-detection).
+        return math.abs(pos.z - cfg.finish_z_trigger) < 1.5
+    end
+    if cfg.finish_z_min ~= nil and cfg.finish_z_max ~= nil then
+        local zmin = math.min(cfg.finish_z_min, cfg.finish_z_max)
+        local zmax = math.max(cfg.finish_z_min, cfg.finish_z_max)
+        return pos.z >= zmin and pos.z <= zmax
+    end
+    return false
+end
+
+function M.handle_race_config(cmd)
+    cmd = cmd or {}
+    if cmd.clear then
+        race_lanes = {}
+        last_lap_at = {}
+        last_z = {}
+        was_in_finish = {}
+        lane_armed = {}
+        return
+    end
+    race_lanes = {}
+    last_lap_at = {}
+    last_z = {}
+    was_in_finish = {}
+    lane_armed = {}
+    if type(cmd.lanes) ~= "table" then
+        return
+    end
+    for _, row in ipairs(cmd.lanes) do
+        local lid = tostring(row.lane_id or "")
+        if lid ~= "" and lane_has_finish(row) then
+            race_lanes[lid] = {
+                lane_id = lid,
+                device_id = tostring(row.device_id or ""),
+                finish_x_min = tonumber(row.finish_x_min),
+                finish_x_max = tonumber(row.finish_x_max),
+                finish_z_trigger = tonumber(row.finish_z_trigger),
+                finish_z_min = tonumber(row.finish_z_min),
+                finish_z_max = tonumber(row.finish_z_max),
+                lap_cooldown_s = tonumber(row.lap_cooldown_s) or 3.0,
+            }
+            -- Must leave the finish area once before laps count (spawn on/near finish).
+            lane_armed[lid] = false
+        end
+    end
+    core.log("action", "[mcc_bridge] race_config lanes=" .. tostring(#cmd.lanes))
+end
+
+local function report_lap(lane_id, device_id)
+    if mcc_bridge and mcc_bridge.report_arena_lap then
+        mcc_bridge.report_arena_lap(lane_id, device_id)
+    end
+end
+
+local function crossed_finish(cfg, prev_z, pos, prev_in)
+    -- Edge/crossing only — never "still inside band".
+    if not pos or not cfg then
+        return false
+    end
+    local xmin = math.min(cfg.finish_x_min, cfg.finish_x_max)
+    local xmax = math.max(cfg.finish_x_min, cfg.finish_x_max)
+    if pos.x < xmin or pos.x > xmax then
+        return false
+    end
+    -- Prefer Z-trigger line crossing when configured (Minecraft-style).
+    if cfg.finish_z_trigger ~= nil then
+        if prev_z == nil then
+            return false
+        end
+        local zt = cfg.finish_z_trigger
+        return (prev_z < zt and pos.z >= zt) or (prev_z > zt and pos.z <= zt)
+    end
+    -- Z-band: count only the transition outside -> inside.
+    if cfg.finish_z_min ~= nil and cfg.finish_z_max ~= nil then
+        local zmin = math.min(cfg.finish_z_min, cfg.finish_z_max)
+        local zmax = math.max(cfg.finish_z_min, cfg.finish_z_max)
+        local now_in = pos.z >= zmin and pos.z <= zmax
+        return now_in and prev_in == false
+    end
+    return false
+end
+
+local function check_laps()
+    local now = core.get_us_time() / 1e6
+    for lane_id, cfg in pairs(race_lanes) do
+        local ref = entities_by_lane[lane_id] or entities_by_device[cfg.device_id or ""]
+        local obj = find_entity(ref)
+        if obj and obj.get_pos then
+            local pos = obj:get_pos()
+            if pos then
+                local inside = in_finish_band(cfg, pos)
+                if not lane_armed[lane_id] then
+                    -- Arm after the cart has been clearly outside the finish area.
+                    if not inside then
+                        lane_armed[lane_id] = true
+                        core.log("action", "[mcc_bridge] lap armed lane=" .. lane_id)
+                    end
+                elseif crossed_finish(cfg, last_z[lane_id], pos, was_in_finish[lane_id]) then
+                    local last = last_lap_at[lane_id] or 0
+                    local cool = cfg.lap_cooldown_s or 3
+                    if (now - last) >= cool then
+                        last_lap_at[lane_id] = now
+                        report_lap(lane_id, cfg.device_id)
+                        core.log(
+                            "action",
+                            "[mcc_bridge] lap lane=" .. lane_id .. " z=" .. tostring(pos.z)
+                        )
+                    end
+                end
+                was_in_finish[lane_id] = inside
+                last_z[lane_id] = pos.z
+            end
+        end
+    end
+end
+
+-- Compact top-right race table (watch/beamer + rider). Layout v2 recreates HUD elems.
+local HUD_LAYOUT_VERSION = 2
+local HUD_POS = { x = 1, y = 0 }
+local HUD_ALIGN = { x = -1, y = 1 }
+local HUD_OFFSET = { x = -12, y = 8 }
+local HUD_SIZE = { x = 1.0 }
+local NAME_COL = 10
+local PLACE_COL = 2
+local VELOS_COL = 5
+local SPEED_COL = 4
+local LAPS_COL = 4
+local TIME_COL = 6
+
+local function pad_right(s, width)
+    s = tostring(s or "")
+    if #s > width then
+        return s:sub(1, width)
+    end
+    return s .. string.rep(" ", width - #s)
+end
+
+local function pad_left(s, width)
+    s = tostring(s or "")
+    if #s > width then
+        return s:sub(1, width)
+    end
+    return string.rep(" ", width - #s) .. s
+end
+
+local function row_shows_velos(payload, row)
+    return row.velos ~= nil
+end
+
+local function format_table_row(row, payload)
+    local place = row.place and tostring(row.place) or "-"
+    local name = tostring(row.cyclist or row.lane_name or "?")
+    local cols = {
+        pad_left(place, PLACE_COL),
+        pad_right(name, NAME_COL),
+    }
+    if row_shows_velos(payload, row) then
+        cols[#cols + 1] = pad_left(tostring(tonumber(row.velos) or 0), VELOS_COL)
+    end
+    cols[#cols + 1] = pad_left(
+        string.format("%.0f", tonumber(row.speed_kmh) or 0),
+        SPEED_COL
+    )
+    if payload.uses_laps then
+        local lap_txt
+        if row.finished and row.finish_time_s ~= nil then
+            lap_txt = string.format("%.0fs", tonumber(row.finish_time_s) or 0)
+            cols[#cols + 1] = pad_left(lap_txt, TIME_COL)
+        else
+            local lap = tonumber(row.lap) or 0
+            local tl = tonumber(row.target_laps)
+            if tl then
+                lap_txt = tostring(lap) .. "/" .. tostring(tl)
+            else
+                lap_txt = tostring(lap)
+            end
+            cols[#cols + 1] = pad_left(lap_txt, LAPS_COL)
+        end
+    elseif row.finished then
+        cols[#cols + 1] = pad_left("Ziel", LAPS_COL)
+    end
+    return table.concat(cols, " ")
+end
+
+local function format_table_header(payload)
+    local cols = {
+        pad_left("#", PLACE_COL),
+        pad_right("Name", NAME_COL),
+    }
+    local any_velos = false
+    for _, row in ipairs(payload.lines or {}) do
+        if row_shows_velos(payload, row) then
+            any_velos = true
+            break
+        end
+    end
+    if any_velos then
+        cols[#cols + 1] = pad_left("Velos", VELOS_COL)
+    end
+    cols[#cols + 1] = pad_left("km/h", SPEED_COL)
+    if payload.uses_laps then
+        cols[#cols + 1] = pad_left("Rd", LAPS_COL)
+    end
+    return table.concat(cols, " ")
+end
+
+local function format_board(payload)
+    local lines = {
+        tostring(payload.header or "- LIVE -"),
+        format_table_header(payload),
+    }
+    for _, row in ipairs(payload.lines or {}) do
+        lines[#lines + 1] = format_table_row(row, payload)
+    end
+    return table.concat(lines, "\n")
+end
+
+local function format_rider_hud(payload, mine)
+    local lines = {
+        tostring(payload.header or "- LIVE -"),
+        format_table_header(payload),
+        format_table_row(mine, payload),
+    }
+    return table.concat(lines, "\n")
+end
+
+local function ensure_corner_hud(player, hid_map, pname, text)
+    local hid = hid_map[pname]
+    if hid then
+        -- Recreate if layout version changed (old centered oversized HUD).
+        local ver = hid_map[pname .. "_layout"]
+        if ver ~= HUD_LAYOUT_VERSION then
+            pcall(function()
+                player:hud_remove(hid)
+            end)
+            hid = nil
+            hid_map[pname] = nil
+        end
+    end
+    if not hid then
+        hid = player:hud_add({
+            hud_elem_type = "text",
+            position = HUD_POS,
+            alignment = HUD_ALIGN,
+            offset = HUD_OFFSET,
+            text = text,
+            number = 0xFFFFFF,
+            size = HUD_SIZE,
+            style = 1,
+            z_index = 200,
+        })
+        hid_map[pname] = hid
+        hid_map[pname .. "_layout"] = HUD_LAYOUT_VERSION
+    else
+        player:hud_change(hid, "text", text)
+        pcall(function()
+            player:hud_change(hid, "position", HUD_POS)
+            player:hud_change(hid, "alignment", HUD_ALIGN)
+            player:hud_change(hid, "offset", HUD_OFFSET)
+            player:hud_change(hid, "size", HUD_SIZE)
+        end)
+    end
+    return hid
+end
+
+local function session_mode_of(player_name)
+    if mcc_bridge and mcc_bridge.get_stored_mode then
+        return mcc_bridge.get_stored_mode(player_name)
+    end
+    return nil
+end
+
+local function clear_hud_for(player_name)
+    local player = core.get_player_by_name(player_name)
+    if not player then
+        rider_hud_ids[player_name] = nil
+        rider_hud_ids[player_name .. "_layout"] = nil
+        board_hud_ids[player_name] = nil
+        board_hud_ids[player_name .. "_layout"] = nil
+        return
+    end
+    if rider_hud_ids[player_name] then
+        pcall(function()
+            player:hud_remove(rider_hud_ids[player_name])
+        end)
+        rider_hud_ids[player_name] = nil
+        rider_hud_ids[player_name .. "_layout"] = nil
+    end
+    if board_hud_ids[player_name] then
+        pcall(function()
+            player:hud_remove(board_hud_ids[player_name])
+        end)
+        board_hud_ids[player_name] = nil
+        board_hud_ids[player_name .. "_layout"] = nil
+    end
+end
+
+local function format_remaining_mmss(remaining_s)
+    remaining_s = math.max(0, math.floor(tonumber(remaining_s) or 0))
+    local minutes = math.floor(remaining_s / 60)
+    local seconds = remaining_s % 60
+    return string.format("%d:%02d", minutes, seconds)
+end
+
+local function mode_letter_from_payload(payload)
+    if payload and payload.uses_time_limit then
+        return "V"
+    end
+    return "R"
+end
+
+local function header_with_remaining(payload, remaining_s)
+    local letter = mode_letter_from_payload(payload)
+    if payload and payload.frozen then
+        return string.format("- %s ERGEBNIS -", letter)
+    end
+    if payload and payload.uses_time_limit and remaining_s ~= nil then
+        return string.format("- %s %s -", letter, format_remaining_mmss(remaining_s))
+    end
+    return tostring((payload and payload.header) or "- LIVE -")
+end
+
+local function refresh_visible_huds()
+    local payload = last_hud_payload
+    if not payload then
+        return
+    end
+    local by_login = {}
+    for _, row in ipairs(payload.lines or {}) do
+        local login = tostring(row.luanti_login or "")
+        if login ~= "" then
+            by_login[login] = row
+        end
+        local cyclist = tostring(row.cyclist or "")
+        if cyclist ~= "" then
+            by_login[cyclist] = by_login[cyclist] or row
+        end
+    end
+    for _, player in ipairs(core.get_connected_players() or {}) do
+        local pname = player:get_player_name()
+        local mode = session_mode_of(pname)
+        local is_watch = mode == "watch"
+        local mine = by_login[pname]
+        local show_board = is_watch and (payload.spectator_board_enabled ~= false)
+        local show_rider = (not is_watch) and mine and (payload.rider_hud_enabled ~= false)
+        if show_board and board_hud_ids[pname] then
+            ensure_corner_hud(player, board_hud_ids, pname, format_board(payload))
+        elseif show_rider and rider_hud_ids[pname] and mine then
+            ensure_corner_hud(player, rider_hud_ids, pname, format_rider_hud(payload, mine))
+        end
+    end
+end
+
+local function tick_local_countdown()
+    if not last_hud_payload or not hud_ends_at then
+        return
+    end
+    if last_hud_payload.frozen or last_hud_payload.status ~= "running" then
+        hud_ends_at = nil
+        hud_last_remaining_s = nil
+        return
+    end
+    if not last_hud_payload.uses_time_limit then
+        return
+    end
+    local remaining = math.max(0, math.floor(hud_ends_at - os.time()))
+    if remaining == hud_last_remaining_s then
+        return
+    end
+    hud_last_remaining_s = remaining
+    last_hud_payload.remaining_s = remaining
+    last_hud_payload.header = header_with_remaining(last_hud_payload, remaining)
+    refresh_visible_huds()
+end
+
+function M.handle_race_hud(cmd)
+    cmd = cmd or {}
+    if cmd.clear or cmd.enabled == false then
+        last_hud_payload = nil
+        hud_ends_at = nil
+        hud_last_remaining_s = nil
+        for _, player in ipairs(core.get_connected_players() or {}) do
+            clear_hud_for(player:get_player_name())
+        end
+        return
+    end
+    last_hud_payload = cmd
+    if cmd.frozen or cmd.status ~= "running" or not cmd.uses_time_limit then
+        hud_ends_at = nil
+        hud_last_remaining_s = nil
+    else
+        local ends = tonumber(cmd.ends_at)
+        if ends and ends > 0 then
+            hud_ends_at = ends
+            -- Force immediate header sync to current second.
+            hud_last_remaining_s = nil
+            tick_local_countdown()
+        else
+            hud_ends_at = nil
+            hud_last_remaining_s = nil
+        end
+    end
+    local by_login = {}
+    for _, row in ipairs(cmd.lines or {}) do
+        local login = tostring(row.luanti_login or "")
+        if login ~= "" then
+            by_login[login] = row
+        end
+        local cyclist = tostring(row.cyclist or "")
+        if cyclist ~= "" then
+            by_login[cyclist] = by_login[cyclist] or row
+        end
+    end
+
+    for _, player in ipairs(core.get_connected_players() or {}) do
+        local pname = player:get_player_name()
+        local mode = session_mode_of(pname)
+        local is_watch = mode == "watch"
+        local mine = by_login[pname]
+        local show_board = is_watch and (cmd.spectator_board_enabled ~= false)
+        local show_rider = (not is_watch) and mine and (cmd.rider_hud_enabled ~= false)
+
+        if show_board then
+            ensure_corner_hud(player, board_hud_ids, pname, format_board(last_hud_payload or cmd))
+            if rider_hud_ids[pname] then
+                pcall(function()
+                    player:hud_remove(rider_hud_ids[pname])
+                end)
+                rider_hud_ids[pname] = nil
+                rider_hud_ids[pname .. "_layout"] = nil
+            end
+        elseif show_rider then
+            ensure_corner_hud(
+                player,
+                rider_hud_ids,
+                pname,
+                format_rider_hud(last_hud_payload or cmd, mine)
+            )
+            if board_hud_ids[pname] then
+                pcall(function()
+                    player:hud_remove(board_hud_ids[pname])
+                end)
+                board_hud_ids[pname] = nil
+                board_hud_ids[pname .. "_layout"] = nil
+            end
+        else
+            clear_hud_for(pname)
+        end
+    end
+end
+
+local lap_accum = 0
+local countdown_accum = 0
+core.register_globalstep(function(dtime)
+    lap_accum = lap_accum + dtime
+    countdown_accum = countdown_accum + dtime
+    if lap_accum >= 0.2 then
+        lap_accum = 0
+        if next(race_lanes) then
+            check_laps()
+        end
+    end
+    -- Local timer header at ~1 Hz (smooth velos countdown).
+    if countdown_accum >= 0.25 then
+        countdown_accum = 0
+        tick_local_countdown()
+    end
+end)
 
 return M

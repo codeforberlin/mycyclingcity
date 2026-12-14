@@ -234,6 +234,13 @@ mcc_bridge.cart_command = function(cmd)
     motion_arena.handle_cart_command(cmd or {})
 end
 
+mcc_bridge.report_arena_lap = function(lane_id, device_id)
+    api_post("/api/luanti/arena/lap/", {
+        lane_id = tostring(lane_id or ""),
+        device_id = tostring(device_id or ""),
+    })
+end
+
 -- Players waiting for Admin session freigabe (poll join until granted).
 local waiting_poll = {} -- name -> true
 -- True from join until first apply_join_result (HTTP auth/join in flight).
@@ -1264,6 +1271,10 @@ local function apply_bridge_commands(commands)
                 mcc_bridge.cart_command(cmd)
             elseif t == "MOTION_TICK" then
                 motion_arena.handle_motion_tick(cmd)
+            elseif t == "RACE_CONFIG" then
+                motion_arena.handle_race_config(cmd)
+            elseif t == "RACE_HUD" then
+                motion_arena.handle_race_hud(cmd)
             else
                 core.log("action", "[mcc_bridge] ignored command type=" .. t)
             end

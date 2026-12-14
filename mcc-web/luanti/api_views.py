@@ -565,6 +565,24 @@ def luanti_arena_state(request):
 
 @csrf_exempt
 @require_POST
+def luanti_arena_lap(request):
+    """Bridge reports a finish-line crossing for lap counting."""
+    data = _parse_json(request)
+    data, err = _auth_or_error(data)
+    if err:
+        return err
+    lane_id = str(data.get("lane_id") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
+    if not lane_id and not device_id:
+        return JsonResponse({"ok": False, "error": "missing_lane"}, status=400)
+    from luanti.services.arena_race.tick import apply_lap_event
+
+    state = apply_lap_event(lane_id or "", device_id=device_id)
+    return JsonResponse({"ok": True, "status": state.get("status")})
+
+
+@csrf_exempt
+@require_POST
 def luanti_counter_scan(request):
     """RFID scan → start Luanti session (API key like Minecraft counter)."""
     from api.views import validate_api_key

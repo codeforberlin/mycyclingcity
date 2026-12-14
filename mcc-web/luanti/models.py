@@ -1238,6 +1238,21 @@ class LuantiArenaMotionSettings(models.Model):
         (SIM_MODE_LIVE, _("API-Live (MQTT/ESP)")),
     ]
 
+    RACE_MODE_LAPS = "laps"
+    RACE_MODE_VELOS = "velos"
+    RACE_MODE_DUAL = "dual"
+    RACE_MODE_CHOICES = [
+        (RACE_MODE_LAPS, _("Rundenrennen")),
+        (RACE_MODE_VELOS, _("Velo-Rennen")),
+        (RACE_MODE_DUAL, _("Doppel-Sieg")),
+    ]
+    CART_LABEL_NAME_ONLY = "name_only"
+    CART_LABEL_FULL = "full"
+    CART_LABEL_CHOICES = [
+        (CART_LABEL_NAME_ONLY, _("Nur Radlername")),
+        (CART_LABEL_FULL, _("Debug: Name + Werte")),
+    ]
+
     enabled = models.BooleanField(default=False, verbose_name=_("Arena aktiv"))
     default_speed = models.FloatField(default=3.0, verbose_name=_("Standardgeschwindigkeit"))
     sim_active = models.BooleanField(
@@ -1252,6 +1267,48 @@ class LuantiArenaMotionSettings(models.Model):
         verbose_name=_("Sim-Modus"),
     )
     sim_last_error = models.CharField(max_length=500, blank=True, default="")
+    race_mode = models.CharField(
+        max_length=16,
+        choices=RACE_MODE_CHOICES,
+        default=RACE_MODE_DUAL,
+        verbose_name=_("Rennmodus"),
+    )
+    target_laps = models.PositiveIntegerField(default=5, verbose_name=_("Ziel-Runden"))
+    time_limit_seconds = models.PositiveIntegerField(
+        default=300,
+        verbose_name=_("Zeitlimit (Sekunden)"),
+        help_text=_("Für Velo-Rennen; UI zeigt Minuten."),
+    )
+    continue_after_finish = models.BooleanField(
+        default=False,
+        verbose_name=_("Nach Ziel weiterfahren"),
+    )
+    end_device_sessions_on_race_start = models.BooleanField(
+        default=True,
+        verbose_name=_("Geräte-Sessions bei Race-Start beenden"),
+        help_text=_("Session-km/Velos auf 0 setzen (wie MCC-Spielstart)."),
+    )
+    cart_label_mode = models.CharField(
+        max_length=16,
+        choices=CART_LABEL_CHOICES,
+        default=CART_LABEL_NAME_ONLY,
+        verbose_name=_("Lore-Beschriftung"),
+    )
+    rider_hud_enabled = models.BooleanField(
+        default=True,
+        verbose_name=_("Rider-HUD aktiv"),
+        help_text=_("Große Live-Werte (Velos/km/Speed) für zugewiesene Spieler."),
+    )
+    spectator_board_enabled = models.BooleanField(
+        default=True,
+        verbose_name=_("Zuschauer-Board aktiv"),
+        help_text=_("Gesamtübersicht für Session-Modus Zuschauen (Beamer/Smartboard)."),
+    )
+    lap_cooldown_seconds = models.FloatField(
+        default=3.0,
+        verbose_name=_("Lap-Cooldown (s)"),
+        help_text=_("Mindestabstand zwischen zwei Finish-Triggern derselben Spur."),
+    )
     # Cuboid used by RESET / clear_carts (all carts:cart inside). Empty = lane sweep fallback.
     clear_min_x = models.IntegerField(
         null=True,
@@ -1331,6 +1388,34 @@ class LuantiArenaLane(models.Model):
     direction_x = models.FloatField(default=1)
     direction_y = models.FloatField(default=0)
     direction_z = models.FloatField(default=0)
+    # Finish band for lap detection (Lua). Leave empty until measured in-world.
+    finish_x_min = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name=_("Ziel X min"),
+    )
+    finish_x_max = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name=_("Ziel X max"),
+    )
+    finish_z_trigger = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name=_("Ziel Z-Trigger"),
+        help_text=_("Kreuzung der Z-Linie innerhalb des X-Bands zählt als Runde."),
+    )
+    finish_z_min = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name=_("Ziel Z min"),
+        help_text=_("Optional: Z-Band statt Einzel-Trigger (für anders ausgerichtete Strecken)."),
+    )
+    finish_z_max = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name=_("Ziel Z max"),
+    )
     enabled = models.BooleanField(default=True)
     assigned_account = models.ForeignKey(
         LuantiAccount,

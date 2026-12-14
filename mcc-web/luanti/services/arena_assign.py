@@ -201,6 +201,10 @@ def auto_assign_luanti_arena(
         raise ArenaAssignError(
             _("Auto-Zuweisung nur bei gestoppter Simulation/Live-Lauf.")
         )
+    from luanti.services.arena_race import state as race_state
+
+    if race_state.load_state().get("status") == race_state.STATUS_RUNNING:
+        raise ArenaAssignError(_("Auto-Zuweisung nur bei gestopptem Rennen."))
 
     lanes = list(LuantiArenaLane.objects.filter(enabled=True).order_by("sort_order", "name"))
     if not lanes:

@@ -22,8 +22,8 @@ LOG_DIR="${MCC_DOCKER_LOG_DIR:-$PROJECT_DIR/data/logs}"
 LOG_FILE="$LOG_DIR/mcc-docker.log"
 
 # Space-separated service lists (override via env if needed).
-STACK_SERVICES="${MCC_DOCKER_STACK_SERVICES:-postgres redis mosquitto web asgi luanti-host mqtt_ingest luanti_motion_bridge}"
-APP_SERVICES="${MCC_DOCKER_APP_SERVICES:-web asgi mqtt_ingest luanti_motion_bridge}"
+STACK_SERVICES="${MCC_DOCKER_STACK_SERVICES:-postgres redis mosquitto web asgi luanti-host mqtt_ingest luanti_motion_bridge luanti_arena_race}"
+APP_SERVICES="${MCC_DOCKER_APP_SERVICES:-web asgi mqtt_ingest luanti_motion_bridge luanti_arena_race}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

@@ -141,6 +141,29 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  luanti_arena_race:
+    build: .
+    user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
+    command: ["python", "manage.py", "run_luanti_arena_race", "--interval", "1"]
+    env_file:
+      - ${MCC_DOTENV_PATH:-.env}
+    environment:
+      DB_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      MCC_DATA_DIR: /data/var/mcc
+      MCC_APP_DIR: /data/appl/mcc
+    volumes:
+      - .:/app
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/var/mcc:/data/var/mcc
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   asgi:
     build: .
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"

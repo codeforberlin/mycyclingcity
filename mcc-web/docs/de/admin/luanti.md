@@ -46,6 +46,8 @@ Unter **Luanti → Arena / Loren** (`/admin/luanti/arena/`):
 - Speichern erzeugt/aktualisiert **Spiel-Echtzeit-Bindungen** (`DeviceGameRealtimeBinding`) inkl. `game_session_id` (offene Luanti-Session-UUID oder `arena-lane-<id>`).
 - **Init** sendet `CART_COMMAND spawn` (Snap auf Schienenknoten) an `mcc_bridge`; `MOTION_TICK` setzt nur die Speed — die Mod `carts` folgt Kurven/Schienen selbst (siehe [mqtt-phase5.md](mqtt-phase5.md)).
 - **RESET / Loren abräumen:** Cuboid unter **Luanti → Arena-Einstellungen** (`clear_min_*` / `clear_max_*`). Wenn X/Z gesetzt sind, räumt `CART_COMMAND clear` alle `carts:cart` in dieser Box ab; sonst Sweep entlang der Spuren.
+- **Rennen:** Modi Runden / Velo / Doppel-Sieg, Init → Start → Stop → Reset (wie Minecraft-Arena). Live-Status-Poll `status.json`. Finish-Koordinaten pro Spur (Admin → Arena-Spur). Compose-Service `luanti_arena_race` tickt Metriken/HUD.
+- **In-Game:** Lore-Nametag = Radlername; Rider-/Zuschauer-HUD als **kompakte Tabelle oben rechts** (Platz, Name, Velos, km/h, Runden). Beamer: Session-Modus **Zuschauen** (`watch`) + Flugmodus.
 
 Unter **Luanti → Arena-Simulation** (`/admin/luanti/arena/sim/`, Permission `run_luanti_arena_sim`):
 

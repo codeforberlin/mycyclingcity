@@ -9229,6 +9229,7 @@ from luanti.arena_views import (
     luanti_arena_cyclists_json,
     luanti_arena_devices_json,
     luanti_arena_sim,
+    luanti_arena_status_json,
 )
 from luanti.admin_views import (
     luanti_accounts,
@@ -9400,6 +9401,11 @@ def get_urls_with_custom_views():
             'luanti/arena/sim/',
             admin.site.admin_view(luanti_arena_sim),
             name='luanti_arena_sim',
+        ),
+        path(
+            'luanti/arena/status.json',
+            admin.site.admin_view(luanti_arena_status_json),
+            name='luanti_arena_status_json',
         ),
         path(
             'luanti/arena/cyclists.json',

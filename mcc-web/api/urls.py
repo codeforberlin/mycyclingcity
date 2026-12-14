@@ -10,6 +10,7 @@ from django.urls import path
 from minecraft.api_views import mcc_counter_scan
 from minecraft.waitlist_views import minecraft_waitlist_public_display
 from luanti.api_views import (
+    luanti_arena_lap,
     luanti_arena_state,
     luanti_auth_check,
     luanti_password_ack,
@@ -78,6 +79,7 @@ urlpatterns = [
     path('luanti/regions/', luanti_regions, name='luanti_regions'),
     path('luanti/player/pos/', luanti_player_pos, name='luanti_player_pos'),
     path('luanti/arena/state/', luanti_arena_state, name='luanti_arena_state'),
+    path('luanti/arena/lap/', luanti_arena_lap, name='luanti_arena_lap'),
     path('luanti/counter/scan/', luanti_counter_scan, name='luanti_counter_scan'),
     path('luanti/station/config/', luanti_station_config, name='luanti_station_config'),
     path('luanti/plan/placed/', luanti_plan_placed, name='luanti_plan_placed'),

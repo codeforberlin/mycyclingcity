@@ -5,33 +5,137 @@
 {{ block.super }}
 {% include "admin/luanti/_luanti_admin_assets.html" %}
 <style>
-  .arena-lane-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; margin:16px 0; }
-  .arena-lane-card { background:#fff; border:1px solid #ddd; border-radius:8px; padding:14px; }
-  .arena-lane-card h3 { margin:0 0 8px; }
-  .arena-lane-card select { width:100%; margin-bottom:8px; min-height:40px; }
-  .arena-top-row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px; }
+.arena-wrap { max-width: 1100px; }
+.arena-status {
+  display:inline-block; padding:0.45rem 1rem; border-radius:999px;
+  font-weight:800; text-transform:uppercase; font-size:1rem;
+}
+.arena-status.idle { background:#e2e8f0; color:#334155; }
+.arena-status.running { background:#bbf7d0; color:#166534; }
+.arena-status.stopping { background:#fde68a; color:#92400e; }
+.arena-race-panel { margin:0.75rem 0 1.25rem; padding-bottom:1.25rem; border-bottom:2px solid #e2e8f0; }
+.arena-opts { display:flex; flex-wrap:wrap; gap:1rem; align-items:center; margin:0.5rem 0 1rem; font-size:1.05rem; }
+.race-mode-group { display:flex; flex-wrap:wrap; gap:0.5rem; }
+.race-mode-option {
+  display:inline-flex; align-items:center; gap:0.4rem;
+  padding:0.5rem 0.85rem; border:2px solid #94a3b8; border-radius:0.65rem;
+  background:#fff; cursor:pointer; font-weight:700;
+}
+.race-mode-option.is-active { border-color:#0ea5e9; background:#e0f2fe; }
+.arena-number-stepper { display:inline-flex; align-items:center; gap:0.35rem; }
+.arena-number-stepper input[type=number] {
+  width:7rem; padding:0.45rem 0.55rem; border:2px solid #94a3b8; border-radius:0.55rem;
+  font-size:1.1rem; font-weight:700;
+}
+.arena-number-stepper button {
+  min-width:2.4rem; min-height:2.4rem; border:2px solid #94a3b8; border-radius:0.55rem;
+  background:#fff; font-size:1.25rem; font-weight:800; cursor:pointer;
+}
+.arena-action-buttons { display:flex; flex-wrap:wrap; gap:0.75rem; margin:0.75rem 0; }
+.arena-action-buttons button {
+  padding:0.85rem 1.2rem; border-radius:0.85rem; border:0; cursor:pointer;
+  font-weight:800; font-size:1.1rem; min-width:7rem;
+}
+.btn-start { background:#16a34a; color:#fff; }
+.btn-stop { background:#dc2626; color:#fff; }
+.btn-init { background:#2563eb; color:#fff; }
+.btn-clear { background:#7c2d12; color:#fff; }
+.btn-save { background:#0f766e; color:#fff; }
+.arena-result-summary {
+  display:flex; flex-wrap:wrap; gap:1rem; background:#fef3c7; color:#92400e;
+  font-weight:800; padding:0.85rem 1rem; border-radius:0.85rem; margin:0 0 1rem;
+}
+.arena-lane-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; margin:16px 0; }
+.arena-lane-card { background:#fff; border:1px solid #ddd; border-radius:8px; padding:14px; }
+.arena-lane-card h3 { margin:0 0 8px; }
+.arena-lane-card select { width:100%; margin-bottom:8px; min-height:40px; }
+.arena-live { margin-top:0.5rem; font-size:0.95rem; color:#0f766e; font-weight:700; min-height:1.2rem; }
+.arena-top-row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px; }
+.arena-err { color:#b91c1c; font-weight:700; }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="luanti-admin">
-  <div class="status-box {% if settings.enabled %}online{% else %}offline{% endif %}">
-    {% if settings.enabled %}{% trans "Arena aktiv" %}{% else %}{% trans "Arena inaktiv" %}{% endif %}
-    · {% trans "Standard-Speed" %} {{ settings.default_speed }}
-  </div>
-
-  {% if can_run_sim %}
+<div class="luanti-admin arena-wrap" data-status-url="{% url 'admin:luanti_arena_status_json' %}">
   <p class="muted">
-    <a href="{{ sim_url }}">{% trans "Arena-Simulation öffnen" %}</a>
+    {% trans "1. Zuweisungen speichern · 2. Init · 3. Start · Reset löscht Loren (danach Init)." %}
+    {% if can_run_sim %}
+    · <a href="{{ sim_url }}">{% trans "Arena-Simulation" %}</a>
+    {% endif %}
     · <a href="{{ sessions_url }}">{% trans "Sessions" %}</a>
   </p>
-  {% endif %}
 
-  <form method="post" class="btn-row" style="margin-bottom:12px;">
+  <p>
+    <span id="arenaStatusBadge" class="arena-status {{ race.status }}">{{ race.status }}</span>
+    <span id="arenaInitialized"{% if not race.initialized %} hidden{% endif %}> · {% trans "Loren bereit" %}</span>
+    <span id="arenaRemaining"{% if race.remaining_s is None %} hidden{% endif %}>
+      · {% trans "Rest" %}: <strong id="arenaRemainingVal">{{ race.remaining_s }}</strong>s
+    </span>
+  </p>
+  <p id="arenaLastError" class="arena-err"{% if not race.last_error %} hidden{% endif %}>{{ race.last_error }}</p>
+
+  <form method="post" class="arena-race-panel">
     {% csrf_token %}
-    <button name="action" value="toggle" type="submit" class="info">{% trans "Arena aktiv umschalten" %}</button>
-    <button name="action" value="init" type="submit" class="primary">{% trans "Init (Loren spawnen)" %}</button>
-    <button name="action" value="clear_carts" type="submit" class="danger">{% trans "Alle Loren löschen" %}</button>
+    <input type="hidden" name="top_group_id" value="{{ selected_top_group_id|default:'' }}">
+    <div class="arena-opts">
+      <span>{% trans "Rennmodus" %}</span>
+      <div class="race-mode-group" id="arenaRaceModeGroup">
+        {% for mode in race.race_modes %}
+        <label class="race-mode-option{% if race.race_mode == mode.id %} is-active{% endif %}">
+          <input type="radio" name="race_mode" value="{{ mode.id }}"
+                 {% if race.race_mode == mode.id %}checked{% endif %}>
+          {{ mode.label }}
+        </label>
+        {% endfor %}
+      </div>
+      <span id="arenaLapsWrap"{% if not race.uses_laps %} hidden{% endif %}>
+        <label for="arena_target_laps">{% trans "Runden" %}</label>
+        <span class="arena-number-stepper" data-number-stepper>
+          <button type="button" data-step="-1">−</button>
+          <input id="arena_target_laps" type="number" name="target_laps" min="1" max="99" step="1"
+                 value="{{ race.target_laps|default:5 }}">
+          <button type="button" data-step="1">+</button>
+        </span>
+      </span>
+      <span id="arenaTimeWrap"{% if not race.uses_time_limit %} hidden{% endif %}>
+        <label for="arena_time_limit_minutes">{% trans "Zeitlimit (Min.)" %}</label>
+        <span class="arena-number-stepper" data-number-stepper>
+          <button type="button" data-step="-0.5">−</button>
+          <input id="arena_time_limit_minutes" type="number" name="time_limit_minutes"
+                 min="0.5" max="60" step="0.5" value="{{ race.time_limit_minutes|default:5 }}">
+          <button type="button" data-step="0.5">+</button>
+        </span>
+      </span>
+      <label style="display:inline-flex;align-items:center;gap:0.4rem;font-weight:700;">
+        <input type="hidden" name="continue_after_finish" value="0">
+        <input type="checkbox" name="continue_after_finish" value="1"
+               {% if race.continue_after_finish %}checked{% endif %}>
+        {% trans "Nach Ziel weiterfahren" %}
+      </label>
+    </div>
+
+    <div class="arena-result-summary" id="arenaResultSummary"
+         {% if not race.result.time_winner and not race.result.velo_winner %}hidden{% endif %}>
+      {% if race.result.time_winner %}
+      <span>{% trans "Strecken-Sieger" %}: {{ race.result.time_winner.cyclist }}</span>
+      {% endif %}
+      {% if race.result.velo_winner %}
+      <span>{% trans "Velo-Sieger" %}: {{ race.result.velo_winner.cyclist }}
+        ({{ race.result.velo_winner.velos }} {% trans "Velos" %})</span>
+      {% endif %}
+    </div>
+
+    <div class="arena-action-buttons">
+      <button type="submit" name="action" value="save_race_mode" class="btn-save">{% trans "Modus speichern" %}</button>
+      <button type="submit" name="action" value="init" class="btn-init">{% trans "Init" %}</button>
+      <button type="submit" name="action" value="start" class="btn-start">{% trans "Start" %}</button>
+      <button type="submit" name="action" value="stop" class="btn-stop">{% trans "Stop" %}</button>
+      <button type="submit" name="action" value="clear_all" class="btn-clear"
+              onclick="return confirm('{% trans "Alle Arena-Loren löschen? Danach Init." %}');">
+        {% trans "Reset" %}
+      </button>
+      <button type="submit" name="action" value="toggle" class="info">{% trans "Arena aktiv umschalten" %}</button>
+    </div>
   </form>
 
   <h3>{% trans "Bahn-Zuweisungen" %}</h3>
@@ -52,13 +156,13 @@
         <input type="checkbox" name="arena_sim_only" value="1">
         {% trans "Nur Simulations-Freigabe" %}
       </label>
-      <button name="arena_action" value="auto_assign" type="submit" class="primary">{% trans "Aktive erkennen" %}</button>
+      <button name="action" value="auto_assign" type="submit" class="primary">{% trans "Aktive erkennen" %}</button>
       <button name="action" value="save_assignments" type="submit" class="success">{% trans "Zuweisungen speichern" %}</button>
     </div>
 
     <div class="arena-lane-grid">
       {% for card in lane_cards %}
-      <div class="arena-lane-card">
+      <div class="arena-lane-card" data-lane-id="{{ card.lane_id }}">
         <h3>{{ card.lane_name }}</h3>
         <input type="hidden" name="lane_id" value="{{ card.lane_id }}">
         <label>{% trans "Radler" %}
@@ -83,6 +187,7 @@
         {% if card.preferred_stations %}
         <p class="muted">{% trans "Bevorzugt" %}: {{ card.preferred_stations|join:", " }}</p>
         {% endif %}
+        <div class="arena-live" data-live-for="{{ card.lane_id }}">—</div>
       </div>
       {% empty %}
       <p class="muted">{% trans "Keine Spuren konfiguriert (Admin → Arena-Spur)." %}</p>
@@ -90,4 +195,114 @@
     </div>
   </form>
 </div>
+<script>
+(function () {
+  var wrap = document.querySelector('.arena-wrap');
+  if (!wrap) return;
+  var statusUrl = wrap.getAttribute('data-status-url');
+  var modeGroup = document.getElementById('arenaRaceModeGroup');
+  var lapsWrap = document.getElementById('arenaLapsWrap');
+  var timeWrap = document.getElementById('arenaTimeWrap');
+
+  function syncModeUi() {
+    if (!modeGroup) return;
+    var checked = modeGroup.querySelector('input[name=race_mode]:checked');
+    var mode = checked ? checked.value : 'dual';
+    modeGroup.querySelectorAll('.race-mode-option').forEach(function (el) {
+      el.classList.toggle('is-active', el.querySelector('input').checked);
+    });
+    if (lapsWrap) lapsWrap.hidden = !(mode === 'laps' || mode === 'dual');
+    if (timeWrap) timeWrap.hidden = mode !== 'velos';
+  }
+  if (modeGroup) {
+    modeGroup.addEventListener('change', syncModeUi);
+    syncModeUi();
+  }
+
+  document.querySelectorAll('[data-number-stepper]').forEach(function (stepper) {
+    var input = stepper.querySelector('input[type=number]');
+    stepper.querySelectorAll('button[data-step]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var step = parseFloat(btn.getAttribute('data-step'));
+        var min = parseFloat(input.min || '0');
+        var max = parseFloat(input.max || '999');
+        var val = parseFloat(input.value || '0') + step;
+        if (val < min) val = min;
+        if (val > max) val = max;
+        input.value = (step % 1 === 0) ? String(Math.round(val)) : String(Math.round(val * 2) / 2);
+      });
+    });
+  });
+
+  function fmtLive(entry) {
+    if (!entry) return '—';
+    var parts = [];
+    if (entry.place) parts.push('#' + entry.place);
+    if (entry.velos != null) parts.push(entry.velos + ' Velos');
+    if (entry.km != null) parts.push(Number(entry.km).toFixed(2) + ' km');
+    if (entry.speed_kmh != null) parts.push(Number(entry.speed_kmh).toFixed(1) + ' km/h');
+    if (entry.lap != null) parts.push('R' + entry.lap);
+    if (entry.finished) parts.push('Ziel');
+    return parts.join(' · ') || '—';
+  }
+
+  function applyStatus(data) {
+    var badge = document.getElementById('arenaStatusBadge');
+    if (badge && data.status) {
+      badge.textContent = data.status;
+      badge.className = 'arena-status ' + data.status;
+    }
+    var init = document.getElementById('arenaInitialized');
+    if (init) init.hidden = !data.initialized;
+    var rem = document.getElementById('arenaRemaining');
+    var remVal = document.getElementById('arenaRemainingVal');
+    if (rem && remVal) {
+      if (data.remaining_s == null) {
+        rem.hidden = true;
+      } else {
+        rem.hidden = false;
+        remVal.textContent = data.remaining_s;
+      }
+    }
+    var err = document.getElementById('arenaLastError');
+    if (err) {
+      if (data.last_error) {
+        err.hidden = false;
+        err.textContent = data.last_error;
+      } else {
+        err.hidden = true;
+        err.textContent = '';
+      }
+    }
+    var summary = document.getElementById('arenaResultSummary');
+    if (summary) {
+      var tw = data.result && data.result.time_winner;
+      var vw = data.result && data.result.velo_winner;
+      if (!tw && !vw) {
+        summary.hidden = true;
+      } else {
+        summary.hidden = false;
+        var html = '';
+        if (tw) html += '<span>Strecken-Sieger: ' + (tw.cyclist || '') + '</span>';
+        if (vw) html += '<span>Velo-Sieger: ' + (vw.cyclist || '') + ' (' + (vw.velos || 0) + ' Velos)</span>';
+        summary.innerHTML = html;
+      }
+    }
+    (data.lane_cards || []).forEach(function (card) {
+      var el = document.querySelector('[data-live-for="' + card.lane_id + '"]');
+      if (el) el.textContent = fmtLive(card.live);
+    });
+  }
+
+  function poll() {
+    if (!statusUrl) return;
+    fetch(statusUrl, { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(applyStatus)
+      .catch(function () {});
+  }
+  poll();
+  setInterval(poll, 1500);
+})();
+</script>
 {% endblock %}

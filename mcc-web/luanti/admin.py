@@ -769,12 +769,35 @@ class LuantiProtectedRegionAdmin(admin.ModelAdmin):
 
 @admin.register(LuantiArenaMotionSettings)
 class LuantiArenaMotionSettingsAdmin(admin.ModelAdmin):
-    list_display = ("pk", "enabled", "default_speed", "clear_aabb_label", "updated_at")
+    list_display = (
+        "pk",
+        "enabled",
+        "race_mode",
+        "default_speed",
+        "clear_aabb_label",
+        "updated_at",
+    )
     fieldsets = (
         (
             None,
             {
                 "fields": ("enabled", "default_speed"),
+            },
+        ),
+        (
+            _("Rennen"),
+            {
+                "fields": (
+                    "race_mode",
+                    "target_laps",
+                    "time_limit_seconds",
+                    "continue_after_finish",
+                    "end_device_sessions_on_race_start",
+                    "lap_cooldown_seconds",
+                    "cart_label_mode",
+                    "rider_hud_enabled",
+                    "spectator_board_enabled",
+                ),
             },
         ),
         (
@@ -820,8 +843,52 @@ class LuantiArenaMotionSettingsAdmin(admin.ModelAdmin):
 
 @admin.register(LuantiArenaLane)
 class LuantiArenaLaneAdmin(admin.ModelAdmin):
-    list_display = ("name", "enabled", "sort_order", "assigned_account")
+    list_display = ("name", "enabled", "sort_order", "assigned_account", "finish_configured")
     filter_horizontal = ("preferred_stations",)
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": (
+                    "name",
+                    "sort_order",
+                    "enabled",
+                    "assigned_account",
+                    "preferred_stations",
+                ),
+            },
+        ),
+        (
+            _("Start / Richtung"),
+            {
+                "fields": (
+                    ("start_x", "start_y", "start_z"),
+                    ("direction_x", "direction_y", "direction_z"),
+                ),
+            },
+        ),
+        (
+            _("Ziel / Runden (Finish)"),
+            {
+                "description": _(
+                    "Einmal in der World messen. X-Band + Z-Trigger (wie Minecraft) "
+                    "oder optional Z-Band. Leer = keine Lap-Detection auf dieser Spur."
+                ),
+                "fields": (
+                    ("finish_x_min", "finish_x_max"),
+                    "finish_z_trigger",
+                    ("finish_z_min", "finish_z_max"),
+                ),
+            },
+        ),
+    )
+
+    @admin.display(boolean=True, description=_("Finish"))
+    def finish_configured(self, obj: LuantiArenaLane) -> bool:
+        return obj.finish_x_min is not None and obj.finish_x_max is not None and (
+            obj.finish_z_trigger is not None
+            or (obj.finish_z_min is not None and obj.finish_z_max is not None)
+        )
 
 
 @admin.register(LuantiStation)

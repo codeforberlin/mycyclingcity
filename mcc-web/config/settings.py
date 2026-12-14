@@ -667,6 +667,20 @@ MCC_MINECRAFT_ARENA_RACE_CONFIG = config('MCC_MINECRAFT_ARENA_RACE_CONFIG', defa
 MCC_MINECRAFT_ARENA_DEFAULT_RACE_MODE = config(
     'MCC_MINECRAFT_ARENA_DEFAULT_RACE_MODE', default='dual'
 )
+# Luanti Velo-Arena race defaults (also on LuantiArenaMotionSettings).
+MCC_LUANTI_ARENA_DEFAULT_RACE_MODE = config(
+    'MCC_LUANTI_ARENA_DEFAULT_RACE_MODE', default='dual'
+)
+MCC_LUANTI_ARENA_DEFAULT_TARGET_LAPS = config(
+    'MCC_LUANTI_ARENA_DEFAULT_TARGET_LAPS', default=5, cast=int
+)
+MCC_LUANTI_ARENA_DEFAULT_TIME_LIMIT_SECONDS = config(
+    'MCC_LUANTI_ARENA_DEFAULT_TIME_LIMIT_SECONDS', default=300, cast=int
+)
+MCC_LUANTI_ARENA_STATE_PATH = config(
+    'MCC_LUANTI_ARENA_STATE_PATH',
+    default=str(DATA_DIR / 'tmp' / 'luanti_arena_race_state.json'),
+)
 MCC_MINECRAFT_ARENA_DEFAULT_TARGET_LAPS = config(
     'MCC_MINECRAFT_ARENA_DEFAULT_TARGET_LAPS', default=5, cast=int
 )
