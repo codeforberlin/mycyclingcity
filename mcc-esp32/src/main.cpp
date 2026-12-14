@@ -7,6 +7,7 @@
  */
 
 #include <Arduino.h>
+#include <math.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
@@ -199,7 +200,10 @@ String deviceIdSuffix;
 unsigned long lastPulseTime = 0; // Timestamp of last pulse
 float currentSpeed_kmh = 0.0; // Current speed calculated from time between pulses (averaged)
 unsigned long previousPulseTime = 0; // Timestamp of previous pulse for speed calculation
-const unsigned long SPEED_TIMEOUT_MS = 5000; // After 5 seconds without pulse → 0 km/h
+const unsigned long SPEED_TIMEOUT_MS = 5000; // Hard stop if still moving after this without pulses
+const unsigned long SPEED_COAST_AFTER_MS = 350; // Start decaying speed after this gap between pulses
+const float SPEED_COAST_TAU_S = 1.1f; // Exponential coast time constant (seconds)
+unsigned long lastSpeedCoastMs = 0; // Last coast-decay update (for dt)
 const int SPEED_AVERAGE_COUNT = 5; // Number of pulses to average for speed smoothing
 float speedHistory[SPEED_AVERAGE_COUNT] = {0.0, 0.0, 0.0, 0.0, 0.0}; // Array to store last 5 speed values
 
@@ -1152,7 +1156,7 @@ void loop() {
                 sendHeartbeat();
             }
         }
-    
+
         // Only count pulses if data can be sent (valid username and no API key error)
         // Block pulse counting if errors are active, as it makes no sense to count pulses that cannot be sent
         if (hasValidUsername) {
@@ -1239,7 +1243,52 @@ void loop() {
                 }
             }
         }
-        
+
+        // Soft coast when pulses stop, then hard-zero after SPEED_TIMEOUT_MS.
+        {
+            unsigned long nowMs = millis();
+            if (lastPulseTime > 0 && currentSpeed_kmh > 0.0f) {
+                unsigned long sincePulse = nowMs - lastPulseTime;
+                if (sincePulse >= SPEED_TIMEOUT_MS) {
+                    currentSpeed_kmh = 0.0f;
+                    speedHistoryIndex = 0;
+                    speedHistoryCount = 0;
+                    for (int i = 0; i < SPEED_AVERAGE_COUNT; i++) {
+                        speedHistory[i] = 0.0f;
+                    }
+                    lastSpeedCoastMs = nowMs;
+                } else if (sincePulse >= SPEED_COAST_AFTER_MS) {
+                    if (lastSpeedCoastMs == 0 || lastSpeedCoastMs < lastPulseTime) {
+                        lastSpeedCoastMs = nowMs;
+                    } else {
+                        float dt = (nowMs - lastSpeedCoastMs) / 1000.0f;
+                        lastSpeedCoastMs = nowMs;
+                        if (dt > 0.0f && dt < 0.5f) {
+                            currentSpeed_kmh *= expf(-dt / SPEED_COAST_TAU_S);
+                        }
+                        if (currentSpeed_kmh < 0.2f) {
+                            currentSpeed_kmh = 0.0f;
+                            speedHistoryIndex = 0;
+                            speedHistoryCount = 0;
+                            for (int i = 0; i < SPEED_AVERAGE_COUNT; i++) {
+                                speedHistory[i] = 0.0f;
+                            }
+                        }
+                    }
+                } else {
+                    lastSpeedCoastMs = nowMs;
+                }
+            } else {
+                lastSpeedCoastMs = nowMs;
+            }
+        }
+
+        // Live game motion: continuous MQTT (~5 Hz, gated in publishMotionTelemetry).
+        // Independent of distance uplink interval (sendInterval_sec).
+        if (WiFi.status() == WL_CONNECTED && hasValidUsername) {
+            publishMotionTelemetry(currentSpeed_kmh, debugEnabled);
+        }
+
         // Periodic config fetch (even when Deep Sleep is disabled)
         // Also fetches on first start (lastConfigFetchTime == 0) or when interval is reached
         // Don't fetch if API key error is active (must fix API key first)
@@ -1301,9 +1350,9 @@ void loop() {
               Serial.printf("DEBUG: pulsesInInterval: %d | distanceInInterval_mm: %.1f mm\n", pulsesInInterval, distanceInInterval_mm);
             }
             // Convert speed from mm/s to km/h: (mm/s) * (3600 s/h) / (1000000 mm/km) = (mm/s) * 0.0036
+            // Interval-averaged speed for distance uplink only; live motion uses currentSpeed_kmh (~5 Hz MQTT).
             speed_kmh = (distanceInInterval_mm / (float)sendInterval_sec) * 0.0036;
-            publishMotionTelemetry(speed_kmh, debugEnabled);
-            
+
             // Send data only if distance has changed
             if (distanceInInterval_mm > 0) {
               if (debugEnabled) {

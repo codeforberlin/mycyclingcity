@@ -14,6 +14,7 @@ Server control backends for Admin GUI.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -62,6 +63,156 @@ def compose_services() -> list[str]:
     if services:
         return list(services)
     return ["web", "asgi"]
+
+
+def compose_status_services() -> list[str]:
+    """Services shown in Admin Server Control stack overview."""
+    services = getattr(settings, "MCC_DOCKER_STATUS_SERVICES", None)
+    if services:
+        return list(services)
+    return [
+        "postgres",
+        "redis",
+        "web",
+        "asgi",
+        "mosquitto",
+        "mqtt_ingest",
+        "luanti-host",
+    ]
+
+
+def _compose_service_ok(state: str, health: str) -> bool:
+    state_l = (state or "").lower()
+    if "running" not in state_l:
+        return False
+    health_l = (health or "").lower()
+    if health_l in {"unhealthy", "starting"}:
+        return False
+    return True
+
+
+def _parse_compose_ps_output(stdout: str) -> list[dict[str, Any]]:
+    text = (stdout or "").strip()
+    if not text:
+        return []
+    objects: list[dict] = []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                objects = [o for o in parsed if isinstance(o, dict)]
+        except json.JSONDecodeError:
+            pass
+    if not objects:
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                objects.append(obj)
+    rows: list[dict[str, Any]] = []
+    for obj in objects:
+        name = str(obj.get("Service") or obj.get("service") or "")
+        state = str(obj.get("State") or obj.get("state") or "")
+        health = str(obj.get("Health") or obj.get("health") or "")
+        if not name:
+            continue
+        rows.append(
+            {
+                "name": name,
+                "state": state,
+                "health": health,
+                "running": "running" in state.lower(),
+                "ok": _compose_service_ok(state, health),
+            }
+        )
+    return rows
+
+
+def fetch_compose_service_states(
+    service_names: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Query docker compose ps --format json for the given services.
+    Used by Server Control and Luanti Control (Daphne / motion profile).
+    """
+    backend = resolve_backend()
+    if backend != "compose":
+        return {"available": False, "backend": backend, "services": [], "error": ""}
+
+    names = list(service_names or compose_status_services())
+    if not names:
+        return {"available": True, "backend": backend, "services": [], "error": ""}
+
+    sock = Path("/var/run/docker.sock")
+    if not sock.exists():
+        return {
+            "available": False,
+            "backend": backend,
+            "services": [],
+            "error": "docker_sock_missing",
+            "warning": "Docker socket not mounted (/var/run/docker.sock).",
+        }
+
+    compose_dir = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+    try:
+        result = subprocess.run(
+            _compose_cmd("ps", "--format", "json", *names),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            cwd=str(compose_dir),
+        )
+    except FileNotFoundError:
+        return {
+            "available": False,
+            "backend": backend,
+            "services": [],
+            "error": "docker_cli_missing",
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "available": False,
+            "backend": backend,
+            "services": [],
+            "error": "docker_compose_timeout",
+        }
+
+    rows = _parse_compose_ps_output(result.stdout)
+    by_name = {r["name"]: r for r in rows}
+    ordered: list[dict[str, Any]] = []
+    for name in names:
+        if name in by_name:
+            ordered.append(by_name[name])
+        else:
+            ordered.append(
+                {
+                    "name": name,
+                    "state": "not created",
+                    "health": "",
+                    "running": False,
+                    "ok": False,
+                }
+            )
+    payload: dict[str, Any] = {
+        "available": True,
+        "backend": backend,
+        "services": ordered,
+        "returncode": result.returncode,
+    }
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "").strip()
+        payload["error"] = err or f"docker compose ps exit {result.returncode}"
+    return payload
+
+
+def get_compose_stack_overview() -> dict[str, Any]:
+    """Full stack status for Admin Server Control."""
+    return fetch_compose_service_states(compose_status_services())
 
 
 def get_status() -> dict[str, Any]:

@@ -1,0 +1,78 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block extrahead %}
+{{ block.super }}
+{% include "admin/luanti/_luanti_admin_assets.html" %}
+<style>
+.sim-wrap { max-width: 960px; margin: 0 auto; }
+.sim-status { display:inline-block; padding:8px 16px; border-radius:999px; font-weight:700; text-transform:uppercase; }
+.sim-status.idle { background:#e2e8f0; color:#334155; }
+.sim-status.running { background:#bbf7d0; color:#166534; }
+.sim-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:1rem; margin:1rem 0; }
+.sim-card { background:#fff; border:2px solid #cbd5e1; border-radius:12px; padding:1rem; }
+.sim-card h3 { margin:0 0 4px; }
+.sim-card .cyclist { font-size:1.2rem; font-weight:800; margin:6px 0; }
+.sim-card input[type=number] { width:100%; padding:8px; font-size:1.1rem; font-weight:700; }
+.sim-actions { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="luanti-admin sim-wrap">
+  <h2>{{ title }}</h2>
+  <p class="muted">
+    <a href="{{ arena_url }}">{% trans "Velo-Arena (Zuweisungen)" %}</a>
+  </p>
+
+  <span class="sim-status {% if status.status == 'running' %}running{% else %}idle{% endif %}">
+    {{ status.status }}
+  </span>
+  {% if status.sim_mode %}
+  <span class="muted"> · {{ status.sim_mode }}</span>
+  {% endif %}
+  {% if motion_bridge_running %}
+  <span class="muted"> · {% trans "Motion-Bridge" %}: OK</span>
+  {% else %}
+  <span class="hint"> · {% trans "Motion-Bridge inaktiv (beim Start wird sie automatisch gestartet)" %}</span>
+  {% endif %}
+  {% if sim_publisher_running %}
+  <span class="muted"> · {% trans "Publisher" %}: OK</span>
+  {% endif %}
+  {% if status.last_error %}
+  <p class="hint">{{ status.last_error }}</p>
+  {% endif %}
+
+  {% if not has_assigned %}
+  <p class="hint">{% trans "Keine zugewiesenen Radler — zuerst in der Velo-Arena speichern." %}</p>
+  {% else %}
+  <form method="post">
+    {% csrf_token %}
+    <div class="sim-grid">
+      {% for card in status.lane_cards %}
+      <div class="sim-card">
+        <h3>{{ card.lane_name }}</h3>
+        <input type="hidden" name="lane_id" value="{{ card.lane_id }}">
+        <p class="cyclist">{{ card.cyclist|default:"—" }}</p>
+        {% if card.luanti_label %}<p class="muted">Luanti: {{ card.luanti_label }}</p>{% endif %}
+        <p class="muted">{{ card.device_name }}</p>
+        <label>{% trans "Rate (m/s)" %}
+          <input type="number" step="0.1" min="0" name="sim_rate_mps" value="{{ card.sim_rate_mps|floatformat:2 }}">
+        </label>
+        <p class="muted">≈ {{ card.sim_rate_kmh|floatformat:1 }} km/h</p>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="sim-actions">
+      <button name="action" value="save_rates" type="submit" class="info">{% trans "Raten speichern" %}</button>
+      <button name="action" value="init" type="submit" class="primary">{% trans "Init" %}</button>
+      <button name="action" value="start" type="submit" class="success">{% trans "Simulation starten" %}</button>
+      <button name="action" value="start_api" type="submit" class="success">{% trans "API-Live starten" %}</button>
+      <button name="action" value="stop" type="submit" class="danger">{% trans "Stop" %}</button>
+      <button name="action" value="clear_all" type="submit" class="danger">{% trans "Reset (Loren)" %}</button>
+    </div>
+  </form>
+  <p class="hint">{% trans "Vor dem ersten Start: Init (Loren spawnen). Ohne Motion-Bridge fahren die Loren nicht." %}</p>
+  {% endif %}
+</div>
+{% endblock %}

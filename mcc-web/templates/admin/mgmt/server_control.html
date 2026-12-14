@@ -193,6 +193,37 @@ function updateStatus(status) {
             {% trans 'Runtime: Host (scripts/mcc-web.sh).' %}
         {% endif %}
     </div>
+    {% if runtime_backend == 'compose' and compose_stack.available and compose_stack.services %}
+    <div class="module" style="margin-bottom: 20px;">
+        <h2>{% trans 'Docker Compose services' %}</h2>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 12px;">
+            {% for svc in compose_stack.services %}
+            <div class="server-status {% if svc.ok %}running{% elif svc.running %}error{% else %}stopped{% endif %}" style="margin-bottom: 0;">
+                <strong>{{ svc.name }}</strong><br>
+                <span>{% trans 'State' %}: {{ svc.state }}</span>
+                {% if svc.health %}
+                    <br><span>{% trans 'Health' %}: {{ svc.health }}</span>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% if compose_stack.warning %}
+            <p style="margin-top: 10px; font-size: 13px;"><small>{{ compose_stack.warning }}</small></p>
+        {% elif compose_stack.error %}
+            <p style="margin-top: 10px; font-size: 13px; color: #856404;"><small>{{ compose_stack.error }}</small></p>
+        {% endif %}
+    </div>
+    {% elif runtime_backend == 'compose' and not compose_stack.available %}
+    <div class="server-status error" style="margin-bottom: 16px;">
+        <strong>{% trans 'Compose overview unavailable' %}</strong>
+        {% if compose_stack.warning %}
+            <br><small>{{ compose_stack.warning }}</small>
+        {% elif compose_stack.error %}
+            <br><small>{{ compose_stack.error }}</small>
+        {% endif %}
+    </div>
+    {% endif %}
+
     <div id="server-status" class="server-status {% if status.running %}running{% else %}stopped{% endif %}">
         {% if status.running %}
             <strong>✓ {% trans 'Server is running' %}</strong>

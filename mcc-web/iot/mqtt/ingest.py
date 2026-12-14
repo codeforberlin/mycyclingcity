@@ -25,7 +25,8 @@ from iot.mqtt.topics import device_from_distance_topic, topic_prefix
 
 logger = get_logger("mqtt_ingest")
 
-MOTION_SCHEMA_VERSION = 1
+MOTION_SCHEMA_VERSION = 2
+MOTION_SCHEMA_VERSIONS = frozenset({1, 2})
 
 
 class MqttIngestHandler:
@@ -165,7 +166,8 @@ class MqttIngestHandler:
         except json.JSONDecodeError:
             return
 
-        if int(data.get("schema_version", 0)) != MOTION_SCHEMA_VERSION:
+        schema_ver = int(data.get("schema_version", 0))
+        if schema_ver not in MOTION_SCHEMA_VERSIONS:
             logger.debug("[mqtt_ingest] motion schema mismatch from %s", device_name)
             return
 

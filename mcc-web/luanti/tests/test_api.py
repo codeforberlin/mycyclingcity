@@ -103,6 +103,30 @@ def test_push_to_all_enqueues_even_with_ws_connection(db):
 
 @pytest.mark.django_db
 @override_settings(
+    MCC_LUANTI_ALLOWED_SERVER_IDS=["luanti-1"],
+)
+def test_push_motion_tick_uses_file_queue_not_db(db, tmp_path, settings):
+    """MOTION_TICK must not wait for the 5s HTTP heartbeat."""
+    from luanti.consumers import LuantiEventConsumer
+    from luanti.models import LuantiPendingCommand
+    from luanti.services.ws_cmd_queue import queue_path_for_server
+
+    settings.MCC_LUANTI_WS_CMD_QUEUE_DIR = str(tmp_path)
+    LuantiEventConsumer.connections.clear()
+    LuantiPendingCommand.objects.all().delete()
+    assert LuantiEventConsumer.push_to_all_sync(
+        {"type": "MOTION_TICK", "device_id": "box-1", "speed_mps": 2.0, "dt": 0.1}
+    ) == 1
+    assert LuantiPendingCommand.objects.filter(delivered_at__isnull=True).count() == 0
+    path = queue_path_for_server("luanti-1")
+    assert path.is_file()
+    line = path.read_text(encoding="utf-8").strip().splitlines()[-1]
+    assert '"MOTION_TICK"' in line
+    assert "box-1" in line
+
+
+@pytest.mark.django_db
+@override_settings(
     MCC_LUANTI_HTTP_SHARED_SECRET="test-secret",
     MCC_LUANTI_ALLOWED_SERVER_IDS=["luanti-1"],
 )

@@ -1,0 +1,27 @@
+# Luanti MQTT motion stream (ESP simulation)
+# Copy to luanti_mqtt_motion.toml and adjust.
+#
+# Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Broker as seen from the host (DEV: docker-published 127.0.0.1:1883).
+mqtt_host = "127.0.0.1"
+mqtt_port = 1883
+
+# Publish rate (ESP-like). Ingest coalesces ~50 ms.
+hz = 10.0
+
+# Optional global speed override (m/s). Per-lane speed wins if set below.
+# speed_mps = 2.0
+
+# Optional: limit runtime in seconds (omit / 0 = until Ctrl+C).
+# duration_s = 60
+
+# Lanes to drive. Session ID and API key are loaded from Django DB by default.
+# Use --from-arena-assignments to ignore [[lanes]] and use Velo-Arena roster.
+
+[[lanes]]
+device = "mccentw01_6C90"
+speed_mps = 2.0
+# game_session_id = "arena-lane-1"   # optional override; else active binding
+# password = "..."                  # optional; else device_specific_api_key

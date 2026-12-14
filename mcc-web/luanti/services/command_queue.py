@@ -16,9 +16,21 @@ from luanti.models import LuantiPendingCommand
 
 
 def enqueue_command(payload: dict, *, server_id: str = "") -> LuantiPendingCommand:
+    msg = payload if isinstance(payload, dict) else {"raw": payload}
+    sid = (server_id or "")[:64]
+    # Coalesce high-frequency motion: keep only the latest undelivered tick per device.
+    if msg.get("type") == "MOTION_TICK":
+        device_id = str(msg.get("device_id") or "").strip()
+        if device_id:
+            LuantiPendingCommand.objects.filter(
+                delivered_at__isnull=True,
+                server_id=sid,
+                payload__type="MOTION_TICK",
+                payload__device_id=device_id,
+            ).delete()
     return LuantiPendingCommand.objects.create(
-        server_id=(server_id or "")[:64],
-        payload=payload if isinstance(payload, dict) else {"raw": payload},
+        server_id=sid,
+        payload=msg,
     )
 
 

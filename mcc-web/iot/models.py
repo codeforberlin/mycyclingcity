@@ -445,7 +445,7 @@ class DeviceConfiguration(models.Model):
             "mqtt_topic_distance_ack": f"{base}/distance/ack",
             "mqtt_topic_velos": f"{base}/velos",
             "mqtt_topic_motion": f"{base}/motion",
-            "motion_schema_version": 1,
+            "motion_schema_version": 2,
         }
         binding = DeviceGameRealtimeBinding.objects.filter(
             device=self.device, is_active=True
@@ -504,6 +504,15 @@ class DeviceConfiguration(models.Model):
 class DeviceGameRealtimeBinding(models.Model):
     """Active game session for motion MQTT (server-side gate for ingest)."""
 
+    TARGET_ARENA_LANE = "arena_lane"
+    TARGET_VEHICLE = "vehicle_entity"
+    TARGET_PLAYER = "player_attached"
+    TARGET_KIND_CHOICES = [
+        (TARGET_ARENA_LANE, _("Arena-Spur")),
+        (TARGET_VEHICLE, _("Fahrzeug-Entity")),
+        (TARGET_PLAYER, _("Spieler angehängt")),
+    ]
+
     device = models.ForeignKey(
         Device,
         on_delete=models.CASCADE,
@@ -513,6 +522,39 @@ class DeviceGameRealtimeBinding(models.Model):
     game_session_id = models.CharField(
         max_length=128,
         verbose_name=_("Spiel-Session-ID"),
+    )
+    luanti_session = models.ForeignKey(
+        "luanti.LuantiSession",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="device_motion_bindings",
+        verbose_name=_("Luanti-Session"),
+    )
+    target_kind = models.CharField(
+        max_length=32,
+        choices=TARGET_KIND_CHOICES,
+        default=TARGET_ARENA_LANE,
+        verbose_name=_("Zieltyp"),
+    )
+    arena_lane = models.ForeignKey(
+        "luanti.LuantiArenaLane",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="device_bindings",
+        verbose_name=_("Arena-Spur"),
+    )
+    entity_name = models.CharField(
+        max_length=128,
+        blank=True,
+        default="carts:cart",
+        verbose_name=_("Entity-Typ"),
+    )
+    steering_gain = models.FloatField(default=1.0, verbose_name=_("Lenk-Verstärkung"))
+    max_speed_mps = models.FloatField(
+        default=6.0,
+        verbose_name=_("Max. Geschwindigkeit (m/s)"),
     )
     is_active = models.BooleanField(default=True, verbose_name=_("Aktiv"))
     active_until = models.DateTimeField(
@@ -536,6 +578,11 @@ class DeviceGameRealtimeBinding(models.Model):
         if self.active_until and timezone.now() > self.active_until:
             return False
         return True
+
+    def save(self, *args, **kwargs):
+        if self.luanti_session_id:
+            self.game_session_id = str(self.luanti_session_id)
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return f"{self.device.name} → {self.game_session_id}"

@@ -166,9 +166,11 @@ These are only used if NVS (Non-Volatile Storage) is empty.
 
 ### Data Transmission
 - Periodic transmission of distance, speed, and pulse data
-- JSON format via HTTP POST to `/api/update-data`
+- JSON format via HTTP POST to `/api/update-data` (or MQTT distance uplink)
 - Configurable transmission interval (default: 30 seconds)
 - Automatic retry on connection failure
+- **Game motion MQTT** (when `game_realtime_enabled` + session bound): continuous speed on `…/motion` at up to **5 Hz** (`MOTION_INTERVAL_MS = 200`), using live `currentSpeed_kmh` — independent of the distance send interval. After pedaling stops, speed **coasts down** (~1 s time constant) instead of dropping to zero abruptly; Luanti also slews cart speed gently on deceleration.
+
 
 ### Power Management
 - Deep sleep mode after inactivity (default: 300 seconds)

@@ -187,7 +187,11 @@ def luanti_host_run_user() -> str:
     from_env = os.environ.get("MCC_LUANTI_HOST_RUN_USER", "").strip()
     if from_env:
         return from_env
-    return getpass.getuser()
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        # Container runs as numeric UID (no /etc/passwd entry).
+        return os.environ.get("USER", "mccweb")
 
 
 def _compose_host_inner(action: str, host_web: Path, host_script: Path) -> str:

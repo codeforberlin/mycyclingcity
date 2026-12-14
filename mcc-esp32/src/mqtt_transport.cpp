@@ -22,6 +22,7 @@ String mqttTopicVelos = "";
 String mqttTopicMotion = "";
 String gameSessionId = "";
 uint32_t mqttDistanceSeq = 0;
+static uint32_t mqttMotionSeq = 0;
 static uint32_t mqttBootId = 0;
 
 static WiFiClient mqttWifiClient;
@@ -275,6 +276,9 @@ void publishMotionTelemetry(float speedKmh, bool debugEnabled) {
   if (!gameRealtimeEnabled || gameSessionId.length() == 0) {
     return;
   }
+  if (mqttTopicMotion.length() == 0) {
+    return;
+  }
   unsigned long now = millis();
   if (now - lastMotionPublishMs < MOTION_INTERVAL_MS) {
     return;
@@ -284,18 +288,28 @@ void publishMotionTelemetry(float speedKmh, bool debugEnabled) {
     return;
   }
   float speedMps = speedKmh / 3.6f;
+  if (speedMps < 0.0f) {
+    speedMps = 0.0f;
+  }
+  mqttMotionSeq++;
   StaticJsonDocument<256> doc;
   doc["schema_version"] = 1;
   doc["device_id"] = mqttUsername;
   doc["game_session_id"] = gameSessionId;
-  doc["seq"] = mqttDistanceSeq;
+  doc["seq"] = mqttMotionSeq;
   doc["device_ts_ms"] = (uint64_t)now;
   doc["speed_mps"] = speedMps;
   doc["steering_deg"] = 0;
   String payload;
   serializeJson(doc, payload);
-  mqttClient.publish(mqttTopicMotion.c_str(), payload.c_str(), false);
+  bool ok = mqttClient.publish(mqttTopicMotion.c_str(), payload.c_str(), false);
   if (debugEnabled) {
-    Serial.println("DEBUG: MQTT motion published");
+    Serial.printf(
+        "DEBUG: MQTT motion %s speed=%.2f m/s seq=%lu topic=%s\n",
+        ok ? "published" : "FAILED",
+        speedMps,
+        (unsigned long)mqttMotionSeq,
+        mqttTopicMotion.c_str()
+    );
   }
 }

@@ -4,38 +4,90 @@
 {% block extrahead %}
 {{ block.super }}
 {% include "admin/luanti/_luanti_admin_assets.html" %}
+<style>
+  .arena-lane-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; margin:16px 0; }
+  .arena-lane-card { background:#fff; border:1px solid #ddd; border-radius:8px; padding:14px; }
+  .arena-lane-card h3 { margin:0 0 8px; }
+  .arena-lane-card select { width:100%; margin-bottom:8px; min-height:40px; }
+  .arena-top-row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px; }
+</style>
 {% endblock %}
 
 {% block content %}
 <div class="luanti-admin">
   <div class="status-box {% if settings.enabled %}online{% else %}offline{% endif %}">
     {% if settings.enabled %}{% trans "Arena aktiv" %}{% else %}{% trans "Arena inaktiv" %}{% endif %}
-    · {% trans "Speed" %} {{ settings.default_speed }}
+    · {% trans "Standard-Speed" %} {{ settings.default_speed }}
   </div>
-  <form method="post" class="btn-row" style="margin-bottom:16px;">
+
+  {% if can_run_sim %}
+  <p class="muted">
+    <a href="{{ sim_url }}">{% trans "Arena-Simulation öffnen" %}</a>
+    · <a href="{{ sessions_url }}">{% trans "Sessions" %}</a>
+  </p>
+  {% endif %}
+
+  <form method="post" class="btn-row" style="margin-bottom:12px;">
     {% csrf_token %}
-    <button name="action" value="toggle" type="submit" class="info">{% trans "Aktiv umschalten" %}</button>
+    <button name="action" value="toggle" type="submit" class="info">{% trans "Arena aktiv umschalten" %}</button>
+    <button name="action" value="init" type="submit" class="primary">{% trans "Init (Loren spawnen)" %}</button>
     <button name="action" value="clear_carts" type="submit" class="danger">{% trans "Alle Loren löschen" %}</button>
   </form>
-  <div class="card-grid">
-    {% for lane in lanes %}
-      <div class="card">
-        <h3>{{ lane.name }}</h3>
-        <p class="muted">
-          {{ lane.start_x }}, {{ lane.start_y }}, {{ lane.start_z }}
-        </p>
-        <form method="post">
-          {% csrf_token %}
-          <input type="hidden" name="action" value="spawn_lane">
-          <input type="hidden" name="lane_id" value="{{ lane.pk }}">
-          <div class="btn-row">
-            <button type="submit" class="primary">{% trans "Lore spawnen" %}</button>
-          </div>
-        </form>
+
+  <h3>{% trans "Bahn-Zuweisungen" %}</h3>
+  <form method="post">
+    {% csrf_token %}
+    <div class="arena-top-row">
+      <label>
+        {% trans "TOP-Gruppe" %}
+        <select id="luantiArenaTop" onchange="var v=this.value; window.location='{% url 'admin:luanti_arena' %}'+(v?'?top_group='+encodeURIComponent(v):'');">
+          <option value="">{% trans "Alle" %}</option>
+          {% for g in top_groups %}
+          <option value="{{ g.pk }}" {% if selected_top_group_id == g.pk %}selected{% endif %}>{{ g.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <input type="hidden" name="top_group_id" value="{{ selected_top_group_id|default:'' }}">
+      <label style="display:flex;align-items:center;gap:6px;">
+        <input type="checkbox" name="arena_sim_only" value="1">
+        {% trans "Nur Simulations-Freigabe" %}
+      </label>
+      <button name="arena_action" value="auto_assign" type="submit" class="primary">{% trans "Aktive erkennen" %}</button>
+      <button name="action" value="save_assignments" type="submit" class="success">{% trans "Zuweisungen speichern" %}</button>
+    </div>
+
+    <div class="arena-lane-grid">
+      {% for card in lane_cards %}
+      <div class="arena-lane-card">
+        <h3>{{ card.lane_name }}</h3>
+        <input type="hidden" name="lane_id" value="{{ card.lane_id }}">
+        <label>{% trans "Radler" %}
+          <select name="cyclist">
+            <option value="">—</option>
+            {% for c in cyclists %}
+            <option value="{{ c.user_id }}" {% if card.cyclist == c.user_id %}selected{% endif %}>{{ c.user_id }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>{% trans "Gerät" %}
+          <select name="device_name">
+            <option value="">—</option>
+            {% for d in devices %}
+            <option value="{{ d.name }}" {% if card.device_name == d.name %}selected{% endif %}>{{ d.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        {% if card.luanti_label %}
+        <p class="muted">Luanti: <strong>{{ card.luanti_label }}</strong></p>
+        {% endif %}
+        {% if card.preferred_stations %}
+        <p class="muted">{% trans "Bevorzugt" %}: {{ card.preferred_stations|join:", " }}</p>
+        {% endif %}
       </div>
-    {% empty %}
-      <p class="muted">{% trans "Keine Spuren konfiguriert." %}</p>
-    {% endfor %}
-  </div>
+      {% empty %}
+      <p class="muted">{% trans "Keine Spuren konfiguriert (Admin → Arena-Spur)." %}</p>
+      {% endfor %}
+    </div>
+  </form>
 </div>
 {% endblock %}

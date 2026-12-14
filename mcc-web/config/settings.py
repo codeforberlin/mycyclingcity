@@ -762,6 +762,14 @@ MCC_MINECRAFT_WS_PUBLIC_HOST = config('MCC_MINECRAFT_WS_PUBLIC_HOST', default=''
 
 # Luanti bridge (HTTP + optional WebSocket)
 MCC_LUANTI_WS_ENABLED = config('MCC_LUANTI_WS_ENABLED', default=False, cast=bool)
+MCC_LUANTI_WS_PORT = config('MCC_LUANTI_WS_PORT', default=8002, cast=int)
+MCC_LUANTI_WS_PUBLIC_HOST = config('MCC_LUANTI_WS_PUBLIC_HOST', default='')
+MCC_LUANTI_WS_CMD_QUEUE_DIR = config(
+    'MCC_LUANTI_WS_CMD_QUEUE_DIR',
+    default=str(DATA_DIR / 'tmp' / 'luanti-ws-queue'),
+)
+LUANTI_MOTION_MAX_HZ = config('LUANTI_MOTION_MAX_HZ', default=15, cast=int)
+LUANTI_MOTION_STALE_MS = config('LUANTI_MOTION_STALE_MS', default=800, cast=int)
 MCC_LUANTI_HTTP_SHARED_SECRET = config('MCC_LUANTI_HTTP_SHARED_SECRET', default='SECRET')
 MCC_LUANTI_ALLOWED_SERVER_IDS = config('MCC_LUANTI_ALLOWED_SERVER_IDS', default='', cast=Csv())
 MCC_LUANTI_DEFAULT_SESSION_MINUTES = config('MCC_LUANTI_DEFAULT_SESSION_MINUTES', default=45, cast=int)
@@ -932,6 +940,12 @@ MCC_DOCKER_BIN = config('MCC_DOCKER_BIN', default='docker')
 MCC_DOCKER_COMPOSE_SERVICES = config(
     'MCC_DOCKER_COMPOSE_SERVICES',
     default='web,asgi,mosquitto,mqtt_ingest',
+    cast=Csv(),
+)
+# Admin Server Control overview (display only; restart uses MCC_DOCKER_COMPOSE_SERVICES).
+MCC_DOCKER_STATUS_SERVICES = config(
+    'MCC_DOCKER_STATUS_SERVICES',
+    default='postgres,redis,web,asgi,mosquitto,mqtt_ingest,luanti-host',
     cast=Csv(),
 )
 

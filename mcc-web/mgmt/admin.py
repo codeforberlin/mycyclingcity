@@ -6566,10 +6566,45 @@ class DeviceConfigurationReportAdmin(admin.ModelAdmin):
 
 @admin.register(DeviceGameRealtimeBinding)
 class DeviceGameRealtimeBindingAdmin(admin.ModelAdmin):
-    list_display = ("device", "game_session_id", "is_active", "active_until", "created_at")
-    list_filter = ("is_active",)
+    list_display = (
+        "device",
+        "game_session_id",
+        "luanti_session",
+        "target_kind",
+        "arena_lane",
+        "is_active",
+        "active_until",
+        "created_at",
+    )
+    list_filter = ("is_active", "target_kind")
     search_fields = ("device__name", "game_session_id")
-    raw_id_fields = ("device",)
+    raw_id_fields = ("device", "luanti_session", "arena_lane")
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": (
+                    "device",
+                    "luanti_session",
+                    "game_session_id",
+                    "is_active",
+                    "active_until",
+                )
+            },
+        ),
+        (
+            _("Luanti Motion-Ziel"),
+            {
+                "fields": (
+                    "target_kind",
+                    "arena_lane",
+                    "entity_name",
+                    "steering_gain",
+                    "max_speed_mps",
+                ),
+            },
+        ),
+    )
 
 
 @admin.register(DeviceConfigurationDiff)
@@ -7946,6 +7981,7 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
         user_can_manage_luanti_sessions,
         user_can_manage_luanti_stations,
         user_can_manage_luanti_game_mods,
+        user_can_run_luanti_arena_sim,
     )
     from luanti.services.city_preset_permissions import user_can_manage_city_presets
 
@@ -8488,6 +8524,17 @@ def get_app_list_with_custom_ordering(self, request, app_label=None):
         luanti_arena_section = []
         if luanti_arena_tile:
             luanti_arena_section.append(luanti_arena_tile)
+        if user_can_run_luanti_arena_sim(request.user):
+            luanti_arena_section.append(
+                {
+                    'name': _('Arena-Simulation'),
+                    'object_name': 'Luanti Arena Sim',
+                    'perms': {'add': False, 'change': False, 'delete': False, 'view': True},
+                    'admin_url': reverse('admin:luanti_arena_sim'),
+                    'add_url': None,
+                    'view_only': True,
+                }
+            )
         for object_name in luanti_arena_model_order:
             entry = models_by_object.get(object_name)
             if entry:
@@ -9177,13 +9224,18 @@ from minecraft.waitlist_views import (
     minecraft_waitlist_display,
     minecraft_waitlist_manage,
 )
+from luanti.arena_views import (
+    luanti_arena,
+    luanti_arena_cyclists_json,
+    luanti_arena_devices_json,
+    luanti_arena_sim,
+)
 from luanti.admin_views import (
     luanti_accounts,
     luanti_account_detail,
     luanti_account_inventory_edit,
     luanti_account_reveal_password,
     luanti_action,
-    luanti_arena,
     luanti_city,
     luanti_control,
     luanti_game_mod_detail,
@@ -9344,6 +9396,21 @@ def get_urls_with_custom_views():
             name='luanti_run_preset',
         ),
         path('luanti/arena/', admin.site.admin_view(luanti_arena), name='luanti_arena'),
+        path(
+            'luanti/arena/sim/',
+            admin.site.admin_view(luanti_arena_sim),
+            name='luanti_arena_sim',
+        ),
+        path(
+            'luanti/arena/cyclists.json',
+            admin.site.admin_view(luanti_arena_cyclists_json),
+            name='luanti_arena_cyclists_json',
+        ),
+        path(
+            'luanti/arena/devices.json',
+            admin.site.admin_view(luanti_arena_devices_json),
+            name='luanti_arena_devices_json',
+        ),
         path('luanti/stations/', admin.site.admin_view(luanti_stations), name='luanti_stations'),
         path(
             'minecraft/auth-failover/',

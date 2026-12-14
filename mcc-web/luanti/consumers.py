@@ -16,6 +16,7 @@ from luanti.services.bridge_connection import (
     touch_bridge_connection,
 )
 from luanti.services.http_security import verify_signature
+from luanti.services.ws_policy import is_luanti_ws_listener_enabled
 
 logger = get_logger("luanti")
 
@@ -25,11 +26,15 @@ class LuantiEventConsumer(AsyncJsonWebsocketConsumer):
     pending_commands: list[dict] = []
 
     async def connect(self):
-        if not settings.MCC_LUANTI_WS_ENABLED:
-            await self.close(code=4001)
+        if not await self._listener_enabled():
+            await self.close(code=4002)
             return
         self.bound_server_id = None
         await self.accept()
+
+    @database_sync_to_async
+    def _listener_enabled(self) -> bool:
+        return is_luanti_ws_listener_enabled()
 
     async def disconnect(self, close_code):
         if self.bound_server_id:
@@ -98,12 +103,37 @@ class LuantiEventConsumer(AsyncJsonWebsocketConsumer):
         return True
 
     @classmethod
+    def _default_server_ids(cls) -> list[str]:
+        ids = list(cls.connections.keys())
+        if ids:
+            return ids
+        allowed = list(settings.MCC_LUANTI_ALLOWED_SERVER_IDS or [])
+        return [allowed[0]] if allowed else ["luanti-1"]
+
+    @classmethod
     def push_to_all_sync(cls, message: dict) -> int:
-        """Enqueue for HTTP heartbeat (mcc_bridge). Optionally mirror over live WS."""
+        """Push to Luanti: file queue (low-latency), live WS, DB heartbeat fallback."""
         from luanti.services.command_queue import enqueue_command
+        from luanti.services.ws_cmd_queue import append_command
 
         msg = message if isinstance(message, dict) else {"raw": message}
-        enqueue_command(msg)
+        is_motion = msg.get("type") == "MOTION_TICK"
+
+        # Low-latency path for motion: shared JSONL file polled by mcc_bridge (~20 Hz).
+        # Non-motion stays on DB heartbeat (+ optional live WS) to avoid double dispatch.
+        file_ok = 0
+        if is_motion:
+            for server_id in cls._default_server_ids():
+                try:
+                    append_command(server_id, msg)
+                    file_ok += 1
+                except Exception as exc:
+                    logger.warning(
+                        "luanti file queue append failed server=%s error=%s",
+                        server_id,
+                        exc,
+                    )
+
         ws_count = 0
         for server_id, consumer in list(cls.connections.items()):
             try:
@@ -113,5 +143,9 @@ class LuantiEventConsumer(AsyncJsonWebsocketConsumer):
                 ws_count += 1
             except Exception as exc:
                 logger.warning("luanti ws push failed server=%s error=%s", server_id, exc)
-        # mcc_bridge delivers commands only via /heartbeat/ poll — queue is authoritative.
-        return max(ws_count, 1)
+
+        if not is_motion:
+            enqueue_command(msg)
+        elif file_ok == 0 and ws_count == 0:
+            enqueue_command(msg)
+        return max(file_ok, ws_count, 1)

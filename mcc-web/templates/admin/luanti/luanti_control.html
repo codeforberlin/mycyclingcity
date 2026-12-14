@@ -45,6 +45,79 @@
     {% endif %}
   </div>
 
+  <h3 style="margin-top:20px;">{% trans "WebSocket (Echtzeit)" %}</h3>
+  {% if not ws_env_enabled %}
+  <p class="hint">
+    {% trans "Hinweis: MCC_LUANTI_WS_ENABLED ist in .env auf False — Listener und Bridges werden trotzdem über diese Seite gesteuert. Daphne (asgi-Container) muss laufen." %}
+  </p>
+  {% endif %}
+
+  <div class="status-box {% if daphne_ok %}online{% else %}offline{% endif %}">
+    {% if daphne_ok %}
+      <strong>✓ {% trans "Daphne (ASGI) erreichbar" %}</strong>
+    {% else %}
+      <strong>✗ {% trans "Daphne (ASGI) nicht erreichbar" %}</strong>
+    {% endif %}
+    <br><small><code>{{ ws_url }}</code>
+      {% if daphne_tcp.host %} · TCP {{ daphne_tcp.host }}:{{ daphne_tcp.port }}{% endif %}
+      {% if asgi_compose %} · Compose: {{ asgi_compose.state }}{% if asgi_compose.health %} ({{ asgi_compose.health }}){% endif %}{% endif %}
+      {% if daphne_tcp.error and not daphne_ok %} — {{ daphne_tcp.error }}{% endif %}
+    </small>
+  </div>
+
+  <div class="status-box {% if ws_listener_on %}online{% else %}offline{% endif %}">
+    {% if ws_listener_on %}
+      <strong>✓ {% trans "WebSocket-Listener an" %}</strong>
+    {% else %}
+      <strong>✗ {% trans "WebSocket-Listener aus" %}</strong>
+    {% endif %}
+    <br><small>{% trans "Schaltbar über die Buttons unten (Luanti Control, nicht .env)." %}</small>
+  </div>
+
+  <div class="status-box {% if ws_client_running %}online{% else %}offline{% endif %}">
+    {% if ws_client_running %}
+      <strong>✓ {% trans "WS-Bridge läuft" %}</strong>
+    {% else %}
+      <strong>✗ {% trans "WS-Bridge gestoppt" %}</strong>
+    {% endif %}
+    {% if ws_client.pid %}
+      <br><small>PID: {{ ws_client.pid }}{% if ws_client.output %} — {{ ws_client.output }}{% endif %}</small>
+    {% endif %}
+  </div>
+
+  <div class="status-box {% if motion_bridge_running or motion_compose.ok %}online{% else %}offline{% endif %}">
+    {% if motion_bridge_running %}
+      <strong>✓ {% trans "Motion-Bridge läuft" %} ({% trans "Web-Container-Prozess" %})</strong>
+      {% if motion_bridge.pid %}
+        <br><small>PID: {{ motion_bridge.pid }}</small>
+      {% endif %}
+    {% elif motion_compose and motion_compose.ok %}
+      <strong>✓ {% trans "Motion-Bridge läuft" %} (Compose)</strong>
+      <br><small>{{ motion_compose.state }}{% if motion_compose.health %} · {{ motion_compose.health }}{% endif %}</small>
+    {% else %}
+      <strong>✗ {% trans "Motion-Bridge gestoppt" %}</strong>
+      {% if motion_compose and motion_compose.state %}
+        <br><small>Compose: {{ motion_compose.state }}</small>
+      {% endif %}
+    {% endif %}
+  </div>
+
+  <p class="muted">
+    {% trans ".env MCC_LUANTI_WS_ENABLED" %}: {% if ws_env_enabled %}{% trans "True" %}{% else %}{% trans "False" %}{% endif %}
+  </p>
+  <div class="btn-row" style="margin-bottom:16px;">
+    <button type="button" class="primary" onclick="performLuantiAction('ws-listener-start', this)">{% trans "WebSocket-Verbindungen an" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('ws-listener-stop', this)">{% trans "WebSocket-Verbindungen aus" %}</button>
+    <button type="button" class="primary" onclick="performLuantiAction('ws-bridge-start', this)">{% trans "WS-Bridge starten" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('ws-bridge-stop', this)">{% trans "WS-Bridge stoppen" %}</button>
+    <button type="button" onclick="performLuantiAction('ws-bridge-status', this)">{% trans "WS-Bridge Status" %}</button>
+  </div>
+  <div class="btn-row" style="margin-bottom:16px;">
+    <button type="button" class="primary" onclick="performLuantiAction('motion-bridge-start', this)">{% trans "Motion-Bridge starten" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('motion-bridge-stop', this)">{% trans "Motion-Bridge stoppen" %}</button>
+    <button type="button" onclick="performLuantiAction('motion-bridge-status', this)">{% trans "Motion-Bridge Status" %}</button>
+  </div>
+
   <div class="card-grid">
     <div class="card">
       <h3>{% trans "Konfiguration" %}</h3>

@@ -23,7 +23,12 @@ from django.utils.translation import gettext_lazy as _
 from pathlib import Path
 
 from mgmt.server_monitoring import get_health_checks, get_server_metrics
-from mgmt.services.server_runtime import get_status, resolve_backend, run_action
+from mgmt.services.server_runtime import (
+    get_compose_stack_overview,
+    get_status,
+    resolve_backend,
+    run_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +57,12 @@ def server_control(request):
 
     metrics = get_server_metrics()
     health_checks = get_health_checks()
+    compose_stack = get_compose_stack_overview()
 
     context = {
         "title": _("Server Control"),
         "status": status_info,
+        "compose_stack": compose_stack,
         "script_path": script_path,
         "runtime_backend": runtime_backend,
         "gunicorn_log_level": gunicorn_log_level,

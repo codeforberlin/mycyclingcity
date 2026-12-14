@@ -14,7 +14,8 @@ Unter `/admin/` → **Luanti** (rollenbasiert):
 - Sessions
 - Shop
 - Stadtsteuerung
-- Arena / Loren
+- Arena / Loren (Zuweisung Radler ↔ IoT-Gerät)
+- Arena-Simulation (`run_luanti_arena_sim`)
 - Stationen
 - Spiel-Mods (ContentDB, nur `luanti_admin` / `manage_luanti_game_mods`)
 
@@ -34,6 +35,24 @@ Unter **Luanti → Spiel-Mods** (`/admin/luanti/game-mods/`):
 - Nach erfolgreicher Installation optional **Bestätigungsdialog → Server neu starten** (wie Luanti Control), unterdrückt wenn noch globale mod.conf-Abhängigkeiten offen sind.
 
 Berechtigung: `manage_luanti_game_mods` (Preset-Gruppe `luanti_admin`, **nicht** `luanti_moderator`). Optionaler Cron/Job: `python manage.py check_luanti_game_mod_updates`. Zusätzlich read-only **Django-Changelist** `LuantiGameMod` (gleiche Permission, kein eigenes Admin-Menü-Tile).
+
+## Arena / Loren & Simulation
+
+Unter **Luanti → Arena / Loren** (`/admin/luanti/arena/`):
+
+- Bahnen (`LuantiArenaLane`) mit **Radler + IoT-Gerät** wie in der Minecraft-Velo-Arena (live IoT-Sessions aus `CyclistDeviceCurrentMileage`).
+- **Aktive erkennen** mappt Sessions auf freie Spuren (optional **bevorzugte Stationen** pro Spur im Django-Admin der Spur; optional Häkchen **Nur Simulations-Freigabe**).
+- Passender **Luanti-Account** wird angezeigt, wenn `login_name`/`id_tag` zum Radler passt.
+- Speichern erzeugt/aktualisiert **Spiel-Echtzeit-Bindungen** (`DeviceGameRealtimeBinding`) inkl. `game_session_id` (offene Luanti-Session-UUID oder `arena-lane-<id>`).
+- **Init** sendet `CART_COMMAND spawn` (Snap auf Schienenknoten) an `mcc_bridge`; `MOTION_TICK` setzt nur die Speed — die Mod `carts` folgt Kurven/Schienen selbst (siehe [mqtt-phase5.md](mqtt-phase5.md)).
+- **RESET / Loren abräumen:** Cuboid unter **Luanti → Arena-Einstellungen** (`clear_min_*` / `clear_max_*`). Wenn X/Z gesetzt sind, räumt `CART_COMMAND clear` alle `carts:cart` in dieser Box ab; sonst Sweep entlang der Spuren.
+
+Unter **Luanti → Arena-Simulation** (`/admin/luanti/arena/sim/`, Permission `run_luanti_arena_sim`):
+
+- Sim-Raten pro Spur, **Init** (Loren spawnen), **Simulation starten** (Motion-Bridge + Publisher `run_luanti_arena_sim` → **MQTT wie ESP** → `mqtt_ingest` → Redis → `MOTION_TICK`) oder **API-Live** (Motion-Bridge + echte ESP-MQTT-Pulse).
+- Im Docker-Stack läuft `luanti_motion_bridge` standardmäßig mit; alternativ Start unter **Luanti Control**.
+- Voraussetzung: Zuweisungen in der Velo-Arena, Arena **aktiv**, Gerät mit API-Key + `game_realtime_enabled`, Mosquitto/`mqtt_ingest`, Motion-Bridge; nach Binding-Änderung am Gerät **config/fetch**.
+- **Manueller MQTT-Teststrom (ohne ESP):** `scripts/test_luanti_mqtt_motion.py` (siehe [mqtt-phase5.md](mqtt-phase5.md)).
 
 ## Control (Server-Prozess)
 
@@ -216,12 +235,34 @@ mcc_bridge.server_id = luanti-1
 mcc_bridge.shared_secret = <gleich wie MCC_LUANTI_HTTP_SHARED_SECRET>
 ```
 
+## WebSocket & Motion (Admin, ohne SSH)
+
+Unter **Luanti → Control**:
+
+- **WebSocket-Verbindungen an/aus** — schaltet den Listener (`websocket_listener_enabled`); `.env` braucht weiterhin `MCC_LUANTI_WS_ENABLED=True`.
+- **WS-Bridge starten/stoppen** — Prozess `run_luanti_ws_bridge` (Empfang auf `ws/luanti/events`, Befehle in Queue-Datei für `mcc_bridge`).
+- **Motion-Bridge starten/stoppen** — `run_luanti_motion_bridge` (Redis `mcc:motion:session:*` → `MOTION_TICK`).
+
+Daphne läuft im `asgi`-Container (`:8002`). Für **flüssige Arena-Motion** schreibt die Motion-Bridge `MOTION_TICK` in die JSONL-Datei unter `MCC_LUANTI_WS_CMD_QUEUE_DIR` (ohne WS-Bridge). In `minetest.conf` setzen:
+
+```
+mcc_bridge.ws_cmd_queue_path = /data/var/mcc/tmp/luanti-ws-queue/luanti-1.jsonl
+mcc_bridge.ws_queue_interval = 0.05
+```
+
+`mcc_bridge` pollt diese Datei im Globalstep (~20 Hz). Ohne diesen Pfad kommen Motion-Ticks nur über den HTTP-Heartbeat (~5 s) — die Lore ruckelt.
+
+Details: [luanti-mqtt-motion-bridge.md](../../plans/luanti-mqtt-motion-bridge.md).
+
 ## Settings
 
 ```env
 MCC_LUANTI_WS_ENABLED=True
+MCC_LUANTI_WS_PORT=8002
+# MCC_LUANTI_WS_PUBLIC_HOST=127.0.0.1
 MCC_LUANTI_HTTP_SHARED_SECRET=...
 MCC_LUANTI_ALLOWED_SERVER_IDS=luanti-1
+LUANTI_MOTION_MAX_HZ=15
 ```
 
 ## Gruppen

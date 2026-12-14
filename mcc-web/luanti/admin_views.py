@@ -26,8 +26,6 @@ from django.views.decorators.http import require_POST
 from luanti.consumers import LuantiEventConsumer
 from luanti.models import (
     LuantiAccount,
-    LuantiArenaLane,
-    LuantiArenaMotionSettings,
     LuantiBridgeConnection,
     LuantiCityPreset,
     LuantiGameMod,
@@ -37,7 +35,6 @@ from luanti.models import (
     LuantiShopCategory,
     LuantiStation,
 )
-from luanti.services.arena import cart_command
 from luanti.services.bridge_connection import (
     bridge_is_online,
     get_connected_server_ids,
@@ -69,7 +66,6 @@ from luanti.services.permissions import (
     can_access_luanti_control,
     can_manage_luanti_game_mods,
     operator_session_top_ids,
-    user_can_access_luanti_arena,
     user_can_access_luanti_city,
     user_can_access_luanti_shop,
     user_can_change_luanti_player_inventory,
@@ -179,11 +175,41 @@ def _get_luanti_server_status() -> dict:
 @user_passes_test(can_access_luanti_control)
 @staff_member_required
 def luanti_control(request):
+    from django.conf import settings
+
+    from luanti.services.bridge_process import bridge_status
+    from luanti.services.ws_policy import is_luanti_ws_listener_enabled
+    from luanti.services.ws_url import build_luanti_websocket_url
+
     config = LuantiIntegrationConfig.get_config()
     server_status = _get_luanti_server_status()
     connected = get_connected_server_ids()
     server_running = bool(server_status.get("running"))
     bridges = list(LuantiBridgeConnection.objects.order_by("server_id"))
+    ws_env_enabled = bool(settings.MCC_LUANTI_WS_ENABLED)
+    ws_listener_on = is_luanti_ws_listener_enabled()
+    ws_client = bridge_status("luanti_ws_bridge")
+    motion_bridge = bridge_status("luanti_motion_bridge")
+    from luanti.services.ws_health import probe_luanti_ws_tcp
+    from mgmt.services.server_runtime import fetch_compose_service_states, resolve_backend
+
+    daphne_tcp = probe_luanti_ws_tcp()
+    compose_backend = resolve_backend() == "compose"
+    asgi_compose: dict | None = None
+    motion_compose: dict | None = None
+    if compose_backend:
+        for row in fetch_compose_service_states(["asgi", "luanti_motion_bridge"]).get(
+            "services", []
+        ):
+            if row.get("name") == "asgi":
+                asgi_compose = row
+            elif row.get("name") == "luanti_motion_bridge":
+                motion_compose = row
+
+    daphne_ok = bool(daphne_tcp.get("reachable")) or bool(
+        asgi_compose and asgi_compose.get("ok")
+    )
+
     context = {
         "title": _("Luanti Control"),
         "config": config,
@@ -193,6 +219,18 @@ def luanti_control(request):
         "server_running": server_running,
         "server_status": server_status,
         "luanti_log_key": "luanti_server",
+        "ws_env_enabled": ws_env_enabled,
+        "ws_listener_on": ws_listener_on,
+        "ws_url": build_luanti_websocket_url(),
+        "ws_client": ws_client,
+        "motion_bridge": motion_bridge,
+        "ws_client_running": ws_client.get("running"),
+        "motion_bridge_running": motion_bridge.get("running"),
+        "daphne_tcp": daphne_tcp,
+        "daphne_ok": daphne_ok,
+        "asgi_compose": asgi_compose,
+        "motion_compose": motion_compose,
+        "compose_backend": compose_backend,
     }
     return render(request, "admin/luanti/luanti_control.html", context)
 
@@ -201,9 +239,62 @@ def luanti_control(request):
 @staff_member_required
 @require_POST
 def luanti_action(request, action: str):
-    allowed = {"server-start", "server-stop", "server-status", "server-restart"}
+    from luanti.services.bridge_process import run_bridge_script
+    from luanti.services.ws_policy import set_ws_listener_enabled
+
+    allowed = {
+        "server-start",
+        "server-stop",
+        "server-status",
+        "server-restart",
+        "ws-listener-start",
+        "ws-listener-stop",
+        "ws-bridge-start",
+        "ws-bridge-stop",
+        "ws-bridge-status",
+        "motion-bridge-start",
+        "motion-bridge-stop",
+        "motion-bridge-status",
+    }
     if action not in allowed:
         return JsonResponse({"success": False, "error": _("Invalid action")}, status=400)
+
+    if action == "ws-listener-start":
+        set_ws_listener_enabled(True)
+        return JsonResponse({"success": True, "message": _("WebSocket-Listener aktiv")})
+    if action == "ws-listener-stop":
+        set_ws_listener_enabled(False)
+        return JsonResponse({"success": True, "message": _("WebSocket-Listener aus")})
+
+    bridge_actions = {
+        "ws-bridge-start": ("luanti_ws_bridge.sh", "start"),
+        "ws-bridge-stop": ("luanti_ws_bridge.sh", "stop"),
+        "ws-bridge-status": ("luanti_ws_bridge.sh", "status"),
+        "motion-bridge-start": ("luanti_motion_bridge.sh", "start"),
+        "motion-bridge-stop": ("luanti_motion_bridge.sh", "stop"),
+        "motion-bridge-status": ("luanti_motion_bridge.sh", "status"),
+    }
+    if action in bridge_actions:
+        script_name, sub = bridge_actions[action]
+        if action == "ws-bridge-start":
+            set_ws_listener_enabled(True)
+        result = run_bridge_script(script_name, sub, timeout=120 if sub == "start" else 15)
+        if result.get("ok"):
+            return JsonResponse(
+                {
+                    "success": True,
+                    "running": result.get("running"),
+                    "message": result.get("output") or _("OK"),
+                }
+            )
+        return JsonResponse(
+            {
+                "success": False,
+                "running": result.get("running"),
+                "error": result.get("error") or _("Failed"),
+            },
+            status=400,
+        )
 
     script_action = {
         "server-start": "start",
@@ -1874,44 +1965,6 @@ def luanti_city(request):
         request,
         "admin/luanti/luanti_city.html",
         {"title": _("Luanti Stadtsteuerung"), "presets": presets},
-    )
-
-
-@user_passes_test(user_can_access_luanti_arena)
-@staff_member_required
-def luanti_arena(request):
-    settings_obj = LuantiArenaMotionSettings.get_solo()
-    if request.method == "POST":
-        action = request.POST.get("action")
-        if action == "toggle":
-            settings_obj.enabled = not settings_obj.enabled
-            settings_obj.save(update_fields=["enabled", "updated_at"])
-            messages.success(request, _("Arena-Status aktualisiert."))
-        elif action == "clear_carts":
-            LuantiEventConsumer.push_to_all_sync(cart_command("clear"))
-            messages.success(request, _("Clear-Carts gesendet."))
-        elif action == "spawn_lane":
-            lane = get_object_or_404(LuantiArenaLane, pk=request.POST.get("lane_id"))
-            LuantiEventConsumer.push_to_all_sync(
-                cart_command(
-                    "spawn",
-                    lane_id=lane.pk,
-                    start=[lane.start_x, lane.start_y, lane.start_z],
-                    direction=[lane.direction_x, lane.direction_y, lane.direction_z],
-                    speed=settings_obj.default_speed,
-                )
-            )
-            messages.success(request, _("Spawn gesendet."))
-        return redirect("admin:luanti_arena")
-    lanes = LuantiArenaLane.objects.filter(enabled=True).order_by("sort_order", "name")
-    return render(
-        request,
-        "admin/luanti/luanti_arena.html",
-        {
-            "title": _("Luanti Arena / Loren"),
-            "settings": settings_obj,
-            "lanes": lanes,
-        },
     )
 
 

@@ -60,9 +60,15 @@ LUANTI_MODERATOR_PERMISSION_CODENAMES: tuple[str, ...] = (
     "view_luanticitypreset",
 )
 
+LUANTI_ARENA_SIM_PERMISSION_CODENAMES: tuple[str, ...] = (
+    "access_luanti_arena",
+    "run_luanti_arena_sim",
+)
+
 PRESET_GROUP_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("luanti_admin", LUANTI_ADMIN_PERMISSION_CODENAMES),
     ("luanti_moderator", LUANTI_MODERATOR_PERMISSION_CODENAMES),
+    ("luanti_arena_sim", LUANTI_ARENA_SIM_PERMISSION_CODENAMES),
 )
 
 

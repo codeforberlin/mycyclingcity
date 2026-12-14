@@ -43,7 +43,27 @@ docker compose restart mosquitto mqtt_ingest
 
 Distance-Payload = identisch zu HTTP `update_data` (+ optional `seq` für Dedup).
 
-Motion-Payload Schema v1: `schema_version`, `device_id`, `game_session_id`, `seq`, `device_ts_ms`, `speed_mps`, `steering_deg`.
+Motion-Payload Schema v1/v2: `schema_version` (1 oder 2), `device_id`, `game_session_id`, `seq`, `device_ts_ms`, `speed_mps`, `steering_deg`. v2 ist Standard in `config/fetch` (`motion_schema_version: 2`).
+
+Nach dem Ingest publiziert Redis `mcc:motion:session:{uuid}`; die **Motion-Bridge** (`run_luanti_motion_bridge`, startbar unter Luanti Control) liefert `MOTION_TICK` an den Spielserver (JSONL-Queue / WS, siehe Luanti-Doku).
+
+### Manueller Motion-Teststrom (ESP-Simulation)
+
+Zum Verifizieren der Kette **MQTT → mqtt_ingest → Redis → Motion-Bridge → Lore** ohne Hardware:
+
+```bash
+cd /home/roland/nas/public/dev/mycyclingcity/mcc-web   # oder DEV-Tree
+# optional: cp scripts/luanti_mqtt_motion.toml.example scripts/luanti_mqtt_motion.toml
+/data/appl/mcc/venv/bin/python scripts/test_luanti_mqtt_motion.py \
+  --from-arena-assignments --hz 10 --speed 2.0
+# Einzelgerät:
+/data/appl/mcc/venv/bin/python scripts/test_luanti_mqtt_motion.py \
+  --device mccentw01_6C90 --speed 2.5 --duration 60
+# Nur Payload prüfen:
+/data/appl/mcc/venv/bin/python scripts/test_luanti_mqtt_motion.py --dry-run --from-arena-assignments
+```
+
+Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passende Bindung → Mosquitto/`mqtt_ingest`/`luanti_motion_bridge` → ggf. `python manage.py sync_mqtt_broker_acl` → Skript starten. Auth = Gerätename + `device_specific_api_key` auf Topic `{prefix}/{device}/motion`. Die Admin-Aktion **Simulation starten** nutzt denselben MQTT-Pfad.
 
 ## HIL
 

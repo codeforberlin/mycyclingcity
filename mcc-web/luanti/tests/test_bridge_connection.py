@@ -71,6 +71,55 @@ def test_control_bridge_offline_when_server_stopped_despite_fresh_heartbeat(
 
 
 @pytest.mark.django_db
+def test_control_shows_ws_service_status_boxes(control_client, monkeypatch):
+    monkeypatch.setattr(
+        "luanti.admin_views._get_luanti_server_status",
+        lambda: {
+            "running": True,
+            "output": "",
+            "error": "",
+            "dir": "/data/games/mcc/luanti",
+            "world": "mycyclingcity",
+            "log": "",
+        },
+    )
+    def _bridge_status(key):
+        return {"running": key == "luanti_ws_bridge", "pid": 42, "output": "pid=42"}
+
+    monkeypatch.setattr("luanti.services.bridge_process.bridge_status", _bridge_status)
+    monkeypatch.setattr(
+        "luanti.services.ws_policy.is_luanti_ws_listener_enabled",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "luanti.services.ws_health.probe_luanti_ws_tcp",
+        lambda **kw: {
+            "reachable": True,
+            "host": "asgi",
+            "port": 8002,
+            "url": "ws://asgi:8002/ws/luanti/events",
+        },
+    )
+    monkeypatch.setattr("mgmt.services.server_runtime.resolve_backend", lambda: "compose")
+    monkeypatch.setattr(
+        "mgmt.services.server_runtime.fetch_compose_service_states",
+        lambda names: {
+            "services": [
+                {"name": "asgi", "state": "running", "health": "healthy", "ok": True, "running": True},
+                {"name": "luanti_motion_bridge", "state": "not created", "health": "", "ok": False, "running": False},
+            ]
+        },
+    )
+
+    resp = control_client.get(reverse("admin:luanti_control"))
+    assert resp.status_code == 200
+    content = resp.content.decode()
+    assert "WS-Bridge läuft" in content
+    assert "WebSocket-Listener an" in content
+    assert "Daphne (ASGI) erreichbar" in content
+
+
+@pytest.mark.django_db
 def test_luanti_action_stop_marks_bridges_disconnected(control_client, monkeypatch):
     mark_bridge_connected("luanti-1")
     LuantiBridgeConnection.objects.filter(pk="luanti-1").update(

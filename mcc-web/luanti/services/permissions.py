@@ -53,6 +53,14 @@ def user_can_access_luanti_arena(user: UserLike) -> bool:
     return user.has_perm("luanti.access_luanti_arena")
 
 
+def user_can_run_luanti_arena_sim(user: UserLike) -> bool:
+    if not _ok(user):
+        return False
+    if user.is_superuser:
+        return True
+    return user.has_perm("luanti.run_luanti_arena_sim")
+
+
 def user_can_manage_luanti_accounts(user: UserLike) -> bool:
     if not _ok(user):
         return False

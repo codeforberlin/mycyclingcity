@@ -62,8 +62,23 @@ else:
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 Path(PIDFILE).parent.mkdir(parents=True, exist_ok=True)
 
-accesslog = str(LOG_DIR / "gunicorn_access.log")
-errorlog = str(LOG_DIR / "gunicorn_error.log")
+
+def _gunicorn_log_target(path: Path) -> str:
+    """Use log file when writable; else stdout/stderr so containers never die as non-root."""
+    if os.environ.get("GUNICORN_LOG_TO_STDOUT", "").lower() in ("1", "true", "yes"):
+        return "-"
+    try:
+        if path.exists() and not os.access(path, os.W_OK):
+            return "-"
+        with open(path, "a", encoding="utf-8"):
+            pass
+        return str(path)
+    except OSError:
+        return "-"
+
+
+accesslog = _gunicorn_log_target(LOG_DIR / "gunicorn_access.log")
+errorlog = _gunicorn_log_target(LOG_DIR / "gunicorn_error.log")
 loglevel = os.environ.get("GUNICORN_LOG_LEVEL", "info")
 access_log_format = '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(D)s'
 

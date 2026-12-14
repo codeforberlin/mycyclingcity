@@ -67,6 +67,14 @@ class LuantiIntegrationConfig(models.Model):
         verbose_name=_("Sichtweite Regionen (Blöcke)"),
         help_text=_("Horizontale Distanz, ab der Outline-Partikel gezeichnet werden."),
     )
+    websocket_listener_enabled = models.BooleanField(
+        default=False,
+        verbose_name=_("WebSocket-Listener aktiv"),
+        help_text=_(
+            "Wenn aktiv, akzeptiert Daphne Verbindungen auf ws/luanti/events "
+            "(zusätzlich zu MCC_LUANTI_WS_ENABLED). Über Luanti Control schaltbar."
+        ),
+    )
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(
         django_settings.AUTH_USER_MODEL,
@@ -84,6 +92,7 @@ class LuantiIntegrationConfig(models.Model):
             ("access_luanti_city", _("Stadtsteuerung öffnen")),
             ("access_luanti_shop", _("Shop öffnen")),
             ("access_luanti_arena", _("Arena/Loren öffnen")),
+            ("run_luanti_arena_sim", _("Velo-Arena Simulation starten")),
             ("manage_luanti_accounts", _("Accounts verwalten")),
             ("manage_luanti_sessions", _("Sessions verwalten")),
             ("manage_luanti_stations", _("Stationen verwalten")),
@@ -1221,8 +1230,62 @@ class LuantiPlanMaterializeTransaction(models.Model):
 class LuantiArenaMotionSettings(models.Model):
     """Singleton arena motion settings."""
 
+    SIM_MODE_SIM = "sim"
+    SIM_MODE_LIVE = "live"
+    SIM_MODE_CHOICES = [
+        ("", _("Aus")),
+        (SIM_MODE_SIM, _("Simulation (MQTT-Teststrom)")),
+        (SIM_MODE_LIVE, _("API-Live (MQTT/ESP)")),
+    ]
+
     enabled = models.BooleanField(default=False, verbose_name=_("Arena aktiv"))
     default_speed = models.FloatField(default=3.0, verbose_name=_("Standardgeschwindigkeit"))
+    sim_active = models.BooleanField(
+        default=False,
+        verbose_name=_("Sim/Live-Lauf aktiv"),
+    )
+    sim_mode = models.CharField(
+        max_length=16,
+        choices=SIM_MODE_CHOICES,
+        blank=True,
+        default="",
+        verbose_name=_("Sim-Modus"),
+    )
+    sim_last_error = models.CharField(max_length=500, blank=True, default="")
+    # Cuboid used by RESET / clear_carts (all carts:cart inside). Empty = lane sweep fallback.
+    clear_min_x = models.IntegerField(
+        null=True,
+        blank=True,
+        verbose_name=_("Arena Min X"),
+        help_text=_("Cuboid zum Abräumen aller Loren (RESET). Alle sechs Werte setzen."),
+    )
+    clear_min_y = models.IntegerField(
+        null=True,
+        blank=True,
+        default=-2,
+        verbose_name=_("Arena Min Y"),
+    )
+    clear_min_z = models.IntegerField(
+        null=True,
+        blank=True,
+        verbose_name=_("Arena Min Z"),
+    )
+    clear_max_x = models.IntegerField(
+        null=True,
+        blank=True,
+        verbose_name=_("Arena Max X"),
+    )
+    clear_max_y = models.IntegerField(
+        null=True,
+        blank=True,
+        default=20,
+        verbose_name=_("Arena Max Y"),
+    )
+    clear_max_z = models.IntegerField(
+        null=True,
+        blank=True,
+        verbose_name=_("Arena Max Z"),
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -1233,6 +1296,27 @@ class LuantiArenaMotionSettings(models.Model):
     def get_solo(cls):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
+
+    def clear_aabb(self) -> tuple[int, int, int, int, int, int] | None:
+        """Normalized clear cuboid, or None if X/Z bounds are unset."""
+        # Require horizontal footprint; Y may use defaults once X/Z are set.
+        if (
+            self.clear_min_x is None
+            or self.clear_min_z is None
+            or self.clear_max_x is None
+            or self.clear_max_z is None
+        ):
+            return None
+        min_y = self.clear_min_y if self.clear_min_y is not None else -2
+        max_y = self.clear_max_y if self.clear_max_y is not None else 20
+        return (
+            min(int(self.clear_min_x), int(self.clear_max_x)),
+            min(int(min_y), int(max_y)),
+            min(int(self.clear_min_z), int(self.clear_max_z)),
+            max(int(self.clear_min_x), int(self.clear_max_x)),
+            max(int(min_y), int(max_y)),
+            max(int(self.clear_min_z), int(self.clear_max_z)),
+        )
 
     def __str__(self):
         return "Luanti Arena Settings"
@@ -1255,6 +1339,16 @@ class LuantiArenaLane(models.Model):
         blank=True,
         related_name="arena_lanes",
     )
+    preferred_stations = models.ManyToManyField(
+        "iot.Device",
+        blank=True,
+        related_name="luanti_preferred_arena_lanes",
+        verbose_name=_("Bevorzugte Stationen"),
+        help_text=_(
+            "IoT-Geräte, die bei „Aktive erkennen“ bevorzugt dieser Spur "
+            "zugeordnet werden. Leer = beliebige freie Session."
+        ),
+    )
 
     class Meta:
         ordering = ["sort_order", "name"]
@@ -1263,6 +1357,58 @@ class LuantiArenaLane(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class LuantiArenaAssignment(models.Model):
+    """One roster row per arena lane (cyclist + IoT device for motion)."""
+
+    lane = models.OneToOneField(
+        LuantiArenaLane,
+        on_delete=models.CASCADE,
+        related_name="assignment",
+        verbose_name=_("Spur"),
+    )
+    cyclist_user_id = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        verbose_name=_("Radler (user_id)"),
+    )
+    device = models.ForeignKey(
+        "iot.Device",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="luanti_arena_assignments",
+        verbose_name=_("IoT-Gerät"),
+    )
+    luanti_account = models.ForeignKey(
+        LuantiAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="arena_assignments",
+        verbose_name=_("Luanti-Account"),
+    )
+    sim_rate_mps = models.FloatField(
+        default=2.0,
+        verbose_name=_("Sim-Rate (m/s)"),
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        django_settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+
+    class Meta:
+        verbose_name = _("Arena-Zuweisung")
+        verbose_name_plural = _("Arena-Zuweisungen")
+
+    def __str__(self) -> str:
+        return f"{self.lane.name}: {self.cyclist_user_id or '—'}"
 
 
 class LuantiWaitingPlayer(models.Model):

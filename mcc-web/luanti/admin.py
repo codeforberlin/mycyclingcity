@@ -769,7 +769,50 @@ class LuantiProtectedRegionAdmin(admin.ModelAdmin):
 
 @admin.register(LuantiArenaMotionSettings)
 class LuantiArenaMotionSettingsAdmin(admin.ModelAdmin):
-    list_display = ("pk", "enabled", "default_speed", "updated_at")
+    list_display = ("pk", "enabled", "default_speed", "clear_aabb_label", "updated_at")
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": ("enabled", "default_speed"),
+            },
+        ),
+        (
+            _("Sim/Live"),
+            {
+                "fields": ("sim_active", "sim_mode", "sim_last_error"),
+            },
+        ),
+        (
+            _("Arena-Bereich (Loren abräumen)"),
+            {
+                "description": _(
+                    "Cuboid der Velo-Arena. RESET / „Loren abräumen“ entfernt alle "
+                    "carts:cart innerhalb dieser Box. Min/Max X und Z sind Pflicht; "
+                    "Y-Defaults (−2…20) greifen, wenn Y leer bleibt. "
+                    "Ohne X/Z: Fallback Sweep entlang der Spuren."
+                ),
+                "fields": (
+                    ("clear_min_x", "clear_min_y", "clear_min_z"),
+                    ("clear_max_x", "clear_max_y", "clear_max_z"),
+                ),
+            },
+        ),
+        (
+            _("Meta"),
+            {
+                "fields": ("updated_at",),
+            },
+        ),
+    )
+    readonly_fields = ("updated_at",)
+
+    @admin.display(description=_("Clear-AABB"))
+    def clear_aabb_label(self, obj: LuantiArenaMotionSettings) -> str:
+        aabb = obj.clear_aabb()
+        if aabb is None:
+            return "—"
+        return f"{aabb[0]},{aabb[1]},{aabb[2]} … {aabb[3]},{aabb[4]},{aabb[5]}"
 
     def has_add_permission(self, request):
         return not LuantiArenaMotionSettings.objects.exists()
@@ -778,6 +821,7 @@ class LuantiArenaMotionSettingsAdmin(admin.ModelAdmin):
 @admin.register(LuantiArenaLane)
 class LuantiArenaLaneAdmin(admin.ModelAdmin):
     list_display = ("name", "enabled", "sort_order", "assigned_account")
+    filter_horizontal = ("preferred_stations",)
 
 
 @admin.register(LuantiStation)

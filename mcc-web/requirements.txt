@@ -22,5 +22,6 @@ PyYAML==6.0.2
 croniter==6.0.0
 psycopg[binary]==3.2.10
 channels-redis==4.2.1
+websockets==14.2
 redis==5.2.1
 paho-mqtt==2.1.0

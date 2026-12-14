@@ -2,7 +2,7 @@
 
 ## mcc-docker.sh
 
-Management script for the **Docker Compose** stack (`postgres`, `redis`, `web`, `asgi`). Use on DEV or any host where Gunicorn runs in containers instead of `mcc-web.sh` on the host.
+Management script for the **Docker Compose** stack (`postgres`, `redis`, `mosquitto`, `mqtt_ingest`, `web`, `asgi`, `luanti-host`). Use on DEV or any host where Gunicorn runs in containers instead of `mcc-web.sh` on the host.
 
 ```bash
 chmod +x scripts/mcc-docker.sh

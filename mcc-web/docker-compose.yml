@@ -33,8 +33,8 @@ services:
 
   web:
     build: .
-    # UID/GID: mcc-docker.sh sets id -u / id -g of the caller (start stack as mccweb on prod)
-    user: "${MCC_CONTAINER_UID:-0}:${MCC_CONTAINER_GID:-0}"
+    # UID/GID: mcc-docker.sh writes MCC_CONTAINER_UID/GID into compose.env — never run as root (0).
+    user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     group_add:
       - "${MCC_DOCKER_GROUP_GID:-0}"
     env_file:
@@ -93,7 +93,7 @@ services:
 
   mqtt_ingest:
     build: .
-    user: "${MCC_CONTAINER_UID:-0}:${MCC_CONTAINER_GID:-0}"
+    user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["python", "manage.py", "run_mqtt_ingest"]
     env_file:
       - ${MCC_DOTENV_PATH:-.env}
@@ -118,9 +118,32 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  luanti_motion_bridge:
+    build: .
+    user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
+    command: ["python", "manage.py", "run_luanti_motion_bridge"]
+    env_file:
+      - ${MCC_DOTENV_PATH:-.env}
+    environment:
+      DB_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      MCC_DATA_DIR: /data/var/mcc
+      MCC_APP_DIR: /data/appl/mcc
+    volumes:
+      - .:/app
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/var/mcc:/data/var/mcc
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   asgi:
     build: .
-    user: "${MCC_CONTAINER_UID:-0}:${MCC_CONTAINER_GID:-0}"
+    user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["daphne", "-b", "0.0.0.0", "-p", "8002", "config.asgi:application"]
     env_file:
       - ${MCC_DOTENV_PATH:-.env}

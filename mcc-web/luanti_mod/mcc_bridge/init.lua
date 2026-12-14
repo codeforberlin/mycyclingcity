@@ -28,6 +28,8 @@ local CFG = {
 }
 
 local bridge_dbg = dofile(modpath .. "/debug.lua")
+local motion_arena = dofile(modpath .. "/motion_arena.lua")
+local ws_queue = dofile(modpath .. "/ws_queue.lua")
 bridge_dbg.setup(
     bridge_dbg.parse_channels(settings_get("debug", "")),
     { debug_heartbeat = tostring(settings_get("debug_heartbeat", "false")):lower() == "true" }
@@ -229,7 +231,7 @@ mcc_bridge.apply_city_steps = function(steps)
 end
 
 mcc_bridge.cart_command = function(cmd)
-    core.log("action", "[mcc_bridge] cart op=" .. tostring(cmd and cmd.op))
+    motion_arena.handle_cart_command(cmd or {})
 end
 
 -- Players waiting for Admin session freigabe (poll join until granted).
@@ -1260,6 +1262,8 @@ local function apply_bridge_commands(commands)
                 end
             elseif t == "CART_COMMAND" then
                 mcc_bridge.cart_command(cmd)
+            elseif t == "MOTION_TICK" then
+                motion_arena.handle_motion_tick(cmd)
             else
                 core.log("action", "[mcc_bridge] ignored command type=" .. t)
             end
@@ -2514,5 +2518,7 @@ core.register_chatcommand("mccsell", {
         return true
     end,
 })
+
+ws_queue.start_globalstep(apply_bridge_commands)
 
 dofile(modpath .. "/api/http_note.lua")

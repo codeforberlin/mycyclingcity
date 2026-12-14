@@ -7,7 +7,7 @@
 # @note    This code was developed with the assistance of AI (LLMs).
 
 # Manage the mcc-web Docker Compose stack (DEV / container deployment).
-# Analogous to mcc-web.sh on the host, but for postgres, redis, web, and asgi.
+# Analogous to mcc-web.sh on the host: postgres, redis, MQTT, web, asgi, luanti-host sidecar.
 #
 # Usage: ./mcc-docker.sh {start|stop|restart|reload|status|logs}
 
@@ -22,8 +22,8 @@ LOG_DIR="${MCC_DOCKER_LOG_DIR:-$PROJECT_DIR/data/logs}"
 LOG_FILE="$LOG_DIR/mcc-docker.log"
 
 # Space-separated service lists (override via env if needed).
-STACK_SERVICES="${MCC_DOCKER_STACK_SERVICES:-postgres redis web asgi luanti-host}"
-APP_SERVICES="${MCC_DOCKER_APP_SERVICES:-web asgi}"
+STACK_SERVICES="${MCC_DOCKER_STACK_SERVICES:-postgres redis mosquitto web asgi luanti-host mqtt_ingest luanti_motion_bridge}"
+APP_SERVICES="${MCC_DOCKER_APP_SERVICES:-web asgi mqtt_ingest luanti_motion_bridge}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -124,8 +124,8 @@ load_compose_env() {
   fi
   export POSTGRES_PASSWORD POSTGRES_DB POSTGRES_USER REDIS_URL DB_ENGINE 2>/dev/null || true
   log_line "INFO" "App env $env_file; MCC_DOTENV_PATH=${MCC_DOTENV_PATH:-unset}"
-  refresh_compose_env_file
   export_container_identity
+  refresh_compose_env_file
 }
 
 # Compose auto-loads COMPOSE_DIR/.env — must not be the full app file (SECRET_KEY + set -u breaks some wrappers).
@@ -145,9 +145,42 @@ refresh_compose_env_file() {
     echo "POSTGRES_DB=${POSTGRES_DB:-mcc}"
     echo "POSTGRES_USER=${POSTGRES_USER:-mcc}"
     printf 'POSTGRES_PASSWORD=%s\n' "$escaped_pw"
+    echo "MCC_CONTAINER_UID=${MCC_CONTAINER_UID:-$(id -u)}"
+    echo "MCC_CONTAINER_GID=${MCC_CONTAINER_GID:-$(id -g)}"
+    echo "MCC_DOCKER_GROUP_GID=${MCC_DOCKER_GROUP_GID:-$(getent group docker 2>/dev/null | awk -F: '{print $3}' || id -g)}"
+    echo "MCC_LUANTI_HOST_RUN_USER=${MCC_LUANTI_HOST_RUN_USER:-$(id -un)}"
   } >"$dest"
-  log_line "INFO" "Wrote compose env snippet $dest"
+  log_line "INFO" "Wrote compose env snippet $dest (uid=${MCC_CONTAINER_UID:-?})"
   sync_project_compose_dotenv
+}
+
+# Gunicorn log files must be writable by web/asgi container user (not root from a stray compose up).
+ensure_mcc_data_log_ownership() {
+  local uid gid base
+  uid="${MCC_CONTAINER_UID:-$(id -u)}"
+  gid="${MCC_CONTAINER_GID:-$(id -g)}"
+  base="${MCC_DATA_DIR:-/data/var/mcc}"
+  mkdir -p "$base/logs" "$base/tmp"
+  local path owner
+  for path in "$base/logs/gunicorn_access.log" "$base/logs/gunicorn_error.log" "$base/logs/gunicorn_startup.log"; do
+    [[ -f "$path" ]] || continue
+    owner="$(stat -c '%u' "$path" 2>/dev/null || echo "")"
+    if [[ "$owner" == "0" || "$owner" == "root" ]] || [[ "$owner" != "$uid" ]]; then
+      if chown "$uid:$gid" "$path" 2>/dev/null; then
+        log_line "INFO" "chown $path -> $uid:$gid"
+      elif command -v sudo >/dev/null 2>&1 && sudo -n chown "$uid:$gid" "$path" 2>/dev/null; then
+        log_line "INFO" "sudo chown $path -> $uid:$gid"
+      else
+        local bak="${path}.bak-root-$(date +%Y%m%d%H%M%S)"
+        if mv "$path" "$bak" 2>/dev/null; then
+          log_line "WARN" "moved unreadable root log $path -> $bak"
+        else
+          echo -e "${YELLOW}Warning: $path owned by uid $owner, not writable as $uid — web may fail to start. Fix: sudo chown $uid:$gid $path${NC}" >&2
+          log_line "WARN" "cannot fix ownership for $path (owner=$owner want=$uid)"
+        fi
+      fi
+    fi
+  done
 }
 
 # Compose always reads COMPOSE_DIR/.env for interpolation — must not point at full app secrets.
@@ -298,6 +331,7 @@ start() {
         echo -e "${BLUE}Using docker-compose.prod.yml (no Postgres/Redis host ports)${NC}"
     fi
     log_line "INFO" "start stack: $STACK_SERVICES"
+    ensure_mcc_data_log_ownership
     # shellcheck disable=SC2086
     compose up -d $STACK_SERVICES
     echo -e "${GREEN}✓ Stack started${NC}"
@@ -355,6 +389,7 @@ restart() {
     require_compose
     echo -e "${BLUE}Restarting: $APP_SERVICES${NC}"
     log_line "INFO" "restart: $APP_SERVICES"
+    ensure_mcc_data_log_ownership
     # shellcheck disable=SC2086
     compose restart $APP_SERVICES
     echo -e "${GREEN}✓ Restart completed${NC}"
@@ -466,7 +501,7 @@ usage() {
     echo ""
     echo "Commands:"
     echo "  build            docker compose build (loads /data/appl/mcc/.env via --env-file)"
-    echo "  start            Start postgres, redis, web, asgi (MCC_DOCKER_STACK_SERVICES)"
+    echo "  start            Start full stack incl. MQTT (MCC_DOCKER_STACK_SERVICES)"
     echo "  stop             Stop web and asgi only (keeps postgres/redis)"
     echo "  stop all         Stop entire stack including postgres and redis"
     echo "  restart          Restart web and asgi"
@@ -482,8 +517,8 @@ usage() {
     echo "Environment:"
     echo "  MCC_DOCKER_BIN              docker binary (default: docker)"
     echo "  MCC_DOCKER_COMPOSE_DIR      directory with docker-compose.yml"
-    echo "  MCC_DOCKER_STACK_SERVICES   services for 'start' (default: postgres redis web asgi)"
-    echo "  MCC_DOCKER_APP_SERVICES     services for stop/restart (default: web asgi)"
+    echo "  MCC_DOCKER_STACK_SERVICES   services for 'start' (default: postgres redis mosquitto web asgi luanti-host mqtt_ingest luanti_motion_bridge)"
+    echo "  MCC_DOCKER_APP_SERVICES     services for stop/restart (default: web asgi mqtt_ingest luanti_motion_bridge)"
     echo "  MCC_DOCKER_PROD_OVERRIDE=1  load docker-compose.prod.yml (cbm-srv1: auto if unset)"
     echo "  MCC_DOTENV_PATH             .env for containers (default: mcc-web/.env or /data/appl/mcc/.env)"
     echo ""
