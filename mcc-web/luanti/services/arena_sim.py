@@ -41,6 +41,8 @@ def get_sim_status() -> dict[str, Any]:
         status_label = "running"
     elif motion.sim_active and motion.sim_mode == LuantiArenaMotionSettings.SIM_MODE_LIVE:
         status_label = "running"
+    from luanti.services.arena_measure import get_measure_status
+
     return {
         "status": status_label,
         "sim_mode": motion.sim_mode,
@@ -48,6 +50,7 @@ def get_sim_status() -> dict[str, Any]:
         "enabled": motion.enabled,
         "lane_cards": cards,
         "last_error": motion.sim_last_error or "",
+        "measure": get_measure_status(),
     }
 
 

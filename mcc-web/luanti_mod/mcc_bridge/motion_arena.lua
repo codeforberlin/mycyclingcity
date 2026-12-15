@@ -885,17 +885,181 @@ function M.handle_cart_command(cmd)
     core.log("action", "[mcc_bridge] cart op=" .. op)
 end
 
-function M.handle_motion_tick(cmd)
-    M.drive(cmd)
-end
+-- ---- Lane length measure + race finish state (declared early for sampling) --
 
--- ---- Race finish zones + HUD ------------------------------------------------
-
+local measure_enabled = false
+-- blocks = unique rail cells (measure / lane length)
+-- steps = traversed rail cells including revisits (timed races / multi-lap)
+local measure_lanes = {} -- lane_id -> { visited={}, blocks=0, steps=0, path_m=0, last_pos=nil, last_key=nil, done=false }
 local race_lanes = {} -- lane_id -> finish config
 local last_lap_at = {} -- lane_id -> monotonic seconds
 local last_z = {} -- lane_id -> last z
 local was_in_finish = {} -- lane_id -> bool (for band edge)
 local lane_armed = {} -- lane_id -> true after leaving finish once (avoids spawn false lap)
+
+local function rail_pos_key(pos)
+    local r = vector.round(pos)
+    return string.format("%d,%d,%d", r.x, r.y, r.z), r
+end
+
+local function ensure_measure_lane(lane_id)
+    if lane_id == "" then
+        return nil
+    end
+    local row = measure_lanes[lane_id]
+    if not row then
+        row = {
+            visited = {},
+            blocks = 0,
+            steps = 0,
+            path_m = 0,
+            last_pos = nil,
+            last_key = nil,
+            done = false,
+        }
+        measure_lanes[lane_id] = row
+    end
+    return row
+end
+
+local function sample_path(lane_id, pos)
+    -- Accumulate rail path for measure runs and normal races (1 block ≈ 1 m).
+    if not pos then
+        return
+    end
+    lane_id = tostring(lane_id or "")
+    if lane_id == "" then
+        return
+    end
+    local tracking = measure_enabled or (race_lanes[lane_id] ~= nil)
+    if not tracking then
+        return
+    end
+    -- Same arming as laps: ignore until cart has left the start/finish zone.
+    if not lane_armed[lane_id] then
+        return
+    end
+    local row = ensure_measure_lane(lane_id)
+    if not row then
+        return
+    end
+    if measure_enabled and row.done then
+        return
+    end
+    local key, rounded = rail_pos_key(pos)
+    if is_rail_at(rounded) then
+        -- Unique cells: lane-length measure / drift check.
+        if not row.visited[key] then
+            row.visited[key] = true
+            row.blocks = row.blocks + 1
+        end
+        -- Traversed cells (incl. revisits): timed races over multiple laps.
+        if row.last_key ~= key then
+            row.steps = (tonumber(row.steps) or 0) + 1
+            row.last_key = key
+        end
+    end
+    if row.last_pos then
+        local dx = (pos.x or 0) - (row.last_pos.x or 0)
+        local dy = (pos.y or 0) - (row.last_pos.y or 0)
+        local dz = (pos.z or 0) - (row.last_pos.z or 0)
+        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        -- Ignore teleports / respawns.
+        if dist > 0.001 and dist < 8 then
+            row.path_m = row.path_m + dist
+        end
+    end
+    row.last_pos = { x = pos.x, y = pos.y, z = pos.z }
+end
+
+-- Back-compat alias used by measure finish path.
+local function sample_measure(lane_id, pos)
+    sample_path(lane_id, pos)
+end
+
+local function report_path_snapshot()
+    if not (mcc_bridge and mcc_bridge.report_arena_paths) then
+        return
+    end
+    if not next(race_lanes) and not measure_enabled then
+        return
+    end
+    local lanes = {}
+    for lane_id, row in pairs(measure_lanes) do
+        -- Measure UI wants unique rail cells; live race table wants traversed steps
+        -- so multi-lap timed runs stay consistent with path_m (1 block ≈ 1 m).
+        local block_count
+        if measure_enabled then
+            block_count = tonumber(row.blocks) or 0
+        else
+            block_count = tonumber(row.steps) or tonumber(row.blocks) or 0
+        end
+        lanes[#lanes + 1] = {
+            lane_id = lane_id,
+            blocks = block_count,
+            path_m = tonumber(row.path_m) or 0,
+            done = row.done == true,
+        }
+    end
+    if #lanes == 0 then
+        return
+    end
+    mcc_bridge.report_arena_paths(lanes)
+end
+
+local function finish_measure(lane_id, device_id)
+    lane_id = tostring(lane_id or "")
+    local row = measure_lanes[lane_id]
+    if not row or row.done then
+        return
+    end
+    row.done = true
+    local blocks = tonumber(row.blocks) or 0
+    local path_m = tonumber(row.path_m) or 0
+    if mcc_bridge and mcc_bridge.report_arena_measure then
+        mcc_bridge.report_arena_measure(lane_id, device_id, blocks, path_m)
+    end
+    core.log(
+        "action",
+        "[mcc_bridge] measure done lane="
+            .. lane_id
+            .. " blocks="
+            .. tostring(blocks)
+            .. " path_m="
+            .. string.format("%.2f", path_m)
+    )
+end
+
+function M.handle_measure_config(cmd)
+    cmd = cmd or {}
+    if cmd.clear or cmd.enabled == false or cmd.enabled == "false" then
+        measure_enabled = false
+        measure_lanes = {}
+        core.log("action", "[mcc_bridge] measure cleared")
+        return
+    end
+    if cmd.enabled == true or cmd.enabled == "true" or cmd.enabled == 1 then
+        measure_enabled = true
+        measure_lanes = {}
+        core.log("action", "[mcc_bridge] measure enabled")
+    end
+end
+
+function M.handle_motion_tick(cmd)
+    M.drive(cmd)
+    -- High-rate path sample while MQTT drives (race + measure).
+    local lane_id = tostring(cmd.lane_id or "")
+    if measure_enabled or (lane_id ~= "" and race_lanes[lane_id]) then
+        local ref = entities_by_device[tostring(cmd.device_id or "")]
+            or (lane_id ~= "" and entities_by_lane[lane_id])
+        local obj = find_entity(ref)
+        if obj and obj.get_pos then
+            sample_path(lane_id, obj:get_pos())
+        end
+    end
+end
+
+-- ---- Race finish zones + HUD ------------------------------------------------
 local rider_hud_ids = {} -- player_name -> hud id
 local board_hud_ids = {} -- player_name -> hud id
 local last_hud_payload = nil
@@ -944,6 +1108,9 @@ function M.handle_race_config(cmd)
         last_z = {}
         was_in_finish = {}
         lane_armed = {}
+        if not measure_enabled then
+            measure_lanes = {}
+        end
         return
     end
     race_lanes = {}
@@ -951,6 +1118,10 @@ function M.handle_race_config(cmd)
     last_z = {}
     was_in_finish = {}
     lane_armed = {}
+    -- Fresh path counters for each race/init unless a measure run owns them.
+    if not measure_enabled then
+        measure_lanes = {}
+    end
     if type(cmd.lanes) ~= "table" then
         return
     end
@@ -1028,6 +1199,10 @@ local function check_laps()
                     local cool = cfg.lap_cooldown_s or 3
                     if (now - last) >= cool then
                         last_lap_at[lane_id] = now
+                        if measure_enabled then
+                            sample_measure(lane_id, pos)
+                            finish_measure(lane_id, cfg.device_id)
+                        end
                         report_lap(lane_id, cfg.device_id)
                         core.log(
                             "action",
@@ -1035,6 +1210,7 @@ local function check_laps()
                         )
                     end
                 end
+                sample_path(lane_id, pos)
                 was_in_finish[lane_id] = inside
                 last_z[lane_id] = pos.z
             end
@@ -1416,15 +1592,22 @@ end
 local lap_accum = 0
 local countdown_accum = 0
 local handbrake_accum = 0
+local path_report_accum = 0
 core.register_globalstep(function(dtime)
     lap_accum = lap_accum + dtime
     countdown_accum = countdown_accum + dtime
     handbrake_accum = handbrake_accum + dtime
+    path_report_accum = path_report_accum + dtime
     if lap_accum >= 0.2 then
         lap_accum = 0
         if next(race_lanes) then
             check_laps()
         end
+    end
+    -- Push cumulative cart path (m) to Django for Admin live table.
+    if path_report_accum >= 2.0 then
+        path_report_accum = 0
+        report_path_snapshot()
     end
     -- Local timer header at ~1 Hz (smooth velos countdown).
     if countdown_accum >= 0.25 then

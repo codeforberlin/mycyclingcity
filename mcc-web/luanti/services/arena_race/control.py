@@ -224,6 +224,8 @@ def request_start(
     *,
     sim_distance: bool = False,
     api_live_pulse: bool = False,
+    sim_run_mode: str = "",
+    timer_limit_seconds: int | None = None,
 ) -> dict[str, Any]:
     settings_obj = LuantiArenaMotionSettings.get_solo()
     st = race_state.load_state()
@@ -237,6 +239,15 @@ def request_start(
 
     if sim_distance and api_live_pulse:
         raise ArenaRaceError(_("Simulation und API-Live schließen sich aus."))
+
+    run_mode = str(sim_run_mode or "").strip().lower()
+    if run_mode not in ("", "laps", "timer"):
+        raise ArenaRaceError(_("Unbekannter Sim-Laufmodus: %(m)s") % {"m": sim_run_mode})
+    # Keep timer seconds as UI draft even for lap runs (tick only uses them in timer mode).
+    try:
+        limit_s = max(1, min(3600, int(timer_limit_seconds or 60)))
+    except (TypeError, ValueError):
+        limit_s = 60
 
     _reset_device_sessions(assignments, settings_obj)
     _push_race_config(assignments, settings_obj)
@@ -252,6 +263,8 @@ def request_start(
             "place": None,
             "finished": False,
             "finish_time_s": None,
+            "distance_m": 0.0,
+            "rail_blocks": 0,
         }
 
     return race_state.update_state(
@@ -262,6 +275,8 @@ def request_start(
         continue_after_finish=bool(settings_obj.continue_after_finish),
         sim_distance=bool(sim_distance),
         api_live_pulse=bool(api_live_pulse),
+        sim_run_mode=run_mode,
+        timer_limit_seconds=limit_s,
         assignments=assignments,
         live=live,
         result={},
@@ -338,7 +353,21 @@ def get_status() -> dict[str, Any]:
         )
 
     remaining_s = None
-    if uses_time_limit(race_mode) and st.get("started_at") and st.get("status") == race_state.STATUS_RUNNING:
+    sim_run_mode = str(st.get("sim_run_mode") or "")
+    timer_limit = st.get("timer_limit_seconds")
+    if (
+        sim_run_mode == "timer"
+        and st.get("started_at")
+        and timer_limit is not None
+        and st.get("status") == race_state.STATUS_RUNNING
+    ):
+        try:
+            limit = max(1, int(timer_limit))
+        except (TypeError, ValueError):
+            limit = 0
+        elapsed = time.time() - float(st["started_at"])
+        remaining_s = max(0, limit - int(elapsed))
+    elif uses_time_limit(race_mode) and st.get("started_at") and st.get("status") == race_state.STATUS_RUNNING:
         elapsed = time.time() - float(st["started_at"])
         remaining_s = max(0, time_limit_seconds - int(elapsed))
 
@@ -355,6 +384,8 @@ def get_status() -> dict[str, Any]:
         "continue_after_finish": continue_after_finish,
         "sim_distance": bool(st.get("sim_distance", False)),
         "api_live_pulse": bool(st.get("api_live_pulse", False)),
+        "sim_run_mode": sim_run_mode,
+        "timer_limit_seconds": timer_limit,
         "initialized": bool(st.get("initialized", False)),
         "enabled": bool(settings_obj.enabled),
         "last_error": st.get("last_error") or "",
@@ -362,5 +393,13 @@ def get_status() -> dict[str, Any]:
         "lane_cards": lane_cards,
         "result": st.get("result") or {},
         "remaining_s": remaining_s,
+        "started_at": st.get("started_at"),
         "clear_aabb_set": settings_obj.clear_aabb() is not None,
+        "measure": st.get("measure")
+        if isinstance(st.get("measure"), dict)
+        else {
+            "active": False,
+            "lanes": {},
+            "summary": None,
+        },
     }

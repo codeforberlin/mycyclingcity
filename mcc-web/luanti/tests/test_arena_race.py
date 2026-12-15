@@ -1,6 +1,8 @@
 # Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+from unittest.mock import patch
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
@@ -277,6 +279,58 @@ def test_race_tick_updates_heartbeat():
     race_state.update_state(status=race_state.STATUS_IDLE)
     st = race_tick_once()
     assert st.get("worker_heartbeat")
+
+
+@pytest.mark.django_db
+def test_sim_timer_expiry_ranks_by_distance_and_stops():
+    import time as time_mod
+
+    race_state.update_state(
+        status=race_state.STATUS_RUNNING,
+        race_mode="laps",
+        sim_run_mode="timer",
+        timer_limit_seconds=30,
+        started_at=time_mod.time() - 35,
+        continue_after_finish=False,
+        assignments=[
+            {"lane_id": "1", "cyclist": "A", "device_name": "d1"},
+            {"lane_id": "2", "cyclist": "B", "device_name": "d2"},
+        ],
+        live={
+            "1": {
+                "cyclist": "A",
+                "lap": 1,
+                "finished": False,
+                "distance_m": 120.5,
+                "rail_blocks": 100,
+                "km": 0.1,
+                "velos": 0,
+            },
+            "2": {
+                "cyclist": "B",
+                "lap": 1,
+                "finished": False,
+                "distance_m": 200.0,
+                "rail_blocks": 180,
+                "km": 0.2,
+                "velos": 0,
+            },
+        },
+    )
+    with (
+        patch("luanti.services.arena_race.tick.session_metrics_for_assignment") as metrics,
+        patch("luanti.services.arena_race.tick._stop_all_carts") as stop_carts,
+        patch("luanti.services.arena_race.tick.push_race_hud"),
+    ):
+        metrics.return_value = {"km": 0.0, "velos": 0, "speed_kmh": 0.0}
+        st = race_tick_once()
+    assert st["status"] == race_state.STATUS_IDLE
+    assert st["live"]["2"]["place"] == 1
+    assert st["live"]["1"]["place"] == 2
+    assert st["live"]["1"]["finished"] is True
+    assert st["live"]["2"]["finished"] is True
+    assert st["live"]["2"]["distance_m"] == 200.0
+    stop_carts.assert_called_once()
 
 
 @pytest.mark.django_db

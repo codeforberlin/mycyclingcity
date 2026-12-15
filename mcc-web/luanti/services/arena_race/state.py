@@ -64,6 +64,9 @@ def default_state() -> dict[str, Any]:
         "continue_after_finish": False,
         "sim_distance": False,
         "api_live_pulse": False,
+        # Sim GUI: "laps" | "timer" (empty = normal race control).
+        "sim_run_mode": "",
+        "timer_limit_seconds": None,
         "initialized": False,
         "assignments": [],
         "started_at": None,
@@ -73,6 +76,13 @@ def default_state() -> dict[str, Any]:
         "worker_pid": None,
         "live": {},
         "result": {},
+        "measure": {
+            "active": False,
+            "started_at": None,
+            "finished_at": None,
+            "lanes": {},
+            "summary": None,
+        },
         "updated_at": time.time(),
     }
 

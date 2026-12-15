@@ -241,6 +241,21 @@ mcc_bridge.report_arena_lap = function(lane_id, device_id)
     })
 end
 
+mcc_bridge.report_arena_measure = function(lane_id, device_id, blocks, path_m)
+    api_post("/api/luanti/arena/measure/", {
+        lane_id = tostring(lane_id or ""),
+        device_id = tostring(device_id or ""),
+        blocks = tonumber(blocks) or 0,
+        path_m = tonumber(path_m) or 0,
+    })
+end
+
+mcc_bridge.report_arena_paths = function(lanes)
+    api_post("/api/luanti/arena/paths/", {
+        lanes = lanes or {},
+    })
+end
+
 -- Players waiting for Admin session freigabe (poll join until granted).
 local waiting_poll = {} -- name -> true
 -- True from join until first apply_join_result (HTTP auth/join in flight).
@@ -1277,6 +1292,8 @@ local function apply_bridge_commands(commands)
                 motion_arena.handle_motion_tick(cmd)
             elseif t == "RACE_CONFIG" then
                 motion_arena.handle_race_config(cmd)
+            elseif t == "MEASURE_CONFIG" then
+                motion_arena.handle_measure_config(cmd)
             elseif t == "RACE_HUD" then
                 motion_arena.handle_race_hud(cmd)
             else

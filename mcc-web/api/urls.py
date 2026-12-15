@@ -11,6 +11,8 @@ from minecraft.api_views import mcc_counter_scan
 from minecraft.waitlist_views import minecraft_waitlist_public_display
 from luanti.api_views import (
     luanti_arena_lap,
+    luanti_arena_measure,
+    luanti_arena_paths,
     luanti_arena_state,
     luanti_auth_check,
     luanti_password_ack,
@@ -80,6 +82,8 @@ urlpatterns = [
     path('luanti/player/pos/', luanti_player_pos, name='luanti_player_pos'),
     path('luanti/arena/state/', luanti_arena_state, name='luanti_arena_state'),
     path('luanti/arena/lap/', luanti_arena_lap, name='luanti_arena_lap'),
+    path('luanti/arena/measure/', luanti_arena_measure, name='luanti_arena_measure'),
+    path('luanti/arena/paths/', luanti_arena_paths, name='luanti_arena_paths'),
     path('luanti/counter/scan/', luanti_counter_scan, name='luanti_counter_scan'),
     path('luanti/station/config/', luanti_station_config, name='luanti_station_config'),
     path('luanti/plan/placed/', luanti_plan_placed, name='luanti_plan_placed'),

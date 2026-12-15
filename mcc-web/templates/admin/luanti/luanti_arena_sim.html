@@ -14,7 +14,28 @@
 .sim-card h3 { margin:0 0 4px; }
 .sim-card .cyclist { font-size:1.2rem; font-weight:800; margin:6px 0; }
 .sim-card input[type=number] { width:100%; padding:8px; font-size:1.1rem; font-weight:700; }
-.sim-actions { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+.sim-actions { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; align-items:center; }
+.sim-mode { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0 4px; }
+.sim-mode .mode-btn { padding:8px 14px; border:1px solid #94a3b8; border-radius:8px; background:#fff; cursor:pointer; font-weight:700; }
+.sim-mode .mode-btn.active { background:#0f172a; color:#fff; border-color:#0f172a; }
+.sim-laps, .sim-timer { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0 4px; padding:12px; background:#f1f5f9; border-radius:12px; }
+.sim-laps label, .sim-timer label { font-weight:700; margin:0; }
+.sim-laps input[type=number], .sim-timer input[type=number] { width:4.5rem; padding:8px; font-size:1.1rem; font-weight:700; }
+.sim-laps .preset, .sim-timer .preset { padding:6px 10px; border:1px solid #94a3b8; border-radius:8px; background:#fff; cursor:pointer; font-weight:700; }
+.sim-laps .preset.active, .sim-timer .preset.active { background:#0f172a; color:#fff; border-color:#0f172a; }
+.progress-table .col-laps-only.hidden-col,
+.progress-table .col-timer-only.hidden-col { display:none; }
+.progress-box { margin-top:1rem; }
+.progress-table { width:100%; border-collapse:collapse; }
+.progress-table th, .progress-table td { text-align:left; padding:8px 10px; border-bottom:1px solid #e2e8f0; }
+.measure-box { margin-top:1.5rem; padding:1rem 1.25rem; border:2px solid #94a3b8; border-radius:12px; background:#f8fafc; }
+.measure-box h3 { margin:0 0 0.5rem; }
+.measure-table { width:100%; border-collapse:collapse; margin-top:0.75rem; }
+.measure-table th, .measure-table td { text-align:left; padding:8px 10px; border-bottom:1px solid #e2e8f0; }
+.measure-table th { font-size:0.85rem; color:#64748b; text-transform:uppercase; }
+.measure-ok { color:#166534; font-weight:700; }
+.measure-bad { color:#b91c1c; font-weight:700; }
+.measure-pending { color:#64748b; }
 </style>
 {% endblock %}
 
@@ -25,11 +46,11 @@
     <a href="{{ arena_url }}">{% trans "Velo-Arena (Zuweisungen)" %}</a>
   </p>
 
-  <span class="sim-status {% if status.status == 'running' %}running{% else %}idle{% endif %}">
+  <span id="sim-status-pill" class="sim-status {% if status.status == 'running' %}running{% else %}idle{% endif %}">
     {{ status.status }}
   </span>
   {% if status.sim_mode %}
-  <span class="muted"> · {{ status.sim_mode }}</span>
+  <span class="muted" id="sim-mode-label"> · {{ status.sim_mode }}</span>
   {% endif %}
   {% if motion_bridge_running %}
   <span class="muted"> · {% trans "Motion-Bridge" %}: OK</span>
@@ -40,13 +61,15 @@
   <span class="muted"> · {% trans "Publisher" %}: OK</span>
   {% endif %}
   {% if status.last_error %}
-  <p class="hint">{{ status.last_error }}</p>
+  <p class="hint" id="sim-last-error">{{ status.last_error }}</p>
+  {% else %}
+  <p class="hint" id="sim-last-error" hidden></p>
   {% endif %}
 
   {% if not has_assigned %}
   <p class="hint">{% trans "Keine zugewiesenen Radler — zuerst in der Velo-Arena speichern." %}</p>
   {% else %}
-  <form method="post">
+  <form method="post" id="sim-form">
     {% csrf_token %}
     <div class="sim-grid">
       {% for card in status.lane_cards %}
@@ -63,6 +86,30 @@
       </div>
       {% endfor %}
     </div>
+    <div class="sim-mode">
+      <input type="hidden" name="sim_run_mode" id="sim_run_mode" value="{{ sim_run_mode|default:'laps' }}">
+      <button type="button" class="mode-btn{% if sim_run_mode != 'timer' %} active{% endif %}" data-mode="laps">{% trans "Runden" %}</button>
+      <button type="button" class="mode-btn{% if sim_run_mode == 'timer' %} active{% endif %}" data-mode="timer">{% trans "Zeit" %}</button>
+      <span class="muted">{% trans "Runden → Zeit, Zeitrennen → Strecke (m)" %}</span>
+    </div>
+    <div class="sim-laps" id="sim-laps-panel"{% if sim_run_mode == 'timer' %} hidden{% endif %}>
+      <label for="sim_target_laps">{% trans "Runden" %}</label>
+      <input id="sim_target_laps" type="number" name="target_laps" min="1" max="99" step="1"
+             value="{{ target_laps|default:5 }}">
+      {% for n in lap_presets %}
+      <button type="button" class="preset{% if target_laps == n %} active{% endif %}" data-laps="{{ n }}">{{ n }}</button>
+      {% endfor %}
+      <span class="muted">{% trans "gilt für Simulation / API-Live (Messlauf bleibt 1 Runde)" %}</span>
+    </div>
+    <div class="sim-timer" id="sim-timer-panel"{% if sim_run_mode != 'timer' %} hidden{% endif %}>
+      <label for="sim_timer_seconds">{% trans "Dauer (s)" %}</label>
+      <input id="sim_timer_seconds" type="number" name="timer_seconds" min="1" max="3600" step="1"
+             value="{{ timer_seconds|default:60 }}">
+      {% for n in timer_presets %}
+      <button type="button" class="preset{% if timer_seconds == n %} active{% endif %}" data-timer="{{ n }}">{{ n }}</button>
+      {% endfor %}
+      <span class="muted">{% trans "nach Ablauf: Ranking nach Strecke (m)" %}</span>
+    </div>
     <div class="sim-actions">
       <button name="action" value="save_rates" type="submit" class="info">{% trans "Raten speichern" %}</button>
       <button name="action" value="init" type="submit" class="primary">{% trans "Init" %}</button>
@@ -71,8 +118,343 @@
       <button name="action" value="stop" type="submit" class="danger">{% trans "Stop" %}</button>
       <button name="action" value="clear_all" type="submit" class="danger">{% trans "Reset (Loren)" %}</button>
     </div>
+
+    <div class="progress-box">
+      <h3 id="progress-title">{% trans "Live-Stand" %}</h3>
+      <p class="muted" id="progress-meta"></p>
+      <table class="progress-table" id="progress-table">
+        <thead>
+          <tr>
+            <th>{% trans "Spur" %}</th>
+            <th>{% trans "Radler" %}</th>
+            <th class="col-laps-only">{% trans "Runde" %}</th>
+            <th class="col-laps-only">{% trans "Zeit (s)" %}</th>
+            <th class="col-timer-only">{% trans "Strecke (m)" %}</th>
+            <th class="col-timer-only">{% trans "Δ m" %}</th>
+            <th class="col-timer-only">{% trans "Blöcke" %}</th>
+            <th>{% trans "Platz" %}</th>
+          </tr>
+        </thead>
+        <tbody id="progress-tbody">
+          <tr><td colspan="5" class="muted">{% trans "Noch kein Lauf." %}</td></tr>
+        </tbody>
+      </table>
+      <p class="muted col-timer-only" id="progress-hint-timer">{% trans "Strecke = Weglänge (m); Blöcke = befahrene Schienen inkl. Wiederholungen (1 Block ≈ 1 m)." %}</p>
+      <p class="muted col-laps-only" id="progress-hint-laps">{% trans "Zeit = Zielzeit wenn fertig, sonst laufende Zeit seit Start." %}</p>
+    </div>
+
+    <div class="measure-box">
+      <h3>{% trans "Schienenlänge messen" %}</h3>
+      <p class="muted">
+        {% trans "Eine Simulationsrunde: zählt eindeutige Schienenblöcke und die gefahrene Weglänge je Spur. Alle Spuren sollten dieselbe Blockanzahl haben." %}
+      </p>
+      <div class="sim-actions">
+        <button name="action" value="measure_start" type="submit" class="primary">{% trans "Messlauf starten (1 Runde)" %}</button>
+        <button name="action" value="measure_stop" type="submit" class="danger">{% trans "Messlauf stoppen" %}</button>
+      </div>
+      <p id="measure-summary" class="muted"></p>
+      <table class="measure-table" id="measure-table">
+        <thead>
+          <tr>
+            <th>{% trans "Spur" %}</th>
+            <th>{% trans "Radler" %}</th>
+            <th>{% trans "Blöcke" %}</th>
+            <th>{% trans "Weg (m)" %}</th>
+            <th>{% trans "Δ Blöcke" %}</th>
+            <th>{% trans "Status" %}</th>
+          </tr>
+        </thead>
+        <tbody id="measure-tbody"></tbody>
+      </table>
+    </div>
   </form>
   <p class="hint">{% trans "Vor dem ersten Start: Init (Loren spawnen). Ohne Motion-Bridge fahren die Loren nicht." %}</p>
   {% endif %}
 </div>
+<script>
+(function () {
+  var statusUrl = "{{ status_url|escapejs }}";
+  var tbody = document.getElementById("measure-tbody");
+  var summaryEl = document.getElementById("measure-summary");
+  var pill = document.getElementById("sim-status-pill");
+  var errEl = document.getElementById("sim-last-error");
+  var lapsInput = document.getElementById("sim_target_laps");
+  var timerInput = document.getElementById("sim_timer_seconds");
+  var modeInput = document.getElementById("sim_run_mode");
+  var lapsPanel = document.getElementById("sim-laps-panel");
+  var timerPanel = document.getElementById("sim-timer-panel");
+  var progressBody = document.getElementById("progress-tbody");
+  var progressMeta = document.getElementById("progress-meta");
+  var progressTable = document.getElementById("progress-table");
+  if (!statusUrl) return;
+
+  var MODE_STORAGE_KEY = "mcc_luanti_arena_sim_draft";
+
+  function currentMode() {
+    return (modeInput && modeInput.value === "timer") ? "timer" : "laps";
+  }
+
+  function saveDraft() {
+    try {
+      sessionStorage.setItem(MODE_STORAGE_KEY, JSON.stringify({
+        sim_run_mode: currentMode(),
+        target_laps: lapsInput ? lapsInput.value : null,
+        timer_seconds: timerInput ? timerInput.value : null,
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  function applyFormMode(mode, opts) {
+    mode = mode === "timer" ? "timer" : "laps";
+    if (modeInput) modeInput.value = mode;
+    document.querySelectorAll(".sim-mode .mode-btn").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-mode") === mode);
+    });
+    if (lapsPanel) lapsPanel.hidden = mode === "timer";
+    if (timerPanel) timerPanel.hidden = mode !== "timer";
+    if (!opts || opts.persist !== false) saveDraft();
+  }
+
+  function applyProgressColumns(mode) {
+    mode = mode === "timer" ? "timer" : "laps";
+    if (progressTable) {
+      progressTable.querySelectorAll(".col-laps-only").forEach(function (el) {
+        el.classList.toggle("hidden-col", mode === "timer");
+      });
+      progressTable.querySelectorAll(".col-timer-only").forEach(function (el) {
+        el.classList.toggle("hidden-col", mode !== "timer");
+      });
+    }
+    var hintLaps = document.getElementById("progress-hint-laps");
+    var hintTimer = document.getElementById("progress-hint-timer");
+    if (hintLaps) hintLaps.hidden = mode === "timer";
+    if (hintTimer) hintTimer.hidden = mode !== "timer";
+  }
+
+  document.querySelectorAll(".sim-mode .mode-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var mode = btn.getAttribute("data-mode") || "laps";
+      applyFormMode(mode);
+      applyProgressColumns(mode);
+    });
+  });
+
+  // Server-rendered values (persisted on Init/Stop/Save/Start) are authoritative.
+  // sessionStorage only bridges in-page edits before the next POST.
+  applyFormMode(currentMode(), { persist: false });
+  if (lapsInput) {
+    var lv0 = parseInt(lapsInput.value, 10);
+    document.querySelectorAll(".sim-laps .preset").forEach(function (b) {
+      b.classList.toggle("active", parseInt(b.getAttribute("data-laps"), 10) === lv0);
+    });
+  }
+  if (timerInput) {
+    var tv0 = parseInt(timerInput.value, 10);
+    document.querySelectorAll(".sim-timer .preset").forEach(function (b) {
+      b.classList.toggle("active", parseInt(b.getAttribute("data-timer"), 10) === tv0);
+    });
+  }
+  saveDraft();
+  applyProgressColumns(currentMode());
+
+  var simForm = document.getElementById("sim-form");
+  if (simForm) {
+    simForm.addEventListener("submit", function () { saveDraft(); });
+  }
+
+  document.querySelectorAll(".sim-laps .preset").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var n = parseInt(btn.getAttribute("data-laps"), 10);
+      if (!lapsInput || !n) return;
+      lapsInput.value = String(n);
+      document.querySelectorAll(".sim-laps .preset").forEach(function (b) {
+        b.classList.toggle("active", b === btn);
+      });
+      saveDraft();
+    });
+  });
+  if (lapsInput) {
+    lapsInput.addEventListener("input", function () {
+      var v = parseInt(lapsInput.value, 10);
+      document.querySelectorAll(".sim-laps .preset").forEach(function (b) {
+        b.classList.toggle("active", parseInt(b.getAttribute("data-laps"), 10) === v);
+      });
+      saveDraft();
+    });
+  }
+  document.querySelectorAll(".sim-timer .preset").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var n = parseInt(btn.getAttribute("data-timer"), 10);
+      if (!timerInput || !n) return;
+      timerInput.value = String(n);
+      document.querySelectorAll(".sim-timer .preset").forEach(function (b) {
+        b.classList.toggle("active", b === btn);
+      });
+      saveDraft();
+    });
+  });
+  if (timerInput) {
+    timerInput.addEventListener("input", function () {
+      var v = parseInt(timerInput.value, 10);
+      document.querySelectorAll(".sim-timer .preset").forEach(function (b) {
+        b.classList.toggle("active", parseInt(b.getAttribute("data-timer"), 10) === v);
+      });
+      saveDraft();
+    });
+  }
+
+  function fmt(n, digits) {
+    if (n === null || n === undefined || n === "") return "—";
+    return Number(n).toFixed(digits);
+  }
+
+  function renderProgress(data) {
+    if (!progressBody) return;
+    // Form controls are user-owned; poll must not reset mode/laps/timer.
+    // Live table follows the running race mode, otherwise the form selection.
+    var raceActive = data.race_status === "running" || data.status === "running";
+    var mode = currentMode();
+    if (raceActive && (data.sim_run_mode === "timer" || data.sim_run_mode === "laps")) {
+      mode = data.sim_run_mode;
+    }
+    applyProgressColumns(mode);
+    var rows = data.lane_progress || [];
+    var target = data.target_laps;
+    if (mode === "laps" && currentMode() === "laps" && lapsInput) {
+      target = parseInt(lapsInput.value, 10) || target;
+    }
+    var dists = rows
+      .map(function (r) { return r.distance_m; })
+      .filter(function (v) { return v != null && v !== ""; })
+      .map(Number);
+    var medianDist = null;
+    if (dists.length) {
+      dists.sort(function (a, b) { return a - b; });
+      var mid = Math.floor(dists.length / 2);
+      medianDist = dists.length % 2 ? dists[mid] : (dists[mid - 1] + dists[mid]) / 2;
+    }
+    if (progressMeta) {
+      var meta = "";
+      if (mode === "timer") {
+        if (data.remaining_s != null && data.race_status === "running") {
+          meta = "{% trans "Restzeit" %}: " + data.remaining_s + " s";
+        } else if (data.timer_limit_seconds != null) {
+          meta = "{% trans "Dauer" %}: " + data.timer_limit_seconds + " s";
+          if (data.timer_expired) meta += " · {% trans "abgelaufen" %}";
+        }
+        if (data.race_status) meta += (meta ? " · " : "") + data.race_status;
+        if (medianDist != null) {
+          meta += (meta ? " · " : "") + "{% trans "Median Strecke" %}: " + fmt(medianDist, 1) + " m";
+        }
+      } else {
+        meta = target
+          ? ("{% trans "Ziel" %}: " + target + " {% trans "Runden" %}" + (data.race_status ? " · " + data.race_status : ""))
+          : (data.race_status || "");
+      }
+      progressMeta.textContent = meta;
+    }
+    var colSpan = mode === "timer" ? 6 : 5;
+    if (!rows.length) {
+      progressBody.innerHTML = "<tr><td colspan=\"" + colSpan + "\" class=\"muted\">{% trans "Noch kein Lauf." %}</td></tr>";
+      return;
+    }
+    var html = "";
+    rows.forEach(function (row) {
+      var lapTxt = row.finished
+        ? ("{% trans "fertig" %}" + (target ? " / " + target : ""))
+        : ((row.lap != null ? row.lap : "—") + (target ? " / " + target : ""));
+      var timeVal = row.finish_time_s != null ? row.finish_time_s : row.elapsed_s;
+      var timeTxt = timeVal != null ? fmt(timeVal, 1) : "—";
+      var dist = row.distance_m;
+      var delta = (dist != null && medianDist != null) ? (Number(dist) - medianDist) : null;
+      var deltaTxt = delta == null ? "—" : ((delta > 0 ? "+" : "") + fmt(delta, 1));
+      html += "<tr>"
+        + "<td>" + (row.lane_name || row.lane_id || "—") + "</td>"
+        + "<td>" + (row.cyclist || "—") + "</td>";
+      if (mode === "laps") {
+        html += "<td class=\"col-laps-only\">" + lapTxt + "</td>"
+          + "<td class=\"col-laps-only\">" + timeTxt + "</td>";
+      } else {
+        html += "<td class=\"col-timer-only\">" + (dist != null ? fmt(dist, 1) : "—") + "</td>"
+          + "<td class=\"col-timer-only\">" + deltaTxt + "</td>"
+          + "<td class=\"col-timer-only\">" + (row.rail_blocks != null ? row.rail_blocks : "—") + "</td>";
+      }
+      html += "<td>" + (row.place != null ? row.place : "—") + "</td></tr>";
+    });
+    progressBody.innerHTML = html;
+  }
+
+  function renderMeasure(measure) {
+    if (!tbody) return;
+    measure = measure || {};
+    var lanes = measure.lanes || {};
+    var summary = measure.summary || null;
+    var median = summary ? summary.median_blocks : null;
+    var keys = Object.keys(lanes).sort(function (a, b) {
+      var na = (lanes[a].lane_name || a);
+      var nb = (lanes[b].lane_name || b);
+      return na.localeCompare(nb, "de");
+    });
+    var html = "";
+    keys.forEach(function (id) {
+      var row = lanes[id] || {};
+      var blocks = row.blocks;
+      var delta = (blocks != null && median != null) ? (blocks - median) : null;
+      var statusCls = row.done ? (delta === 0 ? "measure-ok" : "measure-bad") : "measure-pending";
+      var statusTxt = row.done
+        ? (delta === 0 ? "{% trans "OK" %}" : "{% trans "Abweichung" %}")
+        : (measure.active ? "{% trans "läuft…" %}" : "—");
+      html += "<tr>"
+        + "<td>" + (row.lane_name || id) + "</td>"
+        + "<td>" + (row.cyclist || "—") + "</td>"
+        + "<td>" + (blocks != null ? blocks : "—") + "</td>"
+        + "<td>" + (row.path_m != null ? fmt(row.path_m, 1) : "—") + "</td>"
+        + "<td>" + (delta != null ? (delta > 0 ? "+" : "") + delta : "—") + "</td>"
+        + "<td class=\"" + statusCls + "\">" + statusTxt + "</td>"
+        + "</tr>";
+    });
+    tbody.innerHTML = html || "<tr><td colspan=\"6\" class=\"muted\">{% trans "Noch keine Messung." %}</td></tr>";
+    if (summary && summary.complete) {
+      summaryEl.className = summary.blocks_equal ? "measure-ok" : "measure-bad";
+      summaryEl.textContent = summary.blocks_equal
+        ? "{% trans "Alle Spuren gleich lang" %}: " + summary.median_blocks + " {% trans "Blöcke" %} (Median Weg " + fmt(summary.median_path_m, 1) + " m)"
+        : "{% trans "Längen weichen ab" %}: max Δ " + summary.max_delta_blocks + " {% trans "Blöcke" %} (Median " + summary.median_blocks + ")";
+    } else if (measure.active) {
+      summaryEl.className = "muted";
+      summaryEl.textContent = "{% trans "Messlauf aktiv — warte auf Zielüberquerung je Spur…" %}";
+    } else {
+      summaryEl.className = "muted";
+      summaryEl.textContent = "";
+    }
+  }
+
+  function poll() {
+    fetch(statusUrl, { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var running = data.status === "running" || data.race_status === "running";
+        if (pill) {
+          pill.textContent = data.race_status || data.status || "idle";
+          pill.className = "sim-status " + (running ? "running" : "idle");
+        }
+        if (errEl) {
+          if (data.last_error) {
+            errEl.hidden = false;
+            errEl.textContent = data.last_error;
+          } else {
+            errEl.hidden = true;
+            errEl.textContent = "";
+          }
+        }
+        renderProgress(data);
+        renderMeasure(data.measure);
+      })
+      .catch(function () {});
+  }
+
+  renderMeasure({{ measure_json|safe }});
+  poll();
+  setInterval(poll, 1500);
+})();
+</script>
 {% endblock %}

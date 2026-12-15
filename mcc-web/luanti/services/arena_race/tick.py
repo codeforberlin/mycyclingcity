@@ -35,7 +35,15 @@ def _recompute_places(state: dict[str, Any]) -> None:
     rows = []
     for lane_id, entry in live.items():
         rows.append((str(lane_id), entry))
-    if ranks_by_velos(mode):
+    if str(state.get("sim_run_mode") or "") == "timer":
+        # Timed sim: rank by rail path distance (1 block ≈ 1 m).
+        rows.sort(
+            key=lambda item: (
+                -float(item[1].get("distance_m") or 0),
+                -int(item[1].get("rail_blocks") or 0),
+            )
+        )
+    elif ranks_by_velos(mode):
         rows.sort(
             key=lambda item: (
                 -int(item[1].get("velos") or 0),
@@ -131,6 +139,9 @@ def apply_lap_event(lane_id: str, *, device_id: str = "") -> dict[str, Any]:
     def mutator(state: dict[str, Any]) -> None:
         if state.get("status") != race_state.STATUS_RUNNING:
             return
+        # Timed sim ranks by distance; ignore finish crossings for lap counting.
+        if str(state.get("sim_run_mode") or "") == "timer":
+            return
         mode = normalize_race_mode(state.get("race_mode"))
         if not uses_laps(mode):
             return
@@ -204,8 +215,30 @@ def race_tick_once() -> dict[str, Any]:
         _recompute_places(state)
 
         mode = normalize_race_mode(state.get("race_mode"))
-        if uses_time_limit(mode) and state.get("started_at"):
-            elapsed = time.time() - float(state["started_at"])
+        started_at = state.get("started_at")
+        # Sim timed run: stop after timer_limit_seconds, keep distance_m ranking.
+        timer_limit = state.get("timer_limit_seconds")
+        if (
+            str(state.get("sim_run_mode") or "") == "timer"
+            and started_at
+            and timer_limit is not None
+        ):
+            try:
+                limit = max(1, int(timer_limit))
+            except (TypeError, ValueError):
+                limit = 0
+            elapsed = time.time() - float(started_at)
+            if limit > 0 and elapsed >= limit:
+                for lane_id, row in live.items():
+                    row["finished"] = True
+                    row["finish_time_s"] = float(limit)
+                    live[lane_id] = row
+                state["live"] = live
+                _complete_race(state, reason="sim_timer")
+                return
+
+        if uses_time_limit(mode) and started_at:
+            elapsed = time.time() - float(started_at)
             limit = int(state.get("time_limit_seconds") or 0)
             if limit > 0 and elapsed >= limit:
                 for lane_id, row in live.items():

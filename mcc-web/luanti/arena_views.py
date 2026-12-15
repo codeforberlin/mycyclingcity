@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import json
+import time
+
 from api.models import Group
 from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
@@ -38,6 +41,11 @@ from luanti.services.arena_race import (
 )
 from luanti.services.arena_race import state as race_state
 from luanti.services.arena_race.tick import race_tick_once
+from luanti.services.arena_measure import (
+    get_measure_status,
+    start_measure_run,
+    stop_measure_run,
+)
 from luanti.services.arena_sim import get_sim_status, start_sim_run, stop_sim_run
 from luanti.services.bridge_process import (
     bridge_status,
@@ -82,6 +90,44 @@ def _persist_race_options_from_post(request) -> None:
         time_limit_minutes=request.POST.get("time_limit_minutes") or None,
         continue_after_finish=_continue_after_finish_from_post(request.POST),
     )
+
+
+def _parse_sim_gui_options(request) -> dict:
+    """Runden/Zeit-Auswahl aus dem Sim-Formular (auch ohne Start)."""
+    sim_run_mode = str(request.POST.get("sim_run_mode") or "laps").strip().lower()
+    if sim_run_mode not in ("laps", "timer"):
+        sim_run_mode = "laps"
+    try:
+        target_laps = max(1, min(99, int(request.POST.get("target_laps") or 1)))
+    except (TypeError, ValueError):
+        target_laps = 1
+    try:
+        timer_seconds = max(1, min(3600, int(request.POST.get("timer_seconds") or 60)))
+    except (TypeError, ValueError):
+        timer_seconds = 60
+    return {
+        "sim_run_mode": sim_run_mode,
+        "target_laps": target_laps,
+        "timer_seconds": timer_seconds,
+    }
+
+
+def _persist_sim_gui_options(request) -> dict:
+    """Persist Sim-GUI Runden/Zeit so Init/Stop/Reload die Auswahl behält."""
+    opts = _parse_sim_gui_options(request)
+    st = race_state.load_state()
+    running = st.get("status") == race_state.STATUS_RUNNING
+    if not running:
+        try:
+            persist_race_options(target_laps=opts["target_laps"])
+        except ArenaRaceError:
+            pass
+        race_state.update_state(
+            sim_run_mode=opts["sim_run_mode"],
+            timer_limit_seconds=opts["timer_seconds"],
+            target_laps=opts["target_laps"],
+        )
+    return opts
 
 
 def _resolve_arena_sim_only(
@@ -443,6 +489,7 @@ def luanti_arena_sim(request):
         try:
             if action == "save_rates":
                 assert_luanti_arena_sim_roster()
+                _persist_sim_gui_options(request)
                 lanes = request.POST.getlist("lane_id")
                 rates = request.POST.getlist("sim_rate_mps")
                 raw = [{"lane_id": lanes[i], "sim_rate_mps": rates[i]} for i in range(len(lanes))]
@@ -456,39 +503,119 @@ def luanti_arena_sim(request):
                     else LuantiArenaMotionSettings.SIM_MODE_SIM
                 )
                 _ensure_motion_bridge()
-                # Race Init if needed, then race start + motion publisher flags
+                opts = _parse_sim_gui_options(request)
+                sim_run_mode = opts["sim_run_mode"]
+                target_laps = opts["target_laps"]
+                timer_seconds = opts["timer_seconds"]
+                if sim_run_mode == "laps":
+                    persist_race_options(race_mode="laps", target_laps=target_laps)
+                else:
+                    # Remember laps/timer draft even when starting a timed run.
+                    try:
+                        persist_race_options(target_laps=target_laps)
+                    except ArenaRaceError:
+                        pass
+                # Timer mode: do not force MODE_VELOS; lap events are ignored while
+                # sim_run_mode=timer.
                 st = race_state.load_state()
                 if not st.get("initialized"):
                     request_init()
                 request_start(
                     sim_distance=(mode == LuantiArenaMotionSettings.SIM_MODE_SIM),
                     api_live_pulse=(mode == LuantiArenaMotionSettings.SIM_MODE_LIVE),
+                    sim_run_mode=sim_run_mode,
+                    # Always keep timer_seconds as UI draft; tick uses it only for timer mode.
+                    timer_limit_seconds=timer_seconds,
                 )
                 start_sim_run(mode)
                 if mode == LuantiArenaMotionSettings.SIM_MODE_SIM:
                     _start_arena_sim_publisher()
-                    messages.success(
-                        request,
-                        _("Simulation gestartet (Race + MQTT wie ESP → Motion)."),
-                    )
+                    if sim_run_mode == "timer":
+                        messages.success(
+                            request,
+                            _(
+                                "Simulation gestartet (%(sec)s s Zeitrennen, "
+                                "MQTT wie ESP → Motion)."
+                            )
+                            % {"sec": timer_seconds},
+                        )
+                    else:
+                        messages.success(
+                            request,
+                            _("Simulation gestartet (%(laps)s Runden, MQTT wie ESP → Motion).")
+                            % {"laps": target_laps},
+                        )
                 else:
                     _stop_arena_sim_publisher()
-                    messages.success(request, _("API-Live gestartet (Race + MQTT/ESP)."))
+                    if sim_run_mode == "timer":
+                        messages.success(
+                            request,
+                            _("API-Live gestartet (%(sec)s s Zeitrennen, MQTT/ESP).")
+                            % {"sec": timer_seconds},
+                        )
+                    else:
+                        messages.success(
+                            request,
+                            _("API-Live gestartet (%(laps)s Runden, MQTT/ESP).")
+                            % {"laps": target_laps},
+                        )
             elif action == "stop":
+                opts = _parse_sim_gui_options(request)
                 request_stop()
                 stop_sim_run()
                 _stop_arena_sim_publisher()
+                stop_measure_run()
+                # After stop: store form Runden/Zeit so Reload die Auswahl behält.
+                try:
+                    persist_race_options(target_laps=opts["target_laps"])
+                except ArenaRaceError:
+                    pass
+                race_state.update_state(
+                    sim_run_mode=opts["sim_run_mode"],
+                    timer_limit_seconds=opts["timer_seconds"],
+                    target_laps=opts["target_laps"],
+                )
                 messages.success(request, _("Stop."))
             elif action == "init":
                 assert_luanti_arena_sim_roster()
+                _persist_sim_gui_options(request)
                 request_init()
                 messages.success(request, _("Init gesendet."))
             elif action == "clear_all":
+                opts = _parse_sim_gui_options(request)
                 request_stop()
                 stop_sim_run()
                 _stop_arena_sim_publisher()
+                stop_measure_run()
                 request_clear_all()
+                try:
+                    persist_race_options(target_laps=opts["target_laps"])
+                except ArenaRaceError:
+                    pass
+                race_state.update_state(
+                    sim_run_mode=opts["sim_run_mode"],
+                    timer_limit_seconds=opts["timer_seconds"],
+                    target_laps=opts["target_laps"],
+                )
                 messages.success(request, _("Loren gelöscht."))
+            elif action == "measure_start":
+                assert_luanti_arena_sim_roster()
+                _ensure_motion_bridge()
+                start_measure_run()
+                _start_arena_sim_publisher()
+                messages.success(
+                    request,
+                    _(
+                        "Messlauf gestartet: eine Runde Simulation — "
+                        "Schienenblöcke und Weglänge werden gezählt."
+                    ),
+                )
+            elif action == "measure_stop":
+                request_stop()
+                stop_sim_run()
+                _stop_arena_sim_publisher()
+                stop_measure_run()
+                messages.success(request, _("Messlauf gestoppt."))
             else:
                 messages.error(request, _("Unbekannte Aktion."))
         except (ArenaAssignError, ArenaRaceError) as exc:
@@ -499,8 +626,19 @@ def luanti_arena_sim(request):
         return redirect("admin:luanti_arena_sim")
 
     status = get_sim_status()
+    race = get_race_status()
     publisher = bridge_status("luanti_arena_sim")
     motion_bridge_running = is_bridge_active("luanti_motion_bridge")
+    measure = status.get("measure") or get_measure_status()
+    target_laps = int(race.get("target_laps") or settings_obj.target_laps or 5)
+    sim_run_mode = str(race.get("sim_run_mode") or "laps")
+    if sim_run_mode not in ("laps", "timer"):
+        sim_run_mode = "laps"
+    try:
+        timer_seconds = int(race.get("timer_limit_seconds") or 60)
+    except (TypeError, ValueError):
+        timer_seconds = 60
+    timer_seconds = max(1, min(3600, timer_seconds))
     return render(
         request,
         "admin/luanti/luanti_arena_sim.html",
@@ -509,9 +647,102 @@ def luanti_arena_sim(request):
             "status": status,
             "settings": settings_obj,
             "arena_url": reverse("admin:luanti_arena"),
+            "status_url": reverse("admin:luanti_arena_sim_status_json"),
             "can_manage_sessions": user_can_manage_luanti_sessions(request.user),
             "has_assigned": bool(status.get("lane_cards")),
             "sim_publisher_running": publisher.get("running"),
             "motion_bridge_running": motion_bridge_running,
+            "measure": measure,
+            "measure_json": json.dumps(measure, ensure_ascii=False),
+            "target_laps": target_laps,
+            "lap_presets": [1, 3, 5, 10, 20, 50],
+            "sim_run_mode": sim_run_mode,
+            "timer_seconds": timer_seconds,
+            "timer_presets": [30, 60, 120, 300],
         },
+    )
+
+
+@user_passes_test(user_can_run_luanti_arena_sim)
+@staff_member_required
+@require_GET
+def luanti_arena_sim_status_json(request):
+    """Poll sim + measure progress for Admin GUI."""
+    try:
+        if race_state.load_state().get("status") == race_state.STATUS_RUNNING:
+            race_tick_once()
+    except Exception:
+        logger.exception("[luanti_arena_sim] status tick failed")
+    status = get_sim_status()
+    race = get_race_status()
+    started_at = race.get("started_at")
+    sim_run_mode = str(race.get("sim_run_mode") or "")
+    now = time.time()
+    lane_progress = []
+    for card in race.get("lane_cards") or []:
+        live = card.get("live") or {}
+        distance_m = live.get("distance_m")
+        if distance_m is None and live.get("km") is not None:
+            try:
+                distance_m = round(float(live.get("km") or 0) * 1000.0, 1)
+            except (TypeError, ValueError):
+                distance_m = None
+        finish_time_s = live.get("finish_time_s")
+        elapsed_s = None
+        if finish_time_s is not None:
+            try:
+                elapsed_s = float(finish_time_s)
+            except (TypeError, ValueError):
+                elapsed_s = None
+        elif started_at and race.get("status") == "running" and not live.get("finished"):
+            try:
+                elapsed_s = max(0.0, now - float(started_at))
+            except (TypeError, ValueError):
+                elapsed_s = None
+        lane_progress.append(
+            {
+                "lane_id": card.get("lane_id"),
+                "lane_name": card.get("lane_name") or "",
+                "cyclist": card.get("cyclist") or "",
+                "lap": live.get("lap"),
+                "finished": bool(live.get("finished")),
+                "finish_time_s": finish_time_s,
+                "elapsed_s": elapsed_s,
+                "place": live.get("place"),
+                "distance_m": distance_m,
+                "rail_blocks": live.get("rail_blocks"),
+                "km": live.get("km"),
+            }
+        )
+    timer_limit = race.get("timer_limit_seconds")
+    remaining_s = race.get("remaining_s")
+    timer_expired = False
+    if sim_run_mode == "timer" and timer_limit is not None:
+        try:
+            limit = max(1, int(timer_limit))
+        except (TypeError, ValueError):
+            limit = 0
+        if remaining_s is not None:
+            timer_expired = int(remaining_s) <= 0 and race.get("status") != "running"
+        elif started_at and limit > 0:
+            elapsed = now - float(started_at)
+            timer_expired = elapsed >= limit
+    return JsonResponse(
+        {
+            "status": status.get("status"),
+            "race_status": race.get("status"),
+            "sim_mode": status.get("sim_mode"),
+            "sim_active": status.get("sim_active"),
+            "last_error": status.get("last_error") or race.get("last_error") or "",
+            "target_laps": race.get("target_laps"),
+            "sim_run_mode": sim_run_mode,
+            "timer_limit_seconds": timer_limit,
+            "remaining_s": remaining_s,
+            "timer_expired": timer_expired,
+            "started_at": started_at,
+            "lane_progress": lane_progress,
+            "measure": status.get("measure") or get_measure_status(),
+            "motion_bridge_running": is_bridge_active("luanti_motion_bridge"),
+            "sim_publisher_running": bridge_status("luanti_arena_sim").get("running"),
+        }
     )

@@ -583,6 +583,56 @@ def luanti_arena_lap(request):
 
 @csrf_exempt
 @require_POST
+def luanti_arena_measure(request):
+    """Bridge reports unique rail-block count + path length for one lane."""
+    data = _parse_json(request)
+    data, err = _auth_or_error(data)
+    if err:
+        return err
+    lane_id = str(data.get("lane_id") or "").strip()
+    device_id = str(data.get("device_id") or "").strip()
+    if not lane_id and not device_id:
+        return JsonResponse({"ok": False, "error": "missing_lane"}, status=400)
+    try:
+        blocks = int(data.get("blocks") or 0)
+    except (TypeError, ValueError):
+        blocks = 0
+    try:
+        path_m = float(data.get("path_m") or 0)
+    except (TypeError, ValueError):
+        path_m = 0.0
+    from luanti.services.arena_measure import apply_measure_result
+
+    state = apply_measure_result(
+        lane_id or "",
+        device_id=device_id,
+        blocks=max(0, blocks),
+        path_m=max(0.0, path_m),
+    )
+    measure = state.get("measure") if isinstance(state.get("measure"), dict) else {}
+    return JsonResponse({"ok": True, "measure": measure})
+
+
+@csrf_exempt
+@require_POST
+def luanti_arena_paths(request):
+    """Bridge reports live cumulative cart path lengths (1 block ≈ 1 m)."""
+    data = _parse_json(request)
+    data, err = _auth_or_error(data)
+    if err:
+        return err
+    lanes = data.get("lanes")
+    if not isinstance(lanes, list):
+        return JsonResponse({"ok": False, "error": "missing_lanes"}, status=400)
+    from luanti.services.arena_measure import apply_path_snapshot
+
+    state = apply_path_snapshot(lanes)
+    live = state.get("live") if isinstance(state.get("live"), dict) else {}
+    return JsonResponse({"ok": True, "lanes": len(live)})
+
+
+@csrf_exempt
+@require_POST
 def luanti_counter_scan(request):
     """RFID scan → start Luanti session (API key like Minecraft counter)."""
     from api.views import validate_api_key
