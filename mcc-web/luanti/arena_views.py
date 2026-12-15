@@ -20,6 +20,7 @@ from luanti.services.arena import cart_command, clear_all_carts_command
 from luanti.services.arena_assign import (
     ArenaAssignError,
     auto_assign_luanti_arena,
+    clear_all_assignments,
     lane_cards_for_control,
     save_assignments_from_raw,
     update_sim_rates,
@@ -58,6 +59,59 @@ from minecraft.services.arena_motion.cyclists import (
 logger = get_logger("luanti")
 
 SESSION_TOP_GROUP_KEY = "luanti_arena_top_group_id"
+SESSION_ARENA_SIM_ONLY_KEY = "luanti_arena_sim_only"
+
+
+def _parse_bool_flag(raw) -> bool:
+    return str(raw or "").strip().lower() in {"1", "on", "true", "yes"}
+
+
+def _continue_after_finish_from_post(post) -> bool:
+    """Hidden 0 + checkbox 1: treat as on if any submitted value is truthy."""
+    values = post.getlist("continue_after_finish")
+    if not values:
+        return False
+    return any(_parse_bool_flag(v) for v in values)
+
+
+def _persist_race_options_from_post(request) -> None:
+    """Save race-panel options from POST (Modus speichern / Init / Start)."""
+    persist_race_options(
+        race_mode=request.POST.get("race_mode"),
+        target_laps=request.POST.get("target_laps") or None,
+        time_limit_minutes=request.POST.get("time_limit_minutes") or None,
+        continue_after_finish=_continue_after_finish_from_post(request.POST),
+    )
+
+
+def _resolve_arena_sim_only(
+    request, *, update_from_post: bool = False
+) -> bool:
+    """Persist \"Nur Simulations-Freigabe\" across redirect / TOP filter changes."""
+    if update_from_post:
+        # Checkbox omitted from POST when unchecked → False.
+        value = _parse_bool_flag(request.POST.get("arena_sim_only"))
+        request.session[SESSION_ARENA_SIM_ONLY_KEY] = value
+        return value
+    if "arena_sim_only" in request.GET:
+        value = _parse_bool_flag(request.GET.get("arena_sim_only"))
+        request.session[SESSION_ARENA_SIM_ONLY_KEY] = value
+        return value
+    return bool(request.session.get(SESSION_ARENA_SIM_ONLY_KEY))
+
+
+def _arena_redirect_url(*, top_group_id: int | None, arena_sim_only: bool) -> str:
+    from urllib.parse import urlencode
+
+    params: dict[str, str] = {}
+    if top_group_id is not None:
+        params["top_group"] = str(top_group_id)
+    else:
+        params["top_group"] = ""
+    if arena_sim_only:
+        params["arena_sim_only"] = "1"
+    qs = urlencode(params)
+    return reverse("admin:luanti_arena") + (f"?{qs}" if qs else "")
 
 
 def _parse_top_group_id(raw) -> int | None:
@@ -79,20 +133,41 @@ def _top_groups_queryset(user):
 
 
 def _resolve_top_group_id(request, *, from_post: bool = False) -> int | None:
+    """Resolve selected TOP filter.
+
+    Explicit empty ``top_group`` / ``top_group_id`` means \"Alle\" and clears the
+    session sticky value. Missing GET param falls back to the last session choice.
+    """
     top_groups = list(_top_groups_queryset(request.user))
     allowed = {g.id for g in top_groups}
+
+    explicit_choice = False
     if from_post:
-        candidate = _parse_top_group_id(request.POST.get("top_group_id"))
-    else:
-        candidate = _parse_top_group_id(request.GET.get("top_group"))
-        if candidate is None:
+        if "top_group_id" in request.POST:
+            explicit_choice = True
+            candidate = _parse_top_group_id(request.POST.get("top_group_id"))
+        else:
             candidate = _parse_top_group_id(request.session.get(SESSION_TOP_GROUP_KEY))
+    else:
+        if "top_group" in request.GET:
+            explicit_choice = True
+            candidate = _parse_top_group_id(request.GET.get("top_group"))
+        else:
+            candidate = _parse_top_group_id(request.session.get(SESSION_TOP_GROUP_KEY))
+
+    if explicit_choice and candidate is None:
+        # User selected \"Alle\".
+        request.session.pop(SESSION_TOP_GROUP_KEY, None)
+        return None
+
     if candidate is not None and candidate in allowed:
         request.session[SESSION_TOP_GROUP_KEY] = candidate
         return candidate
-    if len(top_groups) == 1:
+
+    if not explicit_choice and len(top_groups) == 1:
         request.session[SESSION_TOP_GROUP_KEY] = top_groups[0].id
         return top_groups[0].id
+
     request.session.pop(SESSION_TOP_GROUP_KEY, None)
     return None
 
@@ -135,10 +210,12 @@ def _stop_arena_sim_publisher() -> None:
 def luanti_arena(request):
     title = _("Luanti Arena / Loren")
     settings_obj = LuantiArenaMotionSettings.get_solo()
-    top_group_id = _resolve_top_group_id(request)
+    is_post = request.method == "POST"
+    top_group_id = _resolve_top_group_id(request, from_post=is_post)
+    arena_sim_only = _resolve_arena_sim_only(request)
     allowed_scope = operator_session_top_ids(request.user)
 
-    if request.method == "POST":
+    if is_post:
         action = request.POST.get("action") or request.POST.get("arena_action")
         try:
             if action == "toggle":
@@ -146,15 +223,7 @@ def luanti_arena(request):
                 settings_obj.save(update_fields=["enabled", "updated_at"])
                 messages.success(request, _("Arena-Status aktualisiert."))
             elif action == "save_race_mode":
-                persist_race_options(
-                    race_mode=request.POST.get("race_mode"),
-                    target_laps=request.POST.get("target_laps") or None,
-                    time_limit_minutes=request.POST.get("time_limit_minutes") or None,
-                    continue_after_finish=str(
-                        request.POST.get("continue_after_finish") or ""
-                    )
-                    in {"1", "on", "true", "yes"},
-                )
+                _persist_race_options_from_post(request)
                 messages.success(request, _("Rennmodus gespeichert."))
             elif action == "clear_carts" or action == "clear_all":
                 request_clear_all()
@@ -162,6 +231,10 @@ def luanti_arena(request):
             elif action == "save_assignments":
                 if race_state.load_state().get("status") == race_state.STATUS_RUNNING:
                     raise ArenaRaceError(_("Zuweisungen nur bei gestopptem Rennen."))
+                # Same form hosts the sim-only checkbox — keep sticky in sync.
+                arena_sim_only = _resolve_arena_sim_only(
+                    request, update_from_post=True
+                )
                 lanes = request.POST.getlist("lane_id")
                 cyclists = request.POST.getlist("cyclist")
                 devices = request.POST.getlist("device_name")
@@ -178,13 +251,18 @@ def luanti_arena(request):
                     )
                 save_assignments_from_raw(raw, user=request.user)
                 messages.success(request, _("Zuweisungen gespeichert."))
+            elif action == "clear_assignments":
+                if race_state.load_state().get("status") == race_state.STATUS_RUNNING:
+                    raise ArenaRaceError(_("Zuweisungen nur bei gestopptem Rennen."))
+                arena_sim_only = _resolve_arena_sim_only(
+                    request, update_from_post=True
+                )
+                clear_all_assignments(user=request.user)
+                messages.success(request, _("Alle Bahn-Zuweisungen geleert."))
             elif action == "auto_assign":
-                arena_sim_only = str(request.POST.get("arena_sim_only") or "").lower() in {
-                    "1",
-                    "on",
-                    "true",
-                    "yes",
-                }
+                arena_sim_only = _resolve_arena_sim_only(
+                    request, update_from_post=True
+                )
                 if (
                     top_group_id is not None
                     and allowed_scope is not None
@@ -207,18 +285,11 @@ def luanti_arena(request):
                         msg += " " + _("%(n)d ohne freie Spur.") % {"n": result["overflow"]}
                     messages.success(request, msg)
             elif action == "init":
+                _persist_race_options_from_post(request)
                 request_init()
                 messages.success(request, _("Init: Loren für zugewiesene Spuren gesendet."))
             elif action == "start":
-                persist_race_options(
-                    race_mode=request.POST.get("race_mode"),
-                    target_laps=request.POST.get("target_laps") or None,
-                    time_limit_minutes=request.POST.get("time_limit_minutes") or None,
-                    continue_after_finish=str(
-                        request.POST.get("continue_after_finish") or ""
-                    )
-                    in {"1", "on", "true", "yes"},
-                )
+                _persist_race_options_from_post(request)
                 _ensure_motion_bridge()
                 request_start(sim_distance=False, api_live_pulse=False)
                 messages.success(request, _("Rennen gestartet (Live MQTT/ESP)."))
@@ -236,6 +307,24 @@ def luanti_arena(request):
                     pass
                 _spawn_lane_cart(lane, device_id=device_id)
                 messages.success(request, _("Spawn gesendet."))
+            elif action == "reverse_lane":
+                lane = get_object_or_404(LuantiArenaLane, pk=request.POST.get("lane_id"))
+                device_id = ""
+                try:
+                    device_id = lane.assignment.device.name
+                except Exception:
+                    pass
+                LuantiEventConsumer.push_to_all_sync(
+                    cart_command(
+                        "reverse",
+                        lane_id=str(lane.pk),
+                        device_id=device_id or str(lane.pk),
+                    )
+                )
+                messages.success(
+                    request,
+                    _("Richtung Spur „%(name)s“ umgekehrt.") % {"name": lane.name},
+                )
             else:
                 messages.error(request, _("Unbekannte Aktion."))
         except (ArenaAssignError, ArenaRaceError) as exc:
@@ -244,8 +333,9 @@ def luanti_arena(request):
             logger.exception("[luanti_arena] action failed")
             messages.error(request, _("Aktion fehlgeschlagen."))
         return redirect(
-            reverse("admin:luanti_arena")
-            + (f"?top_group={top_group_id}" if top_group_id else "")
+            _arena_redirect_url(
+                top_group_id=top_group_id, arena_sim_only=arena_sim_only
+            )
         )
 
     top_groups = list(_top_groups_queryset(request.user))
@@ -268,6 +358,7 @@ def luanti_arena(request):
             "lane_cards": race.get("lane_cards") or lane_cards_for_control(),
             "top_groups": top_groups,
             "selected_top_group_id": top_group_id,
+            "arena_sim_only": arena_sim_only,
             "cyclists": cyclists,
             "devices": devices,
             "sessions_url": reverse("admin:luanti_sessions"),

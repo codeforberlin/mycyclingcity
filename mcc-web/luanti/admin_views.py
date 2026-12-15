@@ -553,7 +553,10 @@ def _handle_luanti_account_post(request, account: LuantiAccount) -> bool:
     if action == "set_flags":
         account.is_active = bool(request.POST.get("is_active"))
         account.server_op = bool(request.POST.get("server_op"))
-        account.save(update_fields=["is_active", "server_op", "updated_at"])
+        account.allow_fly = bool(request.POST.get("allow_fly"))
+        account.save(
+            update_fields=["is_active", "server_op", "allow_fly", "updated_at"]
+        )
         messages.success(request, _("Account-Flags gespeichert."))
         return True
     if action == "toggle":
@@ -741,6 +744,7 @@ def luanti_accounts(request):
                     "default_mode": default_mode,
                     "is_active": request.POST.get("is_active") == "1",
                     "server_op": request.POST.get("server_op") == "1",
+                    "allow_fly": request.POST.get("allow_fly") == "1",
                     "wallet_mode": wallet_mode
                     if wallet_mode in dict(LuantiAccount.WALLET_MODE_CHOICES)
                     else LuantiAccount.WALLET_FIXED,
@@ -1187,6 +1191,7 @@ def luanti_sessions(request):
                     started_by=request.user,
                     wallet_group=wallet_group,
                     teleport_to_spawn=bool(request.POST.get("teleport_to_spawn")),
+                    allow_fly=bool(request.POST.get("allow_fly")),
                     spawn_region_id=(request.POST.get("spawn_region_id") or "").strip()
                     or None,
                 )
@@ -1311,6 +1316,40 @@ def luanti_sessions(request):
                     messages.warning(
                         request,
                         _("Bridge offline — Modus ohne Live-Inventar gewechselt."),
+                    )
+            elif action == "set_allow_fly" and session_id:
+                session = get_object_or_404(LuantiSession, pk=session_id)
+                if not account_in_operator_session_scope(request.user, session.account):
+                    raise SessionError("group_out_of_scope")
+                if session.status not in LuantiSession.OPEN_STATUSES:
+                    raise SessionError("not_active")
+                session.allow_fly = bool(request.POST.get("allow_fly"))
+                session.save(update_fields=["allow_fly"])
+                from luanti.services.bridge_connection import bridge_is_online
+
+                if session.status == LuantiSession.STATUS_PAUSED:
+                    messages.success(
+                        request,
+                        _("Flug-Flag gespeichert (wirkt nach Fortsetzen)."),
+                    )
+                elif bridge_is_online():
+                    # Re-apply privs via existing SET_MODE path (same mode).
+                    LuantiEventConsumer.push_to_all_sync(
+                        {
+                            "type": "SET_MODE",
+                            "player": session.login_name,
+                            "mode": session.mode,
+                            "paused": False,
+                        }
+                    )
+                    messages.success(
+                        request,
+                        _("Flugmodus aktualisiert — Privilegien werden neu gesetzt."),
+                    )
+                else:
+                    messages.warning(
+                        request,
+                        _("Flug-Flag gespeichert; Bridge offline — Privs beim nächsten Join."),
                     )
         except SessionError as exc:
             messages.error(request, _("Fehler: %(code)s") % {"code": exc.code})

@@ -97,8 +97,23 @@ def _push_race_config(assignments: list[dict[str, Any]], settings_obj: LuantiAre
     )
 
 
-def _spawn_assigned_carts(assignments: list[dict[str, Any]], settings_obj: LuantiArenaMotionSettings) -> None:
-    for entry in assignments:
+def _spawn_assigned_carts(
+    assignments: list[dict[str, Any]],
+    settings_obj: LuantiArenaMotionSettings,
+    *,
+    clear_arena_first: bool = False,
+) -> None:
+    clear_payload = clear_all_carts_command() if clear_arena_first else None
+    for index, entry in enumerate(assignments):
+        extra: dict[str, Any] = {}
+        if clear_payload is not None and index == 0:
+            # Arena wipe + first spawn in one message (processed atomically in Lua).
+            extra["clear_first"] = True
+            extra["clear"] = {
+                key: value
+                for key, value in clear_payload.items()
+                if key not in {"type", "op"}
+            }
         LuantiEventConsumer.push_to_all_sync(
             cart_command(
                 "spawn",
@@ -109,6 +124,7 @@ def _spawn_assigned_carts(assignments: list[dict[str, Any]], settings_obj: Luant
                 speed=settings_obj.default_speed,
                 nametag=entry.get("cyclist") or "",
                 label_mode=settings_obj.cart_label_mode or "name_only",
+                **extra,
             )
         )
 
@@ -192,7 +208,8 @@ def request_init() -> dict[str, Any]:
     assignments = sync_assignments_into_state()
     if not assignments:
         raise ArenaRaceError(_("Zuerst Radler und Gerät zuweisen, dann Init."))
-    _spawn_assigned_carts(assignments, settings_obj)
+    # Clear leftover carts then spawn in one WS command (first spawn carries clear).
+    _spawn_assigned_carts(assignments, settings_obj, clear_arena_first=True)
     _push_race_config(assignments, settings_obj)
     return race_state.update_state(
         initialized=True,
@@ -290,33 +307,32 @@ def request_clear_all() -> dict[str, Any]:
 def get_status() -> dict[str, Any]:
     settings_obj = LuantiArenaMotionSettings.get_solo()
     st = race_state.load_state()
-    # Prefer DB options when idle
+    # Prefer DB options when idle; during a race use the snapshot in race state.
+    # continue_after_finish UI always follows DB so the checkbox stays sticky after reload.
     if st.get("status") == race_state.STATUS_IDLE:
         race_mode = normalize_race_mode(settings_obj.race_mode or st.get("race_mode"))
         target_laps = int(settings_obj.target_laps or default_target_laps())
         time_limit_seconds = int(settings_obj.time_limit_seconds or default_time_limit_seconds())
-        continue_after_finish = bool(settings_obj.continue_after_finish)
     else:
         race_mode = normalize_race_mode(st.get("race_mode"))
         target_laps = int(st.get("target_laps") or default_target_laps())
         time_limit_seconds = int(st.get("time_limit_seconds") or default_time_limit_seconds())
-        continue_after_finish = bool(st.get("continue_after_finish", False))
+    continue_after_finish = bool(settings_obj.continue_after_finish)
 
-    assign_by_lane = {a.get("lane_id"): a for a in (st.get("assignments") or [])}
-    # Merge DB cards for UI when assignments empty
+    # DB assignments are source of truth for the control UI (race JSON can be stale
+    # after clear / auto-assign with no pairs). Live metrics still come from race state.
     from luanti.services.arena_assign import lane_cards_for_control
 
     db_cards = lane_cards_for_control()
     lane_cards = []
     for card in db_cards:
         lane_id = str(card.get("lane_id"))
-        assignment = assign_by_lane.get(lane_id) or {}
         live = (st.get("live") or {}).get(lane_id) or {}
         lane_cards.append(
             {
                 **card,
-                "cyclist": assignment.get("cyclist") or card.get("cyclist") or "",
-                "device_name": assignment.get("device_name") or card.get("device_name") or "",
+                "cyclist": card.get("cyclist") or "",
+                "device_name": card.get("device_name") or "",
                 "live": live,
             }
         )

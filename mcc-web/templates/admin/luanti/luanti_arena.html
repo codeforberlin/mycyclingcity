@@ -49,6 +49,15 @@
 .arena-lane-card { background:#fff; border:1px solid #ddd; border-radius:8px; padding:14px; }
 .arena-lane-card h3 { margin:0 0 8px; }
 .arena-lane-card select { width:100%; margin-bottom:8px; min-height:40px; }
+.arena-lane-reverse {
+  display:block; width:100%; box-sizing:border-box;
+  margin-top:0.75rem; min-height:2.75rem;
+  padding:0.85rem 1rem; border-radius:0.85rem;
+  border:2px solid #475569; background:#f8fafc; color:#0f172a;
+  font-weight:800; font-size:1.05rem; cursor:pointer;
+}
+.arena-lane-reverse:active { background:#e2e8f0; }
+.arena-lane-reverse-form { display:none; }
 .arena-live { margin-top:0.5rem; font-size:0.95rem; color:#0f766e; font-weight:700; min-height:1.2rem; }
 .arena-top-row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px; }
 .arena-err { color:#b91c1c; font-weight:700; }
@@ -58,7 +67,7 @@
 {% block content %}
 <div class="luanti-admin arena-wrap" data-status-url="{% url 'admin:luanti_arena_status_json' %}">
   <p class="muted">
-    {% trans "1. Zuweisungen speichern · 2. Init · 3. Start · Reset löscht Loren (danach Init)." %}
+    {% trans "1. Zuweisungen speichern · 2. Init (räumt Arena, setzt Loren) · 3. Start · Reset nur leeren ohne Spawn." %}
     {% if can_run_sim %}
     · <a href="{{ sim_url }}">{% trans "Arena-Simulation" %}</a>
     {% endif %}
@@ -126,15 +135,31 @@
     </div>
 
     <div class="arena-action-buttons">
-      <button type="submit" name="action" value="save_race_mode" class="btn-save">{% trans "Modus speichern" %}</button>
-      <button type="submit" name="action" value="init" class="btn-init">{% trans "Init" %}</button>
-      <button type="submit" name="action" value="start" class="btn-start">{% trans "Start" %}</button>
-      <button type="submit" name="action" value="stop" class="btn-stop">{% trans "Stop" %}</button>
+      <button type="submit" name="action" value="save_race_mode" class="btn-save"
+              title="{% trans 'Speichert Rennmodus, Runden bzw. Zeitlimit und „Nach Ziel weiterfahren“.' %}">
+        {% trans "Modus speichern" %}
+      </button>
+      <button type="submit" name="action" value="init" class="btn-init"
+              title="{% trans 'Räumt zuerst alle Arena-Loren ab, setzt dann Loren für die zugewiesenen Bahnen neu.' %}">
+        {% trans "Init" %}
+      </button>
+      <button type="submit" name="action" value="start" class="btn-start"
+              title="{% trans 'Startet das Rennen. Bewegung der Loren erst ab Start (Live MQTT/ESP).' %}">
+        {% trans "Start" %}
+      </button>
+      <button type="submit" name="action" value="stop" class="btn-stop"
+              title="{% trans 'Stoppt das laufende Rennen und beendet die Arena-Simulation.' %}">
+        {% trans "Stop" %}
+      </button>
       <button type="submit" name="action" value="clear_all" class="btn-clear"
+              title="{% trans 'Löscht alle Arena-Loren in der Welt. Bahn-Zuweisungen bleiben erhalten — danach Init.' %}"
               onclick="return confirm('{% trans "Alle Arena-Loren löschen? Danach Init." %}');">
         {% trans "Reset" %}
       </button>
-      <button type="submit" name="action" value="toggle" class="info">{% trans "Arena aktiv umschalten" %}</button>
+      <button type="submit" name="action" value="toggle" class="info"
+              title="{% trans 'Schaltet die Arena global an oder aus (Motion-Einstellungen).' %}">
+        {% trans "Arena aktiv umschalten" %}
+      </button>
     </div>
   </form>
 
@@ -144,20 +169,33 @@
     <div class="arena-top-row">
       <label>
         {% trans "TOP-Gruppe" %}
-        <select id="luantiArenaTop" onchange="var v=this.value; window.location='{% url 'admin:luanti_arena' %}'+(v?'?top_group='+encodeURIComponent(v):'');">
-          <option value="">{% trans "Alle" %}</option>
+        <select id="luantiArenaTop" onchange="var v=this.value; var sim=document.getElementById('luantiArenaSimOnly'); var q='?top_group='+encodeURIComponent(v)+'&amp;arena_sim_only='+(sim&amp;&amp;sim.checked?'1':'0'); window.location='{% url 'admin:luanti_arena' %}'+q;">
+          <option value=""{% if not selected_top_group_id %} selected{% endif %}>{% trans "Alle" %}</option>
           {% for g in top_groups %}
           <option value="{{ g.pk }}" {% if selected_top_group_id == g.pk %}selected{% endif %}>{{ g.name }}</option>
           {% endfor %}
         </select>
       </label>
       <input type="hidden" name="top_group_id" value="{{ selected_top_group_id|default:'' }}">
-      <label style="display:flex;align-items:center;gap:6px;">
-        <input type="checkbox" name="arena_sim_only" value="1">
+      <label style="display:flex;align-items:center;gap:6px;"
+             title="{% trans 'Nur Radler und Geräte mit Simulations-Freigabe bei „Aktive erkennen“ und in den Listen berücksichtigen.' %}">
+        <input type="checkbox" id="luantiArenaSimOnly" name="arena_sim_only" value="1"{% if arena_sim_only %} checked{% endif %}
+               onchange="var top=document.getElementById('luantiArenaTop'); var q='?top_group='+encodeURIComponent(top?top.value:'')+'&amp;arena_sim_only='+(this.checked?'1':'0'); window.location='{% url 'admin:luanti_arena' %}'+q;">
         {% trans "Nur Simulations-Freigabe" %}
       </label>
-      <button name="action" value="auto_assign" type="submit" class="primary">{% trans "Aktive erkennen" %}</button>
-      <button name="action" value="save_assignments" type="submit" class="success">{% trans "Zuweisungen speichern" %}</button>
+      <button name="action" value="auto_assign" type="submit" class="primary"
+              title="{% trans 'Erkennt aktive Radler-Sessions und weist Bahnen zu. Ersetzt bisherige Zuweisungen; ohne passende Sessions werden sie geleert.' %}">
+        {% trans "Aktive erkennen" %}
+      </button>
+      <button name="action" value="save_assignments" type="submit" class="success"
+              title="{% trans 'Speichert Radler und Gerät je Bahn. Leere Auswahl („—“) entfernt die Zuweisung dieser Bahn.' %}">
+        {% trans "Zuweisungen speichern" %}
+      </button>
+      <button name="action" value="clear_assignments" type="submit" class="btn-clear"
+              title="{% trans 'Leert alle Bahn-Zuweisungen (Radler/Gerät). Loren in der Welt bleiben — dafür Reset.' %}"
+              onclick="return confirm('{% trans "Alle Bahn-Zuweisungen (Radler/Gerät) leeren?" %}');">
+        {% trans "Zuweisungen leeren" %}
+      </button>
     </div>
 
     <div class="arena-lane-grid">
@@ -188,12 +226,26 @@
         <p class="muted">{% trans "Bevorzugt" %}: {{ card.preferred_stations|join:", " }}</p>
         {% endif %}
         <div class="arena-live" data-live-for="{{ card.lane_id }}">—</div>
+        <button type="submit" class="arena-lane-reverse"
+                form="lane-reverse-{{ card.lane_id }}"
+                title="{% trans 'Kehrt die aktuelle Fahrtrichtung dieser Lore um (bis zum nächsten Init).' %}">
+          {% trans "Richtung umkehren" %}
+        </button>
       </div>
       {% empty %}
       <p class="muted">{% trans "Keine Spuren konfiguriert (Admin → Arena-Spur)." %}</p>
       {% endfor %}
     </div>
   </form>
+  {% for card in lane_cards %}
+  <form id="lane-reverse-{{ card.lane_id }}" method="post" class="arena-lane-reverse-form">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="reverse_lane">
+    <input type="hidden" name="lane_id" value="{{ card.lane_id }}">
+    <input type="hidden" name="top_group_id" value="{{ selected_top_group_id|default:'' }}">
+    {% if arena_sim_only %}<input type="hidden" name="arena_sim_only" value="1">{% endif %}
+  </form>
+  {% endfor %}
 </div>
 <script>
 (function () {

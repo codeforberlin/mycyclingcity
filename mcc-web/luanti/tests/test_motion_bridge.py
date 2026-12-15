@@ -94,6 +94,7 @@ def test_handle_motion_message_pushes(monkeypatch):
         luanti_session=session,
         game_session_id=str(session.pk),
         is_active=True,
+        target_kind=DeviceGameRealtimeBinding.TARGET_VEHICLE,
     )
     pushed: list[dict] = []
 
@@ -115,8 +116,12 @@ def test_handle_motion_message_pushes(monkeypatch):
 
 
 @pytest.mark.django_db
-def test_handle_motion_message_synthetic_arena_session():
+def test_handle_motion_message_synthetic_arena_session(settings, tmp_path):
     """Sim without open LuantiSession uses game_session_id arena-lane-{id}."""
+    from luanti.services.arena_race import state as race_state
+
+    settings.MCC_LUANTI_ARENA_STATE_PATH = str(tmp_path / "arena_state.json")
+    race_state.update_state(status=race_state.STATUS_RUNNING)
     assert session_allows_motion("arena-lane-1") is True
     lane = LuantiArenaLane.objects.create(name="LaneMotion", sort_order=1, enabled=True)
     device = Device.objects.create(name="box-arena")
@@ -144,3 +149,77 @@ def test_handle_motion_message_synthetic_arena_session():
     assert ok is True
     assert pushed[0]["type"] == "MOTION_TICK"
     assert pushed[0]["device_id"] == "box-arena"
+
+
+@pytest.mark.django_db
+def test_handle_motion_message_arena_idle_drops(settings, tmp_path):
+    """Arena MOTION_TICK must not apply before race Start (status idle)."""
+    from luanti.services.arena_race import state as race_state
+
+    settings.MCC_LUANTI_ARENA_STATE_PATH = str(tmp_path / "arena_state_idle.json")
+    race_state.update_state(status=race_state.STATUS_IDLE)
+    lane = LuantiArenaLane.objects.create(name="LaneIdle", sort_order=2, enabled=True)
+    device = Device.objects.create(name="box-idle")
+    DeviceConfiguration.objects.create(device=device, game_realtime_enabled=True)
+    DeviceGameRealtimeBinding.objects.create(
+        device=device,
+        arena_lane=lane,
+        game_session_id=f"arena-lane-{lane.pk}",
+        is_active=True,
+        target_kind=DeviceGameRealtimeBinding.TARGET_ARENA_LANE,
+    )
+    pushed: list[dict] = []
+    envelope = {
+        "device_id": "box-idle",
+        "game_session_id": f"arena-lane-{lane.pk}",
+        "speed_mps": 3.0,
+        "steering_deg": 0.0,
+        "server_ts_ms": int(time.time() * 1000),
+    }
+    ok = handle_motion_message(
+        json.dumps(envelope),
+        coalescer=MotionCoalescer(),
+        push=pushed.append,
+    )
+    assert ok is False
+    assert pushed == []
+
+
+@pytest.mark.django_db
+def test_handle_motion_message_non_arena_ignores_race_idle(settings, tmp_path):
+    """Session/vehicle bindings are not gated by arena race status."""
+    from luanti.services.arena_race import state as race_state
+
+    settings.MCC_LUANTI_ARENA_STATE_PATH = str(tmp_path / "arena_state_non.json")
+    race_state.update_state(status=race_state.STATUS_IDLE)
+    account = LuantiAccount.objects.create(login_name="velo3")
+    session = LuantiSession.objects.create(
+        account=account,
+        login_name="velo3",
+        status=LuantiSession.STATUS_ACTIVE,
+    )
+    device = Device.objects.create(name="box-session")
+    DeviceConfiguration.objects.create(device=device, game_realtime_enabled=True)
+    DeviceGameRealtimeBinding.objects.create(
+        device=device,
+        luanti_session=session,
+        game_session_id=str(session.pk),
+        is_active=True,
+        target_kind=DeviceGameRealtimeBinding.TARGET_VEHICLE,
+        arena_lane=None,
+    )
+    pushed: list[dict] = []
+    envelope = {
+        "device_id": "box-session",
+        "game_session_id": str(session.pk),
+        "speed_mps": 1.5,
+        "steering_deg": 0.0,
+        "server_ts_ms": int(time.time() * 1000),
+    }
+    ok = handle_motion_message(
+        json.dumps(envelope),
+        coalescer=MotionCoalescer(),
+        push=pushed.append,
+    )
+    assert ok is True
+    assert len(pushed) == 1

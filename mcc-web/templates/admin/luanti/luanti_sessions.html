@@ -166,6 +166,19 @@
                   <button type="submit" class="lt-btn lt-btn-mode{% if s.mode == 'watch' %} is-current{% endif %}">{% trans "Zuschauen" %}</button>
                 </form>
               </div>
+              <form method="post" class="lt-check" style="margin-top:0.5rem;"
+                    title="{% trans 'Flug in Spiel/Plan/Bau. Zuschauen hat Flug immer.' %}">
+                {% csrf_token %}
+                {% if selected_top_id %}<input type="hidden" name="top" value="{{ selected_top_id }}">{% endif %}
+                <input type="hidden" name="session_id" value="{{ s.session_id }}">
+                <input type="hidden" name="action" value="set_allow_fly">
+                <label>
+                  <input type="checkbox" name="allow_fly" value="1"
+                         {% if s.allow_fly %}checked{% endif %}
+                         onchange="this.form.submit();">
+                  {% trans "Flug freigeben" %}
+                </label>
+              </form>
             </div>
             {% endif %}
             <form method="post">
@@ -249,6 +262,12 @@
               <label class="lt-check" title="{% trans 'Beim Start zum Welt-Spawn statt letzter Position' %}">
                 <input type="checkbox" name="teleport_to_spawn" value="1"{% if not row.is_waiting %} disabled{% endif %}>
                 {% trans "Spawn" %}
+              </label>
+              <label class="lt-check" title="{% trans 'Flug in Spiel/Plan/Bau. Zuschauen hat Flug immer.' %}">
+                <input type="checkbox" name="allow_fly" value="1"
+                       {% if a.allow_fly %}checked{% endif %}
+                       {% if not row.is_waiting %} disabled{% endif %}>
+                {% trans "Flug" %}
               </label>
               {% if spawn_regions %}
               <label for="region-{{ a.pk }}" class="lt-sub" style="margin:0;">{% trans "Region" %}</label>

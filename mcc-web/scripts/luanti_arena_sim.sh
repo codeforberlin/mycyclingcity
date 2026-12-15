@@ -64,7 +64,7 @@ start() {
     if [ -f "$ENV_FILE" ]; then
         set -a
         # shellcheck disable=SC1090
-        source <(grep -E '^(REDIS_|DB_|POSTGRES_|LUANTI_MOTION_)' "$ENV_FILE" | sed 's/\r$//')
+        source <(grep -E '^(REDIS_|DB_|POSTGRES_|LUANTI_MOTION_|MQTT_)' "$ENV_FILE" | sed 's/\r$//')
         set +a
     fi
     nohup "$PYTHON_BIN" manage.py run_luanti_arena_sim >>"$LOG_FILE" 2>&1 &

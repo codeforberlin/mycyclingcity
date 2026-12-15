@@ -9,14 +9,28 @@ local entities_by_device = {} -- device_id -> ObjectRef
 local entities_by_lane = {} -- lane_id -> ObjectRef
 -- preferred lane hint only (not a straight-line integrator)
 local preferred_dir = {} -- key -> {x,y,z}
+-- Last accepted forward course (follows curves; rejects 180° slope rollbacks).
+local course_dir = {} -- key -> {x,y,z}
 -- Smoothed applied speed (m/s) so MQTT target drops do not hard-stop the cart.
 local applied_speed = {} -- key -> number
 local applied_speed_t = {} -- key -> last update monotonic seconds
+-- Handbrake: hold cart still on slopes during pedaling pauses (no MQTT / speed≈0).
+local handbrake = {} -- key -> true
+local last_drive_t = {} -- key -> monotonic seconds of last MOTION_TICK/drive
+local zero_target_streak = {} -- key -> consecutive near-zero MQTT targets
 
 -- Max change of applied speed (m/s^2): faster on accel, gentler coast down.
 local SPEED_SLEW_UP = 10.0
 local SPEED_SLEW_DOWN = 2.2
+-- Faster stop when MQTT reports 0 (pause), without waiting for long coast.
+local SPEED_SLEW_BRAKE = 14.0
 local SPEED_STOP_EPS = 0.04
+-- MQTT silent: only then hold (must be > ESP interval + jitter; avoid mid-ride jerks).
+local HAND_BRAKE_STALE_S = 1.25
+-- Consecutive zero-speed ticks before snapping handbrake (filters single dropouts).
+local HAND_BRAKE_ZERO_STREAK = 2
+-- On stale MQTT while still moving fast: decay instead of hard stop.
+local HAND_BRAKE_STALE_SNAP_MPS = 0.6
 
 local function vec_normalize(v)
     local len = vector.length(v)
@@ -24,6 +38,83 @@ local function vec_normalize(v)
         return { x = 1, y = 0, z = 0 }
     end
     return vector.multiply(v, 1.0 / len)
+end
+
+local function horiz_dot(a, b)
+    return (tonumber(a.x) or 0) * (tonumber(b.x) or 0)
+        + (tonumber(a.z) or 0) * (tonumber(b.z) or 0)
+end
+
+local function now_s()
+    return core.get_us_time() / 1e6
+end
+
+local function hold_cart_still(obj, key)
+    if not obj then
+        return
+    end
+    pcall(function()
+        obj:set_velocity({ x = 0, y = 0, z = 0 })
+        obj:set_acceleration({ x = 0, y = 0, z = 0 })
+        local lua = obj:get_luaentity()
+        if lua then
+            lua.punched = false
+            lua.velocity = { x = 0, y = 0, z = 0 }
+            -- Keep facing course so the next pedal impulse climbs again.
+            local course = (key and course_dir[key]) or (key and preferred_dir[key])
+            if course and not vector.equals(course, { x = 0, y = 0, z = 0 }) then
+                lua.old_dir = {
+                    x = course.x or 0,
+                    y = 0,
+                    z = course.z or 0,
+                }
+            end
+        end
+    end)
+end
+
+local function engage_handbrake(key, obj)
+    if key then
+        handbrake[key] = true
+        applied_speed[key] = 0
+    end
+    hold_cart_still(obj, key)
+end
+
+local function release_handbrake(key)
+    if key then
+        handbrake[key] = nil
+        zero_target_streak[key] = nil
+    end
+end
+
+--- Pick drive heading: follow rails/curves via old_dir, but never keep a
+--- reversed heading after rolling back down a slope (new impulses must climb).
+local function resolve_drive_heading(key, hint, lua, obj)
+    local course = hint
+    if key and course_dir[key] then
+        course = course_dir[key]
+    end
+    local heading = course
+    if lua and lua.old_dir and not vector.equals(lua.old_dir, { x = 0, y = 0, z = 0 }) then
+        heading = lua.old_dir
+    else
+        local vel_now = obj:get_velocity()
+        if vel_now and (math.abs(vel_now.x) + math.abs(vel_now.z)) > 0.05 then
+            heading = carts and carts.velocity_to_dir and carts:velocity_to_dir(vel_now) or course
+        end
+    end
+    -- Axis-aligned rails: 90° turns have dot≈0 (keep); 180° reverse has dot<0 (reject).
+    if horiz_dot(heading, course) < 0 then
+        heading = course
+    elseif key then
+        course_dir[key] = vec_normalize({
+            x = heading.x or 0,
+            y = 0,
+            z = heading.z or 0,
+        })
+    end
+    return heading
 end
 
 local function as_xyz(v, default)
@@ -210,7 +301,16 @@ local function aabb_grid_centers(minp, maxp, step)
     return centers
 end
 
-local function sweep_carts_near(centers, radius, allowed, aabb_filter)
+local function is_mcc_arena_cart(obj)
+    local ok, lua = pcall(function()
+        return obj:get_luaentity()
+    end)
+    return ok and lua and lua.mcc_arena == true
+end
+
+local function sweep_carts_near(centers, radius, allowed, aabb_filter, opts)
+    opts = opts or {}
+    local keep_arena = opts.keep_arena == true
     local removed = 0
     local seen = {}
     for _, center in ipairs(centers) do
@@ -221,6 +321,11 @@ local function sweep_carts_near(centers, radius, allowed, aabb_filter)
                 local skip = aabb_filter
                     and pos
                     and not pos_in_aabb(pos, aabb_filter.min, aabb_filter.max)
+                -- Neighboring lanes are < clear_radius apart; do not wipe carts
+                -- already claimed by a previous spawn in the same Init batch.
+                if keep_arena and is_mcc_arena_cart(obj) then
+                    skip = true
+                end
                 if not skip then
                     local id = tostring(obj)
                     if not seen[id] then
@@ -397,9 +502,21 @@ function M.clear_all(cmd)
     for key in pairs(preferred_dir) do
         preferred_dir[key] = nil
     end
+    for key in pairs(course_dir) do
+        course_dir[key] = nil
+    end
     for key in pairs(applied_speed) do
         applied_speed[key] = nil
         applied_speed_t[key] = nil
+    end
+    for key in pairs(handbrake) do
+        handbrake[key] = nil
+    end
+    for key in pairs(last_drive_t) do
+        last_drive_t[key] = nil
+    end
+    for key in pairs(zero_target_streak) do
+        zero_target_streak[key] = nil
     end
 
     -- Second pass after removing tracked refs (covers stragglers near same centers).
@@ -432,6 +549,12 @@ function M.clear_all(cmd)
 end
 
 function M.spawn_cart(cmd)
+    -- Optional arena-wide clear in the same command (Init): avoids clear/spawn
+    -- races when clear is a separate WebSocket message.
+    if cmd.clear_first == true or cmd.clear_first == "true" or cmd.clear_first == 1 then
+        M.clear_all(type(cmd.clear) == "table" and cmd.clear or cmd)
+    end
+
     local lane_id = tostring(cmd.lane_id or "")
     local device_id = tostring(cmd.device_id or lane_id or "lane")
     if entities_by_device[device_id] then
@@ -450,7 +573,10 @@ function M.spawn_cart(cmd)
     end
     local raw_pos = as_xyz(pos, { x = 0, y = 3, z = 0 })
     local allowed = allowed_entity_names(cmd)
-    sweep_carts_near({ raw_pos }, tonumber(cmd.clear_radius) or 4, allowed)
+    -- Orphans only: keep carts from other lanes (starts are ~2 blocks apart).
+    sweep_carts_near({ raw_pos }, tonumber(cmd.clear_radius) or 4, allowed, nil, {
+        keep_arena = true,
+    })
 
     -- Place on rail node (same as carts craftitem on_place).
     local spawn_pos = find_rail_near(raw_pos, 4) or vector.round(raw_pos)
@@ -470,6 +596,9 @@ function M.spawn_cart(cmd)
         obj:set_acceleration({ x = 0, y = 0, z = 0 })
         local lua = obj:get_luaentity()
         if lua then
+            lua.mcc_arena = true
+            lua.mcc_device_id = device_id
+            lua.mcc_lane_id = lane_id
             lua.punched = false
             lua.velocity = { x = 0, y = 0, z = 0 }
             lua.old_dir = dir
@@ -485,8 +614,12 @@ function M.spawn_cart(cmd)
     local key = state_key(device_id, lane_id)
     if key then
         preferred_dir[key] = dir
+        course_dir[key] = dir
         applied_speed[key] = 0
-        applied_speed_t[key] = core.get_us_time() / 1e6
+        applied_speed_t[key] = now_s()
+        last_drive_t[key] = now_s()
+        -- Spawned carts stay parked until the first forward MOTION_TICK.
+        handbrake[key] = true
     end
     -- Nametag: cyclist name only by default (live metrics go to screen HUD).
     local nametag = tostring(cmd.nametag or cmd.cyclist or "")
@@ -544,7 +677,10 @@ function M.drive(cmd)
     end
 
     -- Slew applied speed toward MQTT target (gentler when slowing / stopping).
-    local now = core.get_us_time() / 1e6
+    local now = now_s()
+    if key then
+        last_drive_t[key] = now
+    end
     local prev = 0
     local dt = 0.1
     if key then
@@ -560,7 +696,12 @@ function M.drive(cmd)
     elseif dt > 0.5 then
         dt = 0.5
     end
-    local slew = (target >= prev) and SPEED_SLEW_UP or SPEED_SLEW_DOWN
+    local slowing = target < prev
+    local slew = SPEED_SLEW_UP
+    if slowing then
+        -- Snap toward stop faster on intentional zero target; keep gentle coast otherwise.
+        slew = (target < SPEED_STOP_EPS) and SPEED_SLEW_BRAKE or SPEED_SLEW_DOWN
+    end
     local max_delta = slew * dt
     local speed = prev
     if math.abs(target - prev) <= max_delta then
@@ -586,28 +727,26 @@ function M.drive(cmd)
         return
     end
 
-    if speed < SPEED_STOP_EPS then
-        pcall(function()
-            obj:set_velocity({ x = 0, y = 0, z = 0 })
-            obj:set_acceleration({ x = 0, y = 0, z = 0 })
-            if lua then
-                lua.punched = false
-                lua.velocity = { x = 0, y = 0, z = 0 }
-            end
-        end)
-        return
-    end
-
-    -- Prefer current cart heading so curves keep working; fall back to lane hint.
-    local heading = hint
-    if lua and lua.old_dir and not vector.equals(lua.old_dir, { x = 0, y = 0, z = 0 }) then
-        heading = lua.old_dir
-    else
-        local vel_now = obj:get_velocity()
-        if vel_now and (math.abs(vel_now.x) + math.abs(vel_now.z)) > 0.05 then
-            heading = carts and carts.velocity_to_dir and carts:velocity_to_dir(vel_now) or hint
+    -- Pedaling pause / stop: require sustained zero target (or already slewed to rest)
+    -- so a single MQTT dropout does not slam the handbrake mid-ride.
+    if key then
+        if target < SPEED_STOP_EPS then
+            zero_target_streak[key] = (tonumber(zero_target_streak[key]) or 0) + 1
+        else
+            zero_target_streak[key] = 0
         end
     end
+    local zero_streak = key and (tonumber(zero_target_streak[key]) or 0) or 0
+    local want_brake = speed < SPEED_STOP_EPS
+        or (target < SPEED_STOP_EPS and zero_streak >= HAND_BRAKE_ZERO_STREAK)
+    if want_brake then
+        engage_handbrake(key, obj)
+        return
+    end
+    release_handbrake(key)
+
+    -- Follow curves via cart heading, but reject 180° reverse after slope rollback.
+    local heading = resolve_drive_heading(key, hint, lua, obj)
 
     local railtype = lua and lua.railtype or nil
     local rail_dir = rail_direction_at(pos, heading, railtype)
@@ -620,6 +759,18 @@ function M.drive(cmd)
             end
         end)
         return
+    end
+    -- If rail lookup still points opposite the course (dead-end reverse), flip once.
+    local course = (key and course_dir[key]) or hint
+    if horiz_dot(rail_dir, course) < 0 then
+        local flipped = rail_direction_at(
+            pos,
+            { x = -(rail_dir.x or 0), y = 0, z = -(rail_dir.z or 0) },
+            railtype
+        )
+        if flipped and horiz_dot(flipped, course) >= 0 then
+            rail_dir = flipped
+        end
     end
 
     local vel = vector.multiply(rail_dir, speed)
@@ -641,6 +792,78 @@ function M.drive(cmd)
     end)
 end
 
+function M.reverse_cart(cmd)
+    local device_id = tostring(cmd.device_id or "")
+    local lane_id = tostring(cmd.lane_id or "")
+    local ref = entities_by_device[device_id]
+    if not ref and lane_id ~= "" then
+        ref = entities_by_lane[lane_id]
+    end
+    local obj = find_entity(ref)
+    if not obj then
+        core.log(
+            "warning",
+            "[mcc_bridge] cart reverse: no entity device="
+                .. device_id
+                .. " lane="
+                .. lane_id
+        )
+        return
+    end
+
+    local key = state_key(device_id, lane_id)
+    local current = (key and course_dir[key])
+        or (key and preferred_dir[key])
+        or { x = 1, y = 0, z = 0 }
+    local flipped = vec_normalize({
+        x = -(tonumber(current.x) or 0),
+        y = 0,
+        z = -(tonumber(current.z) or 0),
+    })
+    if key then
+        preferred_dir[key] = flipped
+        course_dir[key] = flipped
+        -- Keep last_drive_t fresh so stale handbrake does not immediately re-hold.
+        last_drive_t[key] = now_s()
+        release_handbrake(key)
+    end
+
+    pcall(function()
+        local vel = obj:get_velocity() or { x = 0, y = 0, z = 0 }
+        local speed = math.abs(tonumber(vel.x) or 0) + math.abs(tonumber(vel.z) or 0)
+        obj:set_acceleration({ x = 0, y = 0, z = 0 })
+        if speed > 0.05 then
+            obj:set_velocity({
+                x = -(tonumber(vel.x) or 0),
+                y = tonumber(vel.y) or 0,
+                z = -(tonumber(vel.z) or 0),
+            })
+        else
+            obj:set_velocity({ x = 0, y = 0, z = 0 })
+        end
+        local lua = obj:get_luaentity()
+        if lua then
+            lua.punched = false
+            lua.velocity = { x = 0, y = 0, z = 0 }
+            lua.old_dir = {
+                x = flipped.x or 0,
+                y = 0,
+                z = flipped.z or 0,
+            }
+        end
+    end)
+
+    core.log(
+        "action",
+        "[mcc_bridge] cart reverse device="
+            .. device_id
+            .. " lane="
+            .. lane_id
+            .. " dir="
+            .. string.format("%.0f,%.0f,%.0f", flipped.x or 0, flipped.y or 0, flipped.z or 0)
+    )
+end
+
 function M.handle_cart_command(cmd)
     local op = tostring(cmd.op or "")
     if op == "clear" then
@@ -653,6 +876,10 @@ function M.handle_cart_command(cmd)
     end
     if op == "drive" then
         M.drive(cmd)
+        return
+    end
+    if op == "reverse" then
+        M.reverse_cart(cmd)
         return
     end
     core.log("action", "[mcc_bridge] cart op=" .. op)
@@ -1150,11 +1377,49 @@ function M.handle_race_hud(cmd)
     end
 end
 
+local function apply_handbrake_holds()
+    local now = now_s()
+    local seen = {}
+    local function hold_one(key, ref)
+        if not key or seen[key] then
+            return
+        end
+        seen[key] = true
+        local obj = find_entity(ref)
+        if not obj then
+            return
+        end
+        local last = last_drive_t[key]
+        if last and (now - last) >= HAND_BRAKE_STALE_S then
+            local spd = tonumber(applied_speed[key]) or 0
+            if spd <= HAND_BRAKE_STALE_SNAP_MPS or handbrake[key] then
+                engage_handbrake(key, obj)
+            else
+                -- Brief MQTT gap while moving: decay speed, do not hard-stop (jerky).
+                applied_speed[key] = math.max(0, spd - SPEED_SLEW_DOWN * 0.05)
+                if applied_speed[key] < SPEED_STOP_EPS then
+                    engage_handbrake(key, obj)
+                end
+            end
+        elseif handbrake[key] then
+            hold_cart_still(obj, key)
+        end
+    end
+    for device_id, ref in pairs(entities_by_device) do
+        hold_one("d:" .. tostring(device_id), ref)
+    end
+    for lane_id, ref in pairs(entities_by_lane) do
+        hold_one("l:" .. tostring(lane_id), ref)
+    end
+end
+
 local lap_accum = 0
 local countdown_accum = 0
+local handbrake_accum = 0
 core.register_globalstep(function(dtime)
     lap_accum = lap_accum + dtime
     countdown_accum = countdown_accum + dtime
+    handbrake_accum = handbrake_accum + dtime
     if lap_accum >= 0.2 then
         lap_accum = 0
         if next(race_lanes) then
@@ -1165,6 +1430,11 @@ core.register_globalstep(function(dtime)
     if countdown_accum >= 0.25 then
         countdown_accum = 0
         tick_local_countdown()
+    end
+    -- Hold parked arena carts every tick slice so slopes cannot roll them back.
+    if handbrake_accum >= 0.05 then
+        handbrake_accum = 0
+        apply_handbrake_holds()
     end
 end)
 

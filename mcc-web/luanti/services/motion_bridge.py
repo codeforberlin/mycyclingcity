@@ -144,6 +144,15 @@ def handle_motion_message(
     binding = resolve_binding(device_name, session_id)
     if binding is None:
         return False
+    # Arena carts must not move until the operator presses Start (race running).
+    if (
+        binding.target_kind == DeviceGameRealtimeBinding.TARGET_ARENA_LANE
+        or binding.arena_lane_id
+    ):
+        from luanti.services.arena_race import state as race_state
+
+        if race_state.load_state().get("status") != race_state.STATUS_RUNNING:
+            return False
     tick = build_motion_tick(envelope, binding)
     push(tick)
     return True

@@ -323,15 +323,17 @@ local function bump_join_seq(name)
     return n
 end
 
---- Force the client out of fly / free_move (build & watch grant "fly").
+--- Force the client out of fly / free_move when join grants fly/noclip.
 --- Important: do NOT grant fly and revoke it in the same server step — the client
 --- may only see the final privs and keep free_move on. Strip fly/noclip for at
 --- least one network tick, then optionally restore the privilege (K to enable).
-local function force_exit_fly_mode(player, restore_fly)
+--- restore_fly / restore_noclip come from the join priv list (not mode names).
+local function force_exit_fly_mode(player, restore_fly, restore_noclip)
     if not player then
         return
     end
     local name = player:get_player_name()
+    restore_noclip = restore_noclip and true or false
 
     local function strip_fly_privs()
         local p = core.get_player_by_name(name)
@@ -367,14 +369,15 @@ local function force_exit_fly_mode(player, restore_fly)
             if storage:get_string("paused_" .. name) == "1" then
                 return
             end
-            local mode_now = storage:get_string("mode_" .. name)
-            -- Only restore when the session still wants fly (build/watch).
-            if mode_now ~= "build" and mode_now ~= "plan" and mode_now ~= "watch" then
+            -- Re-read session intent (may have changed via SET_MODE / allow_fly toggle).
+            local want_fly = storage:get_string("want_fly_" .. name) == "1"
+            local want_noclip = storage:get_string("want_noclip_" .. name) == "1"
+            if not want_fly then
                 return
             end
             local pr = core.get_player_privs(name) or {}
             pr.fly = true
-            if mode_now == "watch" then
+            if want_noclip then
                 pr.noclip = true
             end
             core.set_player_privs(name, pr)
@@ -581,9 +584,10 @@ local function teleport_player_to_pos(player, pos, label)
         end
         local safe = find_safe_standing_pos(target)
         player:set_pos(safe)
-        local mode_now = storage:get_string("mode_" .. player:get_player_name())
-        local restore_fly = (mode_now == "build" or mode_now == "plan" or mode_now == "watch")
-        force_exit_fly_mode(player, restore_fly)
+        local pname = player:get_player_name()
+        local restore_fly = storage:get_string("want_fly_" .. pname) == "1"
+        local restore_noclip = storage:get_string("want_noclip_" .. pname) == "1"
+        force_exit_fly_mode(player, restore_fly, restore_noclip)
         local msg = label or "Spawn"
         core.chat_send_player(player:get_player_name(), "Teleport: " .. tostring(msg))
         core.log(
@@ -1846,11 +1850,14 @@ apply_join_result = function(name, join)
     set_player_frozen(player, false)
     local privs = {}
     local want_fly = false
+    local want_noclip = false
     for _, p in ipairs(join.privs or {}) do
         -- Defer fly/noclip: granting them in the same step as join often leaves
-        -- the client in free_move (esp. build mode). force_exit restores later.
-        if p == "fly" or p == "noclip" then
+        -- the client in free_move. force_exit restores later from join privs.
+        if p == "fly" then
             want_fly = true
+        elseif p == "noclip" then
+            want_noclip = true
         else
             privs[p] = true
         end
@@ -1858,12 +1865,13 @@ apply_join_result = function(name, join)
     core.set_player_privs(name, privs)
     local mode = join.mode or "play"
     storage:set_string("mode_" .. name, mode)
+    storage:set_string("want_fly_" .. name, want_fly and "1" or "")
+    storage:set_string("want_noclip_" .. name, want_noclip and "1" or "")
     local mp = rawget(_G, "mcc_plan")
     if mp and mp.refresh_hud then
         mp.refresh_hud(name)
     end
-    local restore_fly = want_fly or mode == "build" or mode == "plan" or mode == "watch"
-    force_exit_fly_mode(player, restore_fly)
+    force_exit_fly_mode(player, want_fly, want_noclip)
     if mode == "plan" then
         local mp = rawget(_G, "mcc_plan")
         if mp and mp.set_active then

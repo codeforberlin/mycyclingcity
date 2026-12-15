@@ -89,6 +89,12 @@ def sync_binding_for_assignment(assignment: LuantiArenaAssignment) -> DeviceGame
         device=assignment.device,
         is_active=True,
     ).exclude(arena_lane_id=assignment.lane_id).update(is_active=False)
+    # One lane → one device: drop stale ESP/other bindings on this lane
+    # (otherwise speed=0 from an old box fights the sim cart via lane_id).
+    DeviceGameRealtimeBinding.objects.filter(
+        arena_lane_id=assignment.lane_id,
+        is_active=True,
+    ).exclude(device_id=assignment.device_id).update(is_active=False)
 
     binding, _created = DeviceGameRealtimeBinding.objects.update_or_create(
         device=assignment.device,
@@ -176,17 +182,80 @@ def save_assignments_from_raw(
         used_cyclists.add(cyclist)
         used_devices.add(device.pk)
         saved += 1
+    try:
+        from luanti.services.arena_race.control import sync_assignments_into_state
+
+        sync_assignments_into_state()
+    except Exception:
+        pass
     return saved
 
 
+def _blank_assignment_row(row: LuantiArenaAssignment, *, user: User | None = None) -> None:
+    row.cyclist_user_id = ""
+    row.device = None
+    row.luanti_account = None
+    update_fields = ["cyclist_user_id", "device", "luanti_account", "updated_at"]
+    if user is not None:
+        row.updated_by = user
+        update_fields.append("updated_by")
+    row.save(update_fields=update_fields)
+    sync_binding_for_assignment(row)
+
+
+def _sync_race_assignments() -> None:
+    try:
+        from luanti.services.arena_race.control import sync_assignments_into_state
+
+        sync_assignments_into_state()
+    except Exception:
+        pass
+
+
 @transaction.atomic
-def clear_all_assignments() -> None:
+def clear_all_assignments(*, user: User | None = None) -> None:
     for row in LuantiArenaAssignment.objects.select_related("lane"):
-        row.cyclist_user_id = ""
-        row.device = None
-        row.luanti_account = None
-        row.save(update_fields=["cyclist_user_id", "device", "luanti_account", "updated_at"])
-        sync_binding_for_assignment(row)
+        _blank_assignment_row(row, user=user)
+    # Keep race JSON in sync so the control UI does not resurrect cleared riders.
+    _sync_race_assignments()
+
+
+@transaction.atomic
+def clear_assignments_for_cyclist(cyclist) -> int:
+    """Clear Luanti arena lanes assigned to this cyclist (user_id / id_tag)."""
+    keys = {
+        str(getattr(cyclist, "user_id", "") or "").strip(),
+        str(getattr(cyclist, "id_tag", "") or "").strip(),
+    }
+    keys.discard("")
+    if not keys:
+        return 0
+    from django.db.models import Q
+
+    query = Q()
+    for key in keys:
+        query |= Q(cyclist_user_id__iexact=key)
+    rows = list(LuantiArenaAssignment.objects.filter(query).select_related("lane"))
+    for row in rows:
+        _blank_assignment_row(row)
+    if rows:
+        _sync_race_assignments()
+    return len(rows)
+
+
+@transaction.atomic
+def clear_assignments_for_device(device) -> int:
+    """Clear Luanti arena lanes bound to this IoT device."""
+    if device is None or not getattr(device, "pk", None):
+        return 0
+    rows = list(
+        LuantiArenaAssignment.objects.filter(device_id=device.pk).select_related("lane")
+    )
+    for row in rows:
+        _blank_assignment_row(row)
+    if rows:
+        _sync_race_assignments()
+    return len(rows)
 
 
 def auto_assign_luanti_arena(
@@ -291,9 +360,19 @@ def auto_assign_luanti_arena(
             }
         )
 
+    # Pad empty lanes so leftover roster slots are cleared (replace, not merge).
+    assigned_lane_ids = {r["lane_id"] for r in assigned_raw}
+    for lane in lanes:
+        lane_key = str(lane.pk)
+        if lane_key not in assigned_lane_ids:
+            assigned_raw.append(
+                {"lane_id": lane_key, "cyclist": "", "device_name": ""}
+            )
+
+    assigned_count = sum(1 for r in assigned_raw if r.get("cyclist"))
     save_assignments_from_raw(assigned_raw, user=user)
     return {
-        "assigned": len(assigned_raw),
+        "assigned": assigned_count,
         "detected": len(pairs),
         "overflow": len(remaining),
         "preferred_hits": preferred_hits,

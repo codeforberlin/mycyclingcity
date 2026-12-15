@@ -9,3 +9,7 @@ class LuantiAppConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "luanti"
     verbose_name = _("Luanti")
+
+    def ready(self) -> None:
+        # noqa: F401 — register signal handlers
+        from luanti import signals  # noqa: F401

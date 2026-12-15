@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import pytest
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 
 from luanti.models import LuantiArenaLane, LuantiArenaMotionSettings
 from luanti.services.arena_race import state as race_state
@@ -17,6 +19,8 @@ from luanti.services.arena_race.control import (
 from luanti.services.arena_race.hud import build_race_hud_payload
 from luanti.services.arena_race.race_modes import MODE_VELOS, uses_time_limit
 from luanti.services.arena_race.tick import apply_lap_event, race_tick_once
+
+User = get_user_model()
 
 
 @pytest.fixture
@@ -34,12 +38,77 @@ def arena_lane(db):
     )
 
 
+@pytest.fixture
+def arena_staff(db):
+    user = User.objects.create_user(username="arena_race_op", password="x", is_staff=True)
+    perm = Permission.objects.get(
+        codename="access_luanti_arena", content_type__app_label="luanti"
+    )
+    user.user_permissions.add(perm)
+    return user
+
+
 @pytest.fixture(autouse=True)
 def _reset_race_state(tmp_path, settings):
     settings.MCC_LUANTI_ARENA_STATE_PATH = str(tmp_path / "luanti_arena_race_state.json")
     race_state.save_state(race_state.default_state())
     yield
     race_state.save_state(race_state.default_state())
+
+
+@pytest.mark.django_db
+def test_get_status_prefers_db_assignments_over_stale_race_json(arena_lane):
+    """After clear, UI must not resurrect riders from race_state.assignments."""
+    from luanti.models import LuantiArenaAssignment
+
+    LuantiArenaAssignment.objects.create(
+        lane=arena_lane,
+        cyclist_user_id="",
+        device=None,
+    )
+    race_state.update_state(
+        assignments=[
+            {
+                "lane_id": str(arena_lane.pk),
+                "cyclist": "StaleRider",
+                "device_name": "stale-box",
+            }
+        ]
+    )
+    status = get_status()
+    cards = {c["lane_id"]: c for c in status["lane_cards"]}
+    card = cards[str(arena_lane.pk)]
+    assert card["cyclist"] == ""
+    assert card["device_name"] == ""
+
+
+@pytest.mark.django_db
+def test_clear_all_assignments_syncs_race_state(arena_lane):
+    from iot.models import Device
+    from luanti.models import LuantiArenaAssignment
+    from luanti.services.arena_assign import clear_all_assignments
+
+    device = Device.objects.create(name="clear-box")
+    LuantiArenaAssignment.objects.create(
+        lane=arena_lane,
+        cyclist_user_id="KidClear",
+        device=device,
+    )
+    race_state.update_state(
+        assignments=[
+            {
+                "lane_id": str(arena_lane.pk),
+                "cyclist": "KidClear",
+                "device_name": "clear-box",
+            }
+        ]
+    )
+    clear_all_assignments()
+    st = race_state.load_state()
+    assert st.get("assignments") == []
+    status = get_status()
+    card = next(c for c in status["lane_cards"] if c["lane_id"] == str(arena_lane.pk))
+    assert card["cyclist"] == ""
 
 
 @pytest.mark.django_db
@@ -58,6 +127,41 @@ def test_persist_and_status_velos_mode():
     assert st["race_mode"] == MODE_VELOS
     assert uses_time_limit(st["race_mode"])
     assert st["time_limit_minutes"] == 2.0
+    assert st["continue_after_finish"] is True
+
+
+@pytest.mark.django_db
+def test_continue_after_finish_post_hidden_and_checkbox(arena_lane, arena_staff):
+    """Hidden 0 + checkbox 1 must persist as True across reload (idle status)."""
+    from django.test import Client
+    from django.urls import reverse
+
+    from luanti.models import LuantiArenaMotionSettings
+
+    motion = LuantiArenaMotionSettings.get_solo()
+    motion.enabled = True
+    motion.continue_after_finish = False
+    motion.save()
+
+    client = Client()
+    client.force_login(arena_staff)
+    url = reverse("admin:luanti_arena")
+    resp = client.post(
+        url,
+        {
+            "action": "save_race_mode",
+            "race_mode": "dual",
+            "target_laps": "5",
+            "time_limit_minutes": "5",
+            "continue_after_finish": ["0", "1"],
+        },
+    )
+    assert resp.status_code == 302
+    motion.refresh_from_db()
+    assert motion.continue_after_finish is True
+    resp2 = client.get(url)
+    assert resp2.status_code == 200
+    assert resp2.context["race"]["continue_after_finish"] is True
 
 
 @pytest.mark.django_db
@@ -69,6 +173,38 @@ def test_init_requires_assignments(arena_lane):
     motion.save()
     with pytest.raises(ArenaRaceError):
         request_init()
+
+
+@pytest.mark.django_db
+def test_init_clears_carts_before_spawn(arena_lane, monkeypatch):
+    from iot.models import Device
+    from luanti.models import LuantiArenaAssignment
+
+    motion = LuantiArenaMotionSettings.get_solo()
+    motion.enabled = True
+    motion.save(update_fields=["enabled", "updated_at"])
+    device = Device.objects.create(name="init-clear-box")
+    LuantiArenaAssignment.objects.create(
+        lane=arena_lane,
+        cyclist_user_id="InitKid",
+        device=device,
+    )
+    pushed: list[dict] = []
+
+    def _push(payload):
+        pushed.append(payload)
+        return True
+
+    monkeypatch.setattr(
+        "luanti.services.arena_race.control.LuantiEventConsumer.push_to_all_sync",
+        _push,
+    )
+    st = request_init()
+    assert st.get("initialized") is True
+    spawns = [p for p in pushed if p.get("type") == "CART_COMMAND" and p.get("op") == "spawn"]
+    assert spawns
+    assert spawns[0].get("clear_first") is True
+    assert isinstance(spawns[0].get("clear"), dict)
 
 
 @pytest.mark.django_db

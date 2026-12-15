@@ -193,6 +193,15 @@ class LuantiAccount(models.Model):
             "vergleichbar mit Minecraft /op."
         ),
     )
+    allow_fly = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Flug freigeben (Vorbelegung)"),
+        help_text=_(
+            "Vorbelegung der Session-Checkbox „Flug freigeben“. "
+            "Zuschauen (watch) hat Flug immer; Spiel/Plan/Bau nur mit Session-Flag."
+        ),
+    )
     allowed_modes = models.JSONField(
         default=list,
         verbose_name=_("Erlaubte Modi"),
@@ -422,6 +431,15 @@ class LuantiSession(models.Model):
         help_text=_(
             "Wenn gesetzt: nach Freigabe einmal zum static_spawnpoint teleportieren. "
             "Sonst letzte Spielerposition behalten."
+        ),
+    )
+    allow_fly = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Flug freigeben"),
+        help_text=_(
+            "Wenn gesetzt: Flugprivileg in Spiel/Plan/Bau für diese Session. "
+            "Zuschauen hat Flug immer; Noclip nur Zuschauen/Server-Op."
         ),
     )
     spawn_region = models.ForeignKey(

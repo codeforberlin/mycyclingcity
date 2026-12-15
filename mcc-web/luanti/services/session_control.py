@@ -26,11 +26,20 @@ class SessionError(Exception):
 PRIVS_BY_MODE = {
     # Mineclonia: do NOT grant "creative" unless world creative_mode is on —
     # otherwise inventory code expects creative.lua (not loaded) and crashes the server.
+    # fly: only watch by default; play/plan/build get fly when session/account allow_fly.
     LuantiAccount.MODE_PLAY: ["shout", "fast", "interact"],
-    LuantiAccount.MODE_PLAN: ["shout", "fast", "interact", "fly", "painter"],
-    LuantiAccount.MODE_BUILD: ["shout", "fast", "interact", "fly", "painter"],
+    LuantiAccount.MODE_PLAN: ["shout", "fast", "interact", "painter"],
+    LuantiAccount.MODE_BUILD: ["shout", "fast", "interact", "painter"],
     LuantiAccount.MODE_WATCH: ["shout", "fly", "noclip"],
 }
+
+_MODES_WITH_OPTIONAL_FLY = frozenset(
+    {
+        LuantiAccount.MODE_PLAY,
+        LuantiAccount.MODE_PLAN,
+        LuantiAccount.MODE_BUILD,
+    }
+)
 
 # Rough Minecraft-/op equivalent for Luanti (Mineclonia). Granted when
 # LuantiAccount.server_op is set, merged on top of the mode privs.
@@ -53,15 +62,39 @@ PRIVS_SERVER_OP = [
 ]
 
 
-def privs_for_account(account: LuantiAccount, mode: str) -> list[str]:
-    """Effective privilege list for a session mode (optional server_op merge)."""
+def privs_for_account(
+    account: LuantiAccount,
+    mode: str,
+    *,
+    session: LuantiSession | None = None,
+) -> list[str]:
+    """Effective privilege list for a session mode (optional fly + server_op merge).
+
+    Fly in play/plan/build follows session/account allow_fly — also when server_op
+    is set (OP still gets teleport/give/…; fly is not forced by OP alone).
+    Watch always keeps fly+noclip from PRIVS_BY_MODE.
+    """
     privs = list(PRIVS_BY_MODE.get(mode, ["shout"]))
+    allow_fly = (
+        bool(session.allow_fly)
+        if session is not None
+        else bool(getattr(account, "allow_fly", False))
+    )
+    if mode in _MODES_WITH_OPTIONAL_FLY and allow_fly and "fly" not in privs:
+        privs.append("fly")
     if getattr(account, "server_op", False):
         seen = set(privs)
         for p in PRIVS_SERVER_OP:
-            if p not in seen:
-                privs.append(p)
-                seen.add(p)
+            if p in seen:
+                continue
+            # Do not let OP override the session fly checkbox in play/plan/build.
+            if p == "fly" and mode in _MODES_WITH_OPTIONAL_FLY and not allow_fly:
+                continue
+            # Noclip stays watch-only (and already present for watch base privs).
+            if p == "noclip" and mode != LuantiAccount.MODE_WATCH:
+                continue
+            privs.append(p)
+            seen.add(p)
     return privs
 
 
@@ -282,6 +315,7 @@ def start_session(
     started_by=None,
     wallet_group=None,
     teleport_to_spawn: bool = False,
+    allow_fly: bool | None = None,
     spawn_region=None,
     spawn_region_id: int | str | None = None,
 ) -> LuantiSession:
@@ -300,6 +334,9 @@ def start_session(
         resolved_region = resolve_spawn_region(spawn_region_id)
     # Selecting a region always implies a one-shot spawn teleport.
     do_teleport = bool(teleport_to_spawn) or bool(resolved_region)
+    do_allow_fly = (
+        bool(account.allow_fly) if allow_fly is None else bool(allow_fly)
+    )
 
     minutes = resolve_duration_minutes(account, override=duration)
     now = timezone.now()
@@ -317,6 +354,7 @@ def start_session(
         started_by=started_by,
         wallet_group=wallet_group,
         teleport_to_spawn=do_teleport,
+        allow_fly=do_allow_fly,
         spawn_region=resolved_region,
     )
     from luanti.services.presence import clear_waiting
@@ -828,7 +866,7 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
         privs = ["shout"]
     else:
         effective_mode = session.mode
-        privs = privs_for_account(account, effective_mode)
+        privs = privs_for_account(account, effective_mode, session=session)
     # One-shot: teleport only on the first join after freigabe.
     do_spawn_tp = bool(session.teleport_to_spawn) and not paused
     spawn_payload = None

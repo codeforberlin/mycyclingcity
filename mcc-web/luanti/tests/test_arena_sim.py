@@ -74,5 +74,5 @@ def test_publish_sim_motion_tick_publishes_mqtt(arena_lane, group_type):
     assert envelope["device_id"] == "sim-box"
     assert envelope["speed_mps"] == 2.5
     assert envelope["game_session_id"] == f"arena-lane-{arena_lane.pk}"
-    assert kwargs.get("prefer_client") is False
+    assert kwargs.get("prefer_client") is True
     stop_sim_run()

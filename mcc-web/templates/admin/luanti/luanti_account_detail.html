@@ -267,6 +267,10 @@
           <input type="checkbox" name="server_op" value="1"{% if account.server_op %} checked{% endif %}>
           {% trans "Server-Operator (erweiterte Privs)" %}
         </label>
+        <label>
+          <input type="checkbox" name="allow_fly" value="1"{% if account.allow_fly %} checked{% endif %}>
+          {% trans "Flug freigeben (Vorbelegung Session)" %}
+        </label>
         <div class="btn-row">
           <button type="submit" class="primary">{% trans "Flags speichern" %}</button>
         </div>

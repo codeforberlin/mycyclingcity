@@ -85,6 +85,7 @@ Die Compose-Services `luanti_ws_bridge`, `luanti_motion_bridge` und `luanti_aren
 - Keine Self-Registration am Server: Accounts nur in der Admin-GUI anlegen; Passwortänderung nur in MCC (nicht im Luanti-Client).
 - Session-Start per Admin oder RFID: `POST /api/luanti/counter/scan/`
 - Modi: `play` / `plan` / `build` / `watch` (Privs + getrenntes Inventar pro Modus: play, plan, build)
+- **Flugmodus:** Standard nur im Modus **Zuschauen** (`watch`, inkl. Noclip). Spiel/Plan/Bau ohne Flug, außer der Operator setzt **Flug freigeben** (Session-Checkbox beim Start oder Live-Toggle auf der aktiven Kachel; Account-Flag als Vorbelegung). Auch bei **Server-OP** steuert die Checkbox Fly in Spiel/Plan/Bau (OP-Privs wie teleport/give bleiben; Noclip nur Zuschauen).
 
 ### Betrieb vor Ort: Passwort vs. Session-Freigabe
 
