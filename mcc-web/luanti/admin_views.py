@@ -1195,6 +1195,20 @@ def luanti_sessions(request):
                     spawn_region_id=(request.POST.get("spawn_region_id") or "").strip()
                     or None,
                 )
+                from luanti.services.session_device import (
+                    bind_device_to_luanti_session,
+                    resolve_device_for_freigabe,
+                )
+
+                device = resolve_device_for_freigabe(
+                    request.POST.get("mcc_device_id") or "",
+                    account,
+                    allowed_top_group_ids=operator_session_top_ids(request.user),
+                )
+                bind_device_to_luanti_session(session, device)
+                from luanti.services.session_device import bound_device_payload_for_session
+
+                box = bound_device_payload_for_session(session)
                 # Notify bridge so waiting client can apply session without re-login.
                 LuantiEventConsumer.push_to_all_sync(
                     {
@@ -1202,9 +1216,18 @@ def luanti_sessions(request):
                         "player": account.login_name,
                         "mode": mode,
                         "session_id": str(session.session_id),
+                        "mcc_box_name": box["mcc_box_name"],
+                        "mcc_box_id": box["mcc_box_id"],
                     }
                 )
-                messages.success(request, _("Session gestartet."))
+                if device:
+                    messages.success(
+                        request,
+                        _("Session gestartet — Box %(box)s zugewiesen.")
+                        % {"box": device.display_name or device.name},
+                    )
+                else:
+                    messages.success(request, _("Session gestartet."))
             elif action == "set_default_mode" and account_id:
                 account = get_object_or_404(LuantiAccount, pk=account_id)
                 if not account_in_operator_session_scope(request.user, account):
@@ -1396,18 +1419,28 @@ def luanti_sessions(request):
     active_by_login = {s.login_name.lower(): s for s in active}
     cfg = LuantiIntegrationConfig.get_config()
     now = timezone.now()
+    from luanti.services.session_device import (
+        bound_device_names_by_session_ids,
+        motion_devices_for_account_top,
+    )
+
+    bound_box_by_session = bound_device_names_by_session_ids(
+        [s.session_id for s in active]
+    )
     session_cards = []
     for account in accounts:
         session = active_by_login.get(account.login_name.lower())
         waiting_entry = waiting_by_account.get(account.pk)
         remaining_sec = None
         remaining_label = None
+        bound_device_name = ""
         if session:
             if session.status == LuantiSession.STATUS_PAUSED and session.remaining_seconds is not None:
                 remaining_sec = max(0, int(session.remaining_seconds))
             elif session.ends_at:
                 remaining_sec = max(0, int((session.ends_at - now).total_seconds()))
             remaining_label = _format_remaining_seconds(remaining_sec)
+            bound_device_name = bound_box_by_session.get(str(session.session_id), "")
         session_cards.append(
             {
                 "account": account,
@@ -1417,6 +1450,11 @@ def luanti_sessions(request):
                 "is_active": bool(session),
                 "is_paused": bool(session and session.status == LuantiSession.STATUS_PAUSED),
                 "wallet_choices": candidate_wallet_groups(account.assigned_to_group),
+                "mcc_devices": motion_devices_for_account_top(
+                    account,
+                    allowed_top_group_ids=allowed_tops,
+                ),
+                "bound_device_name": bound_device_name,
                 "resolved": wallet_payload(account, session=session),
                 "duration": _account_duration_meta(account),
                 "remaining_seconds": remaining_sec,

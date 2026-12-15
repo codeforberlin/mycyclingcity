@@ -12,6 +12,7 @@
 String distanceUplinkTransport = "http";
 String velosDownlinkTransport = "http";
 bool gameRealtimeEnabled = false;
+bool oledSteeringChevronsEnabled = true;
 String mqttBrokerHost = "";
 uint16_t mqttBrokerPort = 1883;
 String mqttUsername = "";
@@ -81,6 +82,7 @@ void loadMqttSettingsFromNvs() {
   distanceUplinkTransport = preferences.getString("dist_uplink", "http");
   velosDownlinkTransport = preferences.getString("velos_down", "http");
   gameRealtimeEnabled = preferences.getBool("game_rt", false);
+  oledSteeringChevronsEnabled = preferences.getBool("oled_chev", true);
   mqttBrokerHost = preferences.getString("mqtt_host", "");
   mqttBrokerPort = (uint16_t)preferences.getUInt("mqtt_port", 1883);
   mqttUsername = preferences.getString("mqtt_user", "");
@@ -120,6 +122,10 @@ void applyMqttConfigFromServer(JsonObject config) {
   if (config.containsKey("game_realtime_enabled")) {
     gameRealtimeEnabled = config["game_realtime_enabled"].as<bool>();
     preferences.putBool("game_rt", gameRealtimeEnabled);
+  }
+  if (config.containsKey("oled_steering_chevrons_enabled")) {
+    oledSteeringChevronsEnabled = config["oled_steering_chevrons_enabled"].as<bool>();
+    preferences.putBool("oled_chev", oledSteeringChevronsEnabled);
   }
   if (config.containsKey("mqtt_broker_host")) {
     mqttBrokerHost = config["mqtt_broker_host"].as<String>();
@@ -272,7 +278,7 @@ int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled) {
   return 200;
 }
 
-void publishMotionTelemetry(float speedKmh, bool debugEnabled) {
+void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled) {
   if (!gameRealtimeEnabled || gameSessionId.length() == 0) {
     return;
   }
@@ -299,15 +305,16 @@ void publishMotionTelemetry(float speedKmh, bool debugEnabled) {
   doc["seq"] = mqttMotionSeq;
   doc["device_ts_ms"] = (uint64_t)now;
   doc["speed_mps"] = speedMps;
-  doc["steering_deg"] = 0;
+  doc["steering_deg"] = steeringDeg;
   String payload;
   serializeJson(doc, payload);
   bool ok = mqttClient.publish(mqttTopicMotion.c_str(), payload.c_str(), false);
   if (debugEnabled) {
     Serial.printf(
-        "DEBUG: MQTT motion %s speed=%.2f m/s seq=%lu topic=%s\n",
+        "DEBUG: MQTT motion %s speed=%.2f m/s steer=%.1f deg seq=%lu topic=%s\n",
         ok ? "published" : "FAILED",
         speedMps,
+        steeringDeg,
         (unsigned long)mqttMotionSeq,
         mqttTopicMotion.c_str()
     );

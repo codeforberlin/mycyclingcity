@@ -59,8 +59,44 @@ def test_motion_tick_from_binding():
     tick = build_motion_tick(envelope, binding)
     assert tick["type"] == "MOTION_TICK"
     assert tick["speed_mps"] == 4.0
-    assert tick["steering_deg"] == 10.0
+    # Default mount (steering_invert=False): negate → -10
+    assert tick["steering_deg"] == -10.0
     assert tick["game_session_id"] == str(session.pk)
+    assert tick["drive_enabled"] is True
+    assert tick["player_login"] == "velo1"
+
+
+@pytest.mark.django_db
+def test_motion_tick_steering_invert():
+    account = LuantiAccount.objects.create(login_name="velo_inv")
+    session = LuantiSession.objects.create(
+        account=account,
+        login_name="velo_inv",
+        status=LuantiSession.STATUS_ACTIVE,
+    )
+    device = Device.objects.create(name="box-inv")
+    DeviceConfiguration.objects.create(
+        device=device,
+        game_realtime_enabled=True,
+        steering_invert=True,
+    )
+    binding = DeviceGameRealtimeBinding.objects.create(
+        device=device,
+        luanti_session=session,
+        is_active=True,
+        max_speed_mps=6.0,
+        steering_gain=0.5,
+    )
+    envelope = {
+        "device_id": "box-inv",
+        "game_session_id": str(session.pk),
+        "speed_mps": 1.0,
+        "steering_deg": 20.0,
+        "server_ts_ms": int(time.time() * 1000),
+    }
+    tick = build_motion_tick(envelope, binding)
+    # Checkbox on: keep sensor sign (20 * 0.5 = 10), no default negate
+    assert tick["steering_deg"] == 10.0
 
 
 @pytest.mark.django_db
@@ -152,8 +188,8 @@ def test_handle_motion_message_synthetic_arena_session(settings, tmp_path):
 
 
 @pytest.mark.django_db
-def test_handle_motion_message_arena_idle_drops(settings, tmp_path):
-    """Arena MOTION_TICK must not apply before race Start (status idle)."""
+def test_handle_motion_message_arena_idle_forwards_without_drive(settings, tmp_path):
+    """Arena idle still forwards MOTION_TICK for steering HUD; drive_enabled=false."""
     from luanti.services.arena_race import state as race_state
 
     settings.MCC_LUANTI_ARENA_STATE_PATH = str(tmp_path / "arena_state_idle.json")
@@ -173,7 +209,7 @@ def test_handle_motion_message_arena_idle_drops(settings, tmp_path):
         "device_id": "box-idle",
         "game_session_id": f"arena-lane-{lane.pk}",
         "speed_mps": 3.0,
-        "steering_deg": 0.0,
+        "steering_deg": -8.0,
         "server_ts_ms": int(time.time() * 1000),
     }
     ok = handle_motion_message(
@@ -181,8 +217,12 @@ def test_handle_motion_message_arena_idle_drops(settings, tmp_path):
         coalescer=MotionCoalescer(),
         push=pushed.append,
     )
-    assert ok is False
-    assert pushed == []
+    assert ok is True
+    assert len(pushed) == 1
+    assert pushed[0]["drive_enabled"] is False
+    assert pushed[0]["speed_mps"] == 0.0
+    # Default mount negates sensor sign: -8 → +8
+    assert pushed[0]["steering_deg"] == 8.0
 
 
 @pytest.mark.django_db

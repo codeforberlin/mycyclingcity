@@ -1870,6 +1870,8 @@ class DeviceConfigurationInline(admin.StackedInline):
                 'mqtt_distance_enabled',
                 'game_realtime_enabled',
                 'game_realtime_profile',
+                'steering_invert',
+                'oled_steering_chevrons_enabled',
                 'mqtt_status_display',
             ),
             'description': _(
@@ -7205,6 +7207,8 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
                 'mqtt_distance_enabled',
                 'game_realtime_enabled',
                 'game_realtime_profile',
+                'steering_invert',
+                'oled_steering_chevrons_enabled',
                 'mqtt_status_display',
             ),
             'description': _(

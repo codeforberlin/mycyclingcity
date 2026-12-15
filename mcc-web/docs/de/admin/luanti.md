@@ -105,6 +105,14 @@ Nach dem Start (Admin **Start** oder RFID) sendet Django **`SESSION_STARTED`** a
 - Der **Luanti-GUI-Client speichert Passwörter in der Regel nicht dauerhaft** (Engine-Standard). Wiederholtes Eingeben ist lästig, aber **kein** Sicherheitsproblem. Stationen können das Passwort automatisch übergeben (`scripts/luanti_station/`).
 - Admin-Rechte zum **Anzeigen/Setzen** von Passwörtern dienen der **Operator-Trennung** (TOP, Rollen, Fern-Admin), nicht dem „Verstecken vor Kindern“.
 
+### Sessions — MCC-Box bei Freigabe
+
+Unter **Luanti → Sessions** (Start-Kachel, Spieler wartet in-game):
+
+- Optional **MCC-Box** aus dem **Heimat-TOP** des Accounts (nur sichtbare Geräte mit aktivem **Spiel-Echtzeit (Motion)**).
+- Beim **Start** wird eine `DeviceGameRealtimeBinding` auf die neue Session gesetzt (`target_kind=vehicle_entity`, keine Arena-Spur). Andere aktiven Bindungen derselben Box werden deaktiviert.
+- Session-Ende deaktiviert die Bindung wieder. Die Box holt `game_session_id` per `config/fetch`.
+
 ### Accounts (Listen- und Detailansicht)
 
 Unter **Luanti → Accounts**:

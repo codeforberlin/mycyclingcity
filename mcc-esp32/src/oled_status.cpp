@@ -5,6 +5,7 @@
 #include "oled_status.h"
 
 #include "configserver.h"
+#include "imu_bmi270.h"
 #include "mqtt_transport.h"
 #include "velos.h"
 
@@ -25,6 +26,7 @@ extern float wheel_size;
 extern float paedagogischer_bonus;
 extern char displayedSessionVelosStr[];
 extern bool hasSessionVelosFromServer;
+extern bool oledSteeringChevronsEnabled;
 
 PulseSource oledPulseSource = PulseSource::Tacho;
 OledDisplayMode oledServerDisplayMode = OledDisplayMode::Live;
@@ -46,6 +48,8 @@ void fillOledStatusSnapshot(OledStatusSnapshot* out) {
   s.pulseSource = oledPulseSource;
   s.displayMode = oledServerDisplayMode;
   s.speedKmh = currentSpeed_kmh;
+  s.steeringValid = imuOk();
+  s.steeringDeg = imuSteeringDeg();
   s.hasVelosFromServer = hasSessionVelosFromServer;
   formatLocalKmDE(totalDistance_mm / 1000000.0f, s.sessionKmDisplay, sizeof(s.sessionKmDisplay));
 
@@ -158,12 +162,61 @@ static constexpr int kOledSpeedMaxWidthPx = 54;
 static constexpr int kOledKmRegionStartX = 56;
 static constexpr int kOledRightEdgePx = 128;
 
+static void oledSteeringChevrons(float steeringDeg, char* leftOut, size_t leftLen, char* rightOut, size_t rightLen) {
+  if (leftOut == nullptr || rightOut == nullptr || leftLen == 0 || rightLen == 0) {
+    return;
+  }
+  leftOut[0] = '\0';
+  rightOut[0] = '\0';
+  const float mag = fabsf(steeringDeg);
+  int level = 0;
+  if (mag >= 15.0f) {
+    level = 3;
+  } else if (mag >= 6.0f) {
+    level = 2;
+  } else if (mag >= 1.5f) {
+    level = 1;
+  }
+  if (level <= 0) {
+    return;
+  }
+  // Display L/R is mirrored vs sensor yaw (mount / rider view).
+  if (steeringDeg < 0.0f) {
+    static const char* kRight[] = {"", ">", ">>", ">>>"};
+    strncpy(rightOut, kRight[level], rightLen - 1);
+    rightOut[rightLen - 1] = '\0';
+  } else {
+    static const char* kLeft[] = {"", "<", "<<", "<<<"};
+    strncpy(leftOut, kLeft[level], leftLen - 1);
+    leftOut[leftLen - 1] = '\0';
+  }
+}
+
 void drawCyclingScreen(U8G2& display, const OledStatusSnapshot& s) {
   display.clearBuffer();
   display.setFont(u8g2_font_7x14_tf);
 
   String status = formatStatusLine1(s);
-  oledDrawTruncatedCentered(display, status.c_str(), 12, 126);
+  char leftChev[5] = "";
+  char rightChev[5] = "";
+  if (s.steeringValid && oledSteeringChevronsEnabled) {
+    oledSteeringChevrons(s.steeringDeg, leftChev, sizeof(leftChev), rightChev, sizeof(rightChev));
+  }
+  if (leftChev[0] != '\0' || rightChev[0] != '\0') {
+    display.drawStr(0, 12, leftChev);
+    const int rightW = display.getStrWidth(rightChev);
+    display.drawStr(128 - rightW, 12, rightChev);
+    constexpr int kSideMargin = 24;
+    String mid = status;
+    const int midMax = 128 - 2 * kSideMargin;
+    while (mid.length() > 0 && display.getStrWidth(mid.c_str()) > midMax) {
+      mid = mid.substring(0, mid.length() - 1);
+    }
+    const int midW = display.getStrWidth(mid.c_str());
+    display.drawStr(kSideMargin + (midMax - midW) / 2, 12, mid.c_str());
+  } else {
+    oledDrawTruncatedCentered(display, status.c_str(), 12, 126);
+  }
 
   if (s.riderName != nullptr && strlen(s.riderName) > 0 && strcmp(s.riderName, "NULL") != 0) {
     oledDrawTruncatedCentered(display, s.riderName, 28, 126);

@@ -10,7 +10,7 @@ from typing import Any
 from django.conf import settings
 
 from config.logger_utils import get_logger
-from iot.models import Device, DeviceGameRealtimeBinding
+from iot.models import Device, DeviceConfiguration, DeviceGameRealtimeBinding
 from luanti.models import LuantiSession
 from luanti.services.arena import motion_tick_command
 
@@ -36,7 +36,14 @@ def resolve_binding(device_name: str, session_id: str) -> DeviceGameRealtimeBind
             is_active=True,
             game_session_id=session_id,
         )
-        .select_related("arena_lane", "luanti_session")
+        .select_related(
+            "device",
+            "device__configuration",
+            "arena_lane",
+            "luanti_session",
+            "arena_lane__assignment",
+            "arena_lane__assignment__luanti_account",
+        )
         .order_by("-created_at")
         .first()
     )
@@ -62,10 +69,51 @@ def session_allows_motion(session_id: str) -> bool:
     return session.status in LuantiSession.OPEN_STATUSES
 
 
-def build_motion_tick(envelope: dict[str, Any], binding: DeviceGameRealtimeBinding) -> dict:
+def resolve_player_login(binding: DeviceGameRealtimeBinding) -> str:
+    """Luanti login for personal steering HUD (not arena race board)."""
+    session = getattr(binding, "luanti_session", None)
+    if session is not None:
+        name = (getattr(session, "login_name", None) or "").strip()
+        if name:
+            return name
+    lane = getattr(binding, "arena_lane", None)
+    if lane is not None:
+        from luanti.models import LuantiArenaAssignment
+
+        row = (
+            LuantiArenaAssignment.objects.filter(lane_id=lane.pk)
+            .select_related("luanti_account")
+            .first()
+        )
+        if row is not None:
+            if row.luanti_account_id and row.luanti_account:
+                name = (row.luanti_account.login_name or "").strip()
+                if name:
+                    return name
+            return (row.cyclist_user_id or "").strip()
+    return ""
+
+
+def build_motion_tick(
+    envelope: dict[str, Any],
+    binding: DeviceGameRealtimeBinding,
+    *,
+    drive_enabled: bool = True,
+) -> dict:
     speed = float(envelope.get("speed_mps") or 0.0)
     speed = max(0.0, min(speed, float(binding.max_speed_mps or 6.0)))
+    if not drive_enabled:
+        speed = 0.0
     steering = float(envelope.get("steering_deg") or 0.0) * float(binding.steering_gain or 1.0)
+    try:
+        device_cfg = binding.device.configuration
+    except DeviceConfiguration.DoesNotExist:
+        device_cfg = None
+    # Default mount: negate so Luanti L/R matches the rider without the checkbox.
+    # Checked "R/L tauschen" undoes that for alternate box mounting.
+    invert_mount = bool(device_cfg.steering_invert) if device_cfg is not None else False
+    if not invert_mount:
+        steering = -steering
     lane_id = binding.arena_lane_id
     if lane_id is None and envelope.get("lane_id") is not None:
         lane_id = envelope.get("lane_id")
@@ -77,7 +125,12 @@ def build_motion_tick(envelope: dict[str, Any], binding: DeviceGameRealtimeBindi
             direction = [lane.direction_x, lane.direction_y, lane.direction_z]
         if start is None:
             start = [lane.start_x, lane.start_y, lane.start_z]
-    extra: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "drive_enabled": bool(drive_enabled),
+    }
+    player_login = resolve_player_login(binding)
+    if player_login:
+        extra["player_login"] = player_login
     if direction is not None:
         extra["direction"] = direction
     if start is not None:
@@ -144,7 +197,8 @@ def handle_motion_message(
     binding = resolve_binding(device_name, session_id)
     if binding is None:
         return False
-    # Arena carts must not move until the operator presses Start (race running).
+    # Arena carts must not move until Start; still forward ticks for steering HUD.
+    drive_enabled = True
     if (
         binding.target_kind == DeviceGameRealtimeBinding.TARGET_ARENA_LANE
         or binding.arena_lane_id
@@ -152,7 +206,7 @@ def handle_motion_message(
         from luanti.services.arena_race import state as race_state
 
         if race_state.load_state().get("status") != race_state.STATUS_RUNNING:
-            return False
-    tick = build_motion_tick(envelope, binding)
+            drive_enabled = False
+    tick = build_motion_tick(envelope, binding, drive_enabled=drive_enabled)
     push(tick)
     return True

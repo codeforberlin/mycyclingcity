@@ -57,6 +57,10 @@
         </div>
 
         {% if row.is_active %}
+        <div class="lt-sub">
+          {% trans "MCC-Box" %}:
+          {% if row.bound_device_name %}{{ row.bound_device_name }}{% else %}—{% endif %}
+        </div>
         <div class="lt-session-times">
           {% if s.duration_minutes %}
             {% blocktrans with duration=s.duration_minutes %}Dauer {{ duration }} Min.{% endblocktrans %}
@@ -286,6 +290,15 @@
                 <option value="">— {% trans "Account-Standard" %}</option>
                 {% for g in row.wallet_choices %}
                 <option value="{{ g.pk }}">{{ g.name }} ({{ g.velos_spendable }})</option>
+                {% endfor %}
+              </select>
+              <label for="mcc-device-{{ a.pk }}">{% trans "MCC-Box" %}</label>
+              <select id="mcc-device-{{ a.pk }}" name="mcc_device_id" class="lt-start-select"
+                      title="{% trans 'IoT-Box aus der Heimat-TOP für Motion/Lenker (optional)' %}"
+                      {% if not row.is_waiting %}disabled{% endif %}>
+                <option value="">— {% trans "Keine Box" %}</option>
+                {% for d in row.mcc_devices %}
+                <option value="{{ d.id }}">{{ d.label }}</option>
                 {% endfor %}
               </select>
             </form>

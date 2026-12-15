@@ -11,6 +11,8 @@
 extern String distanceUplinkTransport;
 extern String velosDownlinkTransport;
 extern bool gameRealtimeEnabled;
+/** When false, skip OLED steering chevrons (reduces shared I2C load). */
+extern bool oledSteeringChevronsEnabled;
 extern String mqttBrokerHost;
 extern uint16_t mqttBrokerPort;
 extern String mqttUsername;
@@ -28,7 +30,7 @@ bool mqttTransportWanted();
 bool mqttEnsureConnected();
 void mqttLoop();
 int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled);
-void publishMotionTelemetry(float speedKmh, bool debugEnabled);
+void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled);
 bool distanceUplinkUsesMqtt();
 bool velosDownlinkUsesMqtt();
 bool mqttIsConnected();

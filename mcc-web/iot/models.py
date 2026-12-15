@@ -216,7 +216,23 @@ class DeviceConfiguration(models.Model):
         default=GameRealtimeProfile.GENERIC,
         verbose_name=_("Spiel-Echtzeit-Profil"),
     )
-    
+    steering_invert = models.BooleanField(
+        default=False,
+        verbose_name=_("Lenkung R/L tauschen"),
+        help_text=_(
+            "Nur bei abweichender Anbauposition aktivieren. "
+            "Standard (aus): richtige Seitenzuordnung für die übliche Montage."
+        ),
+    )
+    oled_steering_chevrons_enabled = models.BooleanField(
+        default=True,
+        verbose_name=_("OLED Lenk-Pfeile"),
+        help_text=_(
+            "Auf dem Gerät spitze Klammern für Lenkwinkel anzeigen. "
+            "Abschalten entlastet den gemeinsamen I2C-Bus (OLED + IMU)."
+        ),
+    )
+
     request_config_comparison = models.BooleanField(
         default=False,
         verbose_name=_("Konfigurationsvergleich anfordern"),
@@ -443,6 +459,8 @@ class DeviceConfiguration(models.Model):
             "velos_downlink_transport": self.distance_uplink_transport,
             "game_realtime_enabled": self.game_realtime_enabled,
             "game_realtime_profile": self.game_realtime_profile,
+            "steering_invert": self.steering_invert,
+            "oled_steering_chevrons_enabled": self.oled_steering_chevrons_enabled,
             "mqtt_broker_host": settings.MQTT_CLIENT_HOST,
             "mqtt_broker_port": settings.MQTT_CLIENT_PORT,
             "mqtt_username": device_name,

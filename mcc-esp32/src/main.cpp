@@ -22,13 +22,14 @@
 #include "device_management.h" // Device management APIs
 #include "mqtt_transport.h"
 #include "oled_status.h"
+#include "imu_bmi270.h"
 // getFirmwareVersion() is declared in device_management.h
 
 #ifdef ENABLE_OLED
 #include <U8g2lib.h>  // OLED display library if an OLED display is used
 #endif
 
-#ifdef ENABLE_OLED
+#if defined(ENABLE_OLED) || defined(ENABLE_BMI270)
 #include <Wire.h>
 #endif
 
@@ -136,6 +137,8 @@ String username ="";      // internal symbolic name from admin database
 /** True only after a successful get-user-id / server assignment in this WiFi session. */
 bool usernameKnownFromServer = false;
 String lastSentIdTag = "";
+/** idTag for which handlebar zero was already confirmed by pedaling (BMI270). */
+String steeringZeroDoneForTag = "";
 bool idTagFromRFID = false;  // Track if current idTag came from RFID detection (true) or default user (false)
 unsigned long lastServerErrorTime = 0;  // Track last server error time for backoff
 unsigned long serverErrorBackoffInterval = 60000;  // Wait 60 seconds between retries after server error
@@ -357,7 +360,10 @@ void play_tag_detected_tone();
 void display_IdTag_Name(const char* text, bool isRfidDetected = false, bool queryWasSuccessful = false);
 void display_OperatorReset(bool didReset, const char* defaultUserName, const char* defaultTag);
 void display_ServerError(const char* errorType, int errorCode);
+void display_SteeringZeroHint();
 #endif
+/** Show Lenker-Null hint and wait for pedal pulses; no-op if already done / no IMU. */
+void maybeConfirmSteeringZero();
 
 /**
  * @brief Queries the backend server to retrieve username for a given RFID tag ID.
@@ -581,20 +587,40 @@ void setup() {
     delay(1000);
     digitalWrite(LED_PIN, LOW);  // OFF
     
-    #ifdef ENABLE_OLED
     #ifdef BOARD_HELTEC
-    // Turn on display - time to show
+    #ifdef ENABLE_OLED
+    // Turn on display power before any I2C (Heltec only).
     Serial.println("DEBUG: Turning on display - time to show");
     pinMode(VEXT_PIN, OUTPUT);
     digitalWrite(VEXT_PIN, LOW);  // LOW = ON (intuitive!)
     delay(50);  // Give display time to power up (as in example code)
     #endif
-    
-    // Initialize display
-    // Note: U8G2 with 4-parameter constructor handles I2C initialization internally
+    #endif
+
+    // Shared I2C (SDA/SCL): BMI270 must claim Wire *before* U8G2 begin.
+    // Calling Wire.begin() after display.begin() leaves the SSD1306 blank.
+#ifdef ENABLE_BMI270
+    {
+      const int sda = OLED_SDA_PIN;
+      const int scl = OLED_SCL_PIN;
+      if (!imuBegin(sda, scl) && debugEnabled) {
+        Serial.println("DEBUG: BMI270 init failed (steering stays 0)");
+      }
+    }
+#elif defined(ENABLE_OLED)
+    Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+    Wire.setClock(100000);
+#endif
+
+    #ifdef ENABLE_OLED
+    // Initialize OLED after Wire is stable (100 kHz: more reliable with BMI270).
     display.begin();
+    display.setBusClock(100000);
+    display.setPowerSave(0);
+    display.clearBuffer();
+    display.sendBuffer();
     if (debugEnabled) {
-        Serial.println("DEBUG: OLED display.begin() called");
+        Serial.println("DEBUG: OLED display.begin() called (after I2C/IMU init)");
     }
     #endif
  
@@ -1084,11 +1110,13 @@ void loop() {
                         // Note: If HTTP 404, username was already set to "NULL" in getUserIdFromTag() and error was already shown
             if (username.length() > 0 && username != "NULL") {
                             display_IdTag_Name(username.c_str(), idTagFromRFID, true);
+                            delay(3000);
+                            maybeConfirmSteeringZero();
             } else {
                             // HTTP 404 - error message was already shown in getUserIdFromTag(), don't overwrite it
                             // Just keep the "Radler nicht gefunden" message that was already displayed
+                            delay(3000);
             }
-            delay(3000);
             #endif
                     }
         }  
@@ -1283,10 +1311,74 @@ void loop() {
             }
         }
 
+        // BMI270 + OLED share I2C (SDA/SCL). Cap IMU rate; redraw OLED only when
+        // chevron level changes — avoid hammering the bus with full-frame refreshes.
+        {
+            static unsigned long lastImuMs = 0;
+            const unsigned long imuNow = millis();
+            if (lastImuMs == 0 || (imuNow - lastImuMs) >= 25) {
+                float dt = 0.025f;
+                if (lastImuMs > 0) {
+                    dt = (imuNow - lastImuMs) / 1000.0f;
+                }
+                lastImuMs = imuNow;
+                imuUpdate(dt);
+                // Breadboard/handlebar motion counts as activity so Deep Sleep does not
+                // blank the OLED (sleepOn) while testing without continuous pedaling.
+                if (imuOk() && fabsf(imuSteeringDeg()) >= 1.5f) {
+                    lastPulseTime = imuNow;
+                }
+            }
+        }
+
+#ifdef ENABLE_OLED
+        // Optional steering chevrons: gated by Admin flag oled_steering_chevrons_enabled
+        // to avoid hammering shared I2C (OLED + BMI270).
+        if (oledSteeringChevronsEnabled
+            && imuOk()
+            && hasValidUsername
+            && steeringZeroDoneForTag == idTag
+            && idTag.length() > 0) {
+            static unsigned long lastSteerOledMs = 0;
+            static unsigned long lastOledKeepaliveMs = 0;
+            static int lastChevronKey = 0;  // sign*10 + level
+            const unsigned long oledNow = millis();
+            const float steerNow = imuSteeringDeg();
+            const float mag = fabsf(steerNow);
+            int level = 0;
+            if (mag >= 15.0f) {
+                level = 3;
+            } else if (mag >= 6.0f) {
+                level = 2;
+            } else if (mag >= 1.5f) {
+                level = 1;
+            }
+            int sign = 0;
+            if (steerNow < 0.0f) {
+                sign = -1;
+            } else if (steerNow > 0.0f) {
+                sign = 1;
+            }
+            const int chevronKey = sign * 10 + level;
+            // Redraw only when arrows change; min 100 ms between frames (shared I2C).
+            if (chevronKey != lastChevronKey && (oledNow - lastSteerOledMs) >= 100) {
+                lastSteerOledMs = oledNow;
+                lastChevronKey = chevronKey;
+                display.setPowerSave(0);
+                display_Data();
+            } else if (oledNow - lastOledKeepaliveMs >= 3000) {
+                // Recover SSD1306 if I2C glitches left the panel blank / powered down.
+                lastOledKeepaliveMs = oledNow;
+                display.setPowerSave(0);
+                display_Data();
+            }
+        }
+#endif
+
         // Live game motion: continuous MQTT (~5 Hz, gated in publishMotionTelemetry).
         // Independent of distance uplink interval (sendInterval_sec).
         if (WiFi.status() == WL_CONNECTED && hasValidUsername) {
-            publishMotionTelemetry(currentSpeed_kmh, debugEnabled);
+            publishMotionTelemetry(currentSpeed_kmh, imuSteeringDeg(), debugEnabled);
         }
 
         // Periodic config fetch (even when Deep Sleep is disabled)
@@ -1463,6 +1555,8 @@ void loop() {
                             // Note: If HTTP 404, username was already set to "NULL" in getUserIdFromTag() and error was already shown
                             if (username.length() > 0 && username != "NULL") {
                                 display_IdTag_Name(username.c_str(), idTagFromRFID, true);
+                                delay(3000);
+                                maybeConfirmSteeringZero();
                             } else {
                                 // HTTP 404 - error message was already shown in getUserIdFromTag(), don't overwrite it
                                 // Just keep the "Radler nicht gefunden" message that was already displayed
@@ -1519,7 +1613,14 @@ void loop() {
               }
           }
           
-          if (digitalRead(SENSOR_PIN) == HIGH) {
+          // Skip Deep Sleep while a live rider session is active after handlebar zero —
+          // otherwise breadboard IMU tests (few pulses) blank the OLED via sleepOn().
+          if (imuOk() && hasValidUsername && steeringZeroDoneForTag == idTag && idTag.length() > 0) {
+            lastPulseTime = millis();
+            if (debugEnabled) {
+              Serial.println("DEBUG: Deep Sleep postponed (active IMU rider session).");
+            }
+          } else if (digitalRead(SENSOR_PIN) == HIGH) {
             if (debugEnabled) {
               Serial.println("DEBUG: Pin is HIGH. Switching to deep sleep mode.");
             }
@@ -3004,6 +3105,44 @@ void display_IdTag_Name(const char* id_name, bool isRfidDetected, bool queryWasS
 }
 
 /**
+ * @brief OLED: ask rider to hold handlebar straight, then pedal to confirm zero.
+ */
+void display_SteeringZeroHint() {
+    display.clearBuffer();
+    display.setFont(u8g2_font_7x14_tf);
+    oledDrawCenteredLine(display, "Lenker gerade", 16);
+    oledDrawCenteredLine(display, "halten", 32);
+    oledDrawCenteredLine(display, "dann treten", 48);
+    // Live chevrons so the rider can straighten before pedaling (optional).
+    if (oledSteeringChevronsEnabled && imuOk()) {
+        const float deg = imuSteeringDeg();
+        const float mag = fabsf(deg);
+        int level = 0;
+        if (mag >= 15.0f) {
+            level = 3;
+        } else if (mag >= 6.0f) {
+            level = 2;
+        } else if (mag >= 1.5f) {
+            level = 1;
+        }
+        if (level > 0) {
+            // Display L/R mirrored vs sensor yaw (same as drawCyclingScreen).
+            static const char* kLeft[] = {"", "<", "<<", "<<<"};
+            static const char* kRight[] = {"", ">", ">>", ">>>"};
+            if (deg < 0.0f) {
+                const char* r = kRight[level];
+                display.drawStr(128 - display.getStrWidth(r), 62, r);
+            } else {
+                display.drawStr(0, 62, kLeft[level]);
+            }
+        } else {
+            oledDrawCenteredLine(display, "OK", 62);
+        }
+    }
+    display.sendBuffer();
+}
+
+/**
  * @brief Displays current cycling data on OLED display.
  * 
  * Shows username, local speed/km, and local Velos (frozen Velos when locked).
@@ -3013,6 +3152,8 @@ void display_IdTag_Name(const char* id_name, bool isRfidDetected, bool queryWasS
  * @note Only compiled if ENABLE_OLED is defined
  */
 void display_Data() {
+        // First cycling screen of a session: confirm handlebar zero via pedaling.
+        maybeConfirmSteeringZero();
 
         if (debugEnabled) Serial.printf("OLED: Show cycling data.\n");
         
@@ -3037,3 +3178,78 @@ void display_Data() {
         drawCyclingScreen(display, snap);
 }
 #endif
+
+void maybeConfirmSteeringZero() {
+    if (!imuOk() || testActive) {
+        return;
+    }
+    if (apiKeyErrorActive || username.length() == 0 || username == "NULL") {
+        return;
+    }
+    if (idTag.length() == 0) {
+        return;
+    }
+    if (steeringZeroDoneForTag == idTag) {
+        return;
+    }
+
+    constexpr int kConfirmPulses = 2;
+    if (debugEnabled) {
+        Serial.println("DEBUG: Steering zero hint — hold handlebar straight, then pedal");
+    }
+
+#ifdef ENABLE_OLED
+    display_SteeringZeroHint();
+#endif
+
+    int16_t baseline = 0;
+    pcnt_get_counter_value(PCNT_UNIT, &baseline);
+    unsigned long lastImuMs = millis();
+    unsigned long lastRedrawMs = lastImuMs;
+
+    while (true) {
+        int16_t nowCount = 0;
+        pcnt_get_counter_value(PCNT_UNIT, &nowCount);
+        const int16_t delta = static_cast<int16_t>(nowCount - baseline);
+        if (delta >= kConfirmPulses) {
+            break;
+        }
+
+        const unsigned long nowMs = millis();
+        float dt = 0.02f;
+        if (lastImuMs > 0) {
+            dt = (nowMs - lastImuMs) / 1000.0f;
+        }
+        lastImuMs = nowMs;
+        imuUpdate(dt);
+
+#ifdef ENABLE_OLED
+        if (nowMs - lastRedrawMs >= 80) {
+            display_SteeringZeroHint();
+            lastRedrawMs = nowMs;
+        }
+#endif
+        delay(15);
+        yield();
+    }
+
+    imuZeroSteering();
+    steeringZeroDoneForTag = idTag;
+
+    // Sync pulse bookkeeping so confirm pedaling does not spike speed on next tick.
+    pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
+    lastPulseCount = currentPulseCount;
+    previousPulseTime = millis();
+    lastPulseTime = previousPulseTime;
+    totalDistance_mm = (float)currentPulseCount * wheel_size;
+    currentSpeed_kmh = 0.0f;
+    speedHistoryIndex = 0;
+    speedHistoryCount = 0;
+    for (int i = 0; i < SPEED_AVERAGE_COUNT; i++) {
+        speedHistory[i] = 0.0f;
+    }
+
+    if (debugEnabled) {
+        Serial.printf("DEBUG: Steering zero confirmed by pedaling (pulses>=%d)\n", kConfirmPulses);
+    }
+}

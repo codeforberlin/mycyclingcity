@@ -267,7 +267,66 @@ local join_in_flight = {}
 local join_resync_after = {} -- name -> opts (run one extra join after in-flight completes)
 -- Avoid repeating the waiting-room chat on every poll.
 local waiting_intro_sent = {}
+-- Personal MCC-Box assignment HUD (not arena race HUD).
+local mcc_box_hud_ids = {} -- player_name -> hud id
 local clear_player_inventories -- forward decl (defined below)
+
+local function clear_mcc_box_hud(name)
+    if not name or name == "" then
+        return
+    end
+    local hid = mcc_box_hud_ids[name]
+    if hid then
+        local player = core.get_player_by_name(name)
+        if player then
+            player:hud_remove(hid)
+        end
+    end
+    mcc_box_hud_ids[name] = nil
+    if motion_arena and motion_arena.clear_steering_hud then
+        motion_arena.clear_steering_hud(name)
+    end
+end
+
+local function update_mcc_box_hud(name, box_name)
+    if not name or name == "" then
+        return
+    end
+    local label = tostring(box_name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if label == "" then
+        clear_mcc_box_hud(name)
+        if motion_arena and motion_arena.clear_steering_hud then
+            motion_arena.clear_steering_hud(name)
+        end
+        return
+    end
+    local player = core.get_player_by_name(name)
+    if not player then
+        return
+    end
+    local text = "MCC-Box: " .. label
+    local hid = mcc_box_hud_ids[name]
+    if not hid then
+        hid = player:hud_add({
+            hud_elem_type = "text",
+            position = { x = 0.5, y = 0.84 },
+            alignment = { x = 0, y = 0 },
+            offset = { x = 0, y = 0 },
+            text = text,
+            number = 0xC8F0FF,
+            size = { x = 1.1, y = 1.1 },
+            style = 1,
+            z_index = 205,
+        })
+        mcc_box_hud_ids[name] = hid
+    else
+        player:hud_change(hid, "text", text)
+    end
+    -- Always show angle HUD under the box line while a box is assigned.
+    if motion_arena and motion_arena.ensure_steering_hud then
+        motion_arena.ensure_steering_hud(name, 0)
+    end
+end
 
 local function set_player_frozen(player, frozen)
     if not player then
@@ -1831,6 +1890,7 @@ apply_join_result = function(name, join)
             )
             return
         end
+        clear_mcc_box_hud(name)
         lock_waiting_player(player, name)
         storage:set_string("paused_" .. name, "")
         clear_player_inventories(player)
@@ -1855,6 +1915,7 @@ apply_join_result = function(name, join)
         storage:set_string("mode_" .. name, "paused")
         core.set_player_privs(name, { shout = true })
         set_player_frozen(player, true)
+        update_mcc_box_hud(name, join.mcc_box_name)
         core.chat_send_player(
             name,
             "Session pausiert — keine Bewegung. / Session paused — no movement."
@@ -1910,6 +1971,11 @@ apply_join_result = function(name, join)
         name,
         "Session aktiv — Bewegung freigegeben. / Session active — movement enabled."
     )
+    local box_name = tostring(join.mcc_box_name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    update_mcc_box_hud(name, box_name)
+    if box_name ~= "" then
+        core.chat_send_player(name, "MCC-Box: " .. box_name)
+    end
     if type(join.spawn) == "table" and join.spawn.x ~= nil then
         local label = "Region"
         if join.spawn.region_id then
@@ -2320,6 +2386,7 @@ core.register_on_leaveplayer(function(player)
     join_in_flight[name] = nil
     join_resync_after[name] = nil
     waiting_intro_sent[name] = nil
+    clear_mcc_box_hud(name)
     clear_stored_session_id(name)
     if region_outline and region_outline.clear_player then
         region_outline.clear_player(name)

@@ -38,6 +38,8 @@ struct OledStatusSnapshot {
   OledDisplayMode displayMode = OledDisplayMode::Live;
 
   float speedKmh = 0.0f;
+  float steeringDeg = 0.0f;
+  bool steeringValid = false;
   char sessionKmDisplay[16] = "0,00";
   char velosDisplay[16] = "0";
   bool hasVelosFromServer = false;

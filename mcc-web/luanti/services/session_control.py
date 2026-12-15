@@ -388,6 +388,16 @@ def end_session(session: LuantiSession, *, inventory_payload: list | None = None
     session.save(
         update_fields=["status", "timestamp_end", "paused_at", "remaining_seconds"]
     )
+    try:
+        from luanti.services.session_device import deactivate_bindings_for_session
+
+        deactivate_bindings_for_session(session)
+    except Exception:
+        import logging
+
+        logging.getLogger("luanti").exception(
+            "[end_session] failed to deactivate device bindings"
+        )
     return session
 
 
@@ -856,9 +866,11 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
     if server_id:
         inv.last_server_id = server_id
         inv.save(update_fields=["last_server_id"])
+    from luanti.services.session_device import bound_device_payload_for_session
     from luanti.services.wallet import wallet_payload
 
     wallet = wallet_payload(account, session=session)
+    box = bound_device_payload_for_session(session)
     paused = session.is_paused
     if paused:
         # Freeze: shout only — no interact/fly/fast/noclip. Movement locked in Lua.
@@ -902,6 +914,8 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
         "remaining_seconds": session.remaining_seconds if paused else None,
         "teleport_to_spawn": do_spawn_tp and spawn_payload is None,
         "spawn": spawn_payload,
+        "mcc_box_name": box["mcc_box_name"],
+        "mcc_box_id": box["mcc_box_id"],
     }
 
 

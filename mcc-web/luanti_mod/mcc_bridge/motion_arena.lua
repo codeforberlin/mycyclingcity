@@ -7,6 +7,10 @@ local M = {}
 
 local entities_by_device = {} -- device_id -> ObjectRef
 local entities_by_lane = {} -- lane_id -> ObjectRef
+-- Personal steering HUD (not arena race board): device -> Luanti login
+local player_login_by_device = {} -- device_id -> player_name
+local steering_hud_ids = {} -- player_name -> hud id
+local last_steering_deg = {} -- player_name -> number
 -- preferred lane hint only (not a straight-line integrator)
 local preferred_dir = {} -- key -> {x,y,z}
 -- Last accepted forward course (follows curves; rejects 180° slope rollbacks).
@@ -624,6 +628,7 @@ function M.spawn_cart(cmd)
     -- Nametag: cyclist name only by default (live metrics go to screen HUD).
     local nametag = tostring(cmd.nametag or cmd.cyclist or "")
     if nametag ~= "" then
+        player_login_by_device[device_id] = nametag
         pcall(function()
             obj:set_nametag_attributes({
                 text = nametag,
@@ -648,7 +653,113 @@ function M.spawn_cart(cmd)
     )
 end
 
+local function resolve_connected_player_name(login)
+    if not login or login == "" then
+        return nil
+    end
+    if core.get_player_by_name(login) then
+        return login
+    end
+    local want = string.lower(login)
+    for _, p in ipairs(core.get_connected_players()) do
+        local n = p:get_player_name()
+        if string.lower(n) == want then
+            return n
+        end
+    end
+    return nil
+end
+
+local function steering_chevron_line(deg)
+    local mag = math.abs(tonumber(deg) or 0)
+    local level = 0
+    if mag >= 25 then
+        level = 3
+    elseif mag >= 12 then
+        level = 2
+    elseif mag >= 3 then
+        level = 1
+    end
+    local left = ({ "", "<", "<<", "<<<" })[level + 1]
+    local right = ({ "", ">", ">>", ">>>" })[level + 1]
+    if (tonumber(deg) or 0) < 0 then
+        right = ""
+    elseif (tonumber(deg) or 0) > 0 then
+        left = ""
+    else
+        left, right = "", ""
+    end
+    return string.format("%-3s  %5.0f°  %3s", left, tonumber(deg) or 0, right)
+end
+
+local function update_steering_hud(player_name, steering_deg)
+    local name = resolve_connected_player_name(player_name)
+    if not name then
+        return
+    end
+    local player = core.get_player_by_name(name)
+    if not player then
+        return
+    end
+    last_steering_deg[name] = tonumber(steering_deg) or 0
+    local text = steering_chevron_line(last_steering_deg[name])
+    local hid = steering_hud_ids[name]
+    if not hid then
+        -- Below MCC-Box HUD (y≈0.84): always show angles while box is bound.
+        hid = player:hud_add({
+            hud_elem_type = "text",
+            position = { x = 0.5, y = 0.91 },
+            alignment = { x = 0, y = 0 },
+            offset = { x = 0, y = 0 },
+            text = text,
+            number = 0xA0E0FF,
+            size = { x = 1.2, y = 1.2 },
+            style = 1,
+            z_index = 210,
+        })
+        steering_hud_ids[name] = hid
+    else
+        player:hud_change(hid, "text", text)
+    end
+end
+
+function M.clear_steering_hud(player_name)
+    local name = resolve_connected_player_name(player_name) or player_name
+    if not name or name == "" then
+        return
+    end
+    local hid = steering_hud_ids[name]
+    if hid then
+        local player = core.get_player_by_name(name)
+        if player then
+            player:hud_remove(hid)
+        end
+    end
+    steering_hud_ids[name] = nil
+    last_steering_deg[name] = nil
+    -- Also clear any case-variant keys.
+    if player_name and player_name ~= name then
+        steering_hud_ids[player_name] = nil
+        last_steering_deg[player_name] = nil
+    end
+end
+
+--- Ensure personal steering HUD exists (does not reset live angle if already shown).
+function M.ensure_steering_hud(player_name, steering_deg)
+    local name = resolve_connected_player_name(player_name)
+    if not name then
+        return
+    end
+    if steering_hud_ids[name] then
+        return
+    end
+    update_steering_hud(name, steering_deg or last_steering_deg[name] or 0)
+end
+
 function M.drive(cmd)
+    if cmd.drive_enabled == false or cmd.drive_enabled == "false" or cmd.drive_enabled == 0 then
+        return
+    end
     local device_id = tostring(cmd.device_id or "")
     local lane_id = tostring(cmd.lane_id or "")
     local ref = entities_by_device[device_id]
@@ -1046,11 +1157,26 @@ function M.handle_measure_config(cmd)
 end
 
 function M.handle_motion_tick(cmd)
+    local device_id = tostring(cmd.device_id or "")
+    local login = tostring(cmd.player_login or "")
+    if login ~= "" then
+        player_login_by_device[device_id] = login
+    else
+        login = tostring(player_login_by_device[device_id] or "")
+    end
+    local resolved = resolve_connected_player_name(login)
+    if resolved then
+        player_login_by_device[device_id] = resolved
+        update_steering_hud(resolved, cmd.steering_deg)
+    elseif login ~= "" then
+        -- Player not online yet; keep mapping for when they join.
+        update_steering_hud(login, cmd.steering_deg)
+    end
     M.drive(cmd)
     -- High-rate path sample while MQTT drives (race + measure).
     local lane_id = tostring(cmd.lane_id or "")
     if measure_enabled or (lane_id ~= "" and race_lanes[lane_id]) then
-        local ref = entities_by_device[tostring(cmd.device_id or "")]
+        local ref = entities_by_device[device_id]
             or (lane_id ~= "" and entities_by_lane[lane_id])
         local obj = find_entity(ref)
         if obj and obj.get_pos then
