@@ -104,7 +104,7 @@ def acl_tooltip(acl_entry: bool | None) -> str:
     return str(
         _(
             "Kein ACL-Eintrag „user Gerätename“ in der Mosquitto-ACL-Datei. "
-            "Nach API-Key-Änderung ACL syncen (sync_mqtt_broker_acl)."
+            "ACL in der MQTT-Diagnose synchronisieren (oder Admin-Aktion)."
         )
     )
 
@@ -382,13 +382,17 @@ def mqtt_enabled_configs_qs():
 
 
 def build_global_diagnostics(*, refresh_sys: bool = False) -> dict[str, Any]:
+    from iot.mqtt.acl_sync import broker_acl_status
+
     acl = acl_files_status()
     acl_text = acl.get("acl_text") or ""
     sys_snapshot = fetch_broker_sys_snapshot(force_refresh=refresh_sys)
+    acl_sync = broker_acl_status()
     return {
         "broker_tcp": probe_broker_tcp(),
         "ingest": ingest_heartbeat_status(),
         "acl_files": {k: v for k, v in acl.items() if k != "acl_text"},
+        "acl_sync": acl_sync,
         "broker_sys": sys_snapshot,
         "topic_prefix": topic_prefix(),
         "compose_services": compose_mqtt_services_status(),

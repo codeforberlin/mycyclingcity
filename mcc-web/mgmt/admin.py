@@ -6490,6 +6490,11 @@ class DeviceAdmin(RetryOnDbLockMixin, BaseAdmin):
 
     def save_model(self, request, obj, form, change):
         """Override save_model to automatically create DeviceConfiguration for new devices."""
+        old_name = None
+        if change and obj.pk:
+            old_name = (
+                Device.objects.filter(pk=obj.pk).values_list("name", flat=True).first()
+            )
         # Save the device first
         super().save_model(request, obj, form, change)
         
@@ -6514,6 +6519,34 @@ class DeviceAdmin(RetryOnDbLockMixin, BaseAdmin):
                     # device_specific_api_key is left empty - will use IoT Shared API Key
                 }
             )
+        elif old_name and old_name != obj.name:
+            try:
+                cfg = obj.configuration
+            except DeviceConfiguration.DoesNotExist:
+                cfg = None
+            if cfg and (cfg.device_specific_api_key or "").strip():
+                from iot.mqtt.acl_sync import maybe_sync_broker_acl_after_credential_change
+
+                maybe_sync_broker_acl_after_credential_change(
+                    reason=f"device_rename:{old_name}->{obj.name}"
+                )
+
+    def save_formset(self, request, form, formset, change):
+        key_changed = False
+        if getattr(formset, "model", None) is DeviceConfiguration:
+            for inline_form in formset.forms:
+                if not hasattr(inline_form, "cleaned_data"):
+                    continue
+                if inline_form.cleaned_data.get("DELETE"):
+                    key_changed = True
+                    continue
+                if "device_specific_api_key" in getattr(inline_form, "changed_data", []):
+                    key_changed = True
+        super().save_formset(request, form, formset, change)
+        if key_changed:
+            from iot.mqtt.acl_sync import maybe_sync_broker_acl_after_credential_change
+
+            maybe_sync_broker_acl_after_credential_change(reason="admin_inline_deviceconfiguration")
 
     class Media:
         css = LEAFLET_ASSETS['css']
@@ -7314,6 +7347,16 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
             )
         return _("Speichern Sie zuerst die Gerätekonfiguration, um die Rotation auszuführen")
     force_rotation_button.short_description = _("Rotation jetzt ausführen")
+
+    def save_model(self, request, obj, form, change):
+        key_changed = (not change) or ("device_specific_api_key" in getattr(form, "changed_data", []))
+        super().save_model(request, obj, form, change)
+        if key_changed:
+            from iot.mqtt.acl_sync import maybe_sync_broker_acl_after_credential_change
+
+            maybe_sync_broker_acl_after_credential_change(
+                reason=f"admin_save_deviceconfiguration:{obj.pk}"
+            )
     
     def get_urls(self):
         """Add custom URLs for API key generation and rotation testing."""

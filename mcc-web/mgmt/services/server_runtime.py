@@ -41,14 +41,37 @@ def _host_script_path() -> Path:
     return Path(settings.BASE_DIR) / "scripts" / "mcc-web.sh"
 
 
+def _compose_project_dir() -> Path:
+    """Host checkout path for Compose bind mounts when Django runs in /app."""
+    compose_dir = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+    if Path("/.dockerenv").exists():
+        # Prefer explicit host path; avoid daemon resolving relative mounts to host /app.
+        for candidate in (
+            Path(getattr(settings, "MCC_LUANTI_HOST_MCC_WEB", "") or ""),
+            Path("/data/appl/mcc/mcc-web"),
+        ):
+            if candidate.is_dir() and (candidate / "docker-compose.yml").is_file():
+                return candidate
+            # Host path may be invisible inside the container; still return it for --project-directory.
+            if str(candidate) == "/data/appl/mcc/mcc-web":
+                return candidate
+    return compose_dir
+
+
 def _compose_cmd(*args: str) -> list[str]:
     compose_dir = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+    project_dir = _compose_project_dir()
     docker_bin = getattr(settings, "MCC_DOCKER_BIN", "docker")
+    compose_file = compose_dir / "docker-compose.yml"
+    if not compose_file.is_file():
+        compose_file = project_dir / "docker-compose.yml"
     cmd = [
         docker_bin,
         "compose",
+        "--project-directory",
+        str(project_dir),
         "-f",
-        str(compose_dir / "docker-compose.yml"),
+        str(compose_file),
     ]
     prod_override = compose_dir / "docker-compose.prod.yml"
     use_prod = os.environ.get("MCC_DOCKER_PROD_OVERRIDE", "0") == "1"
@@ -158,14 +181,21 @@ def fetch_compose_service_states(
             "warning": "Docker socket not mounted (/var/run/docker.sock).",
         }
 
-    compose_dir = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+    # cwd must exist in this process (/app); host path only via --project-directory.
+    compose_cwd = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+    env = os.environ.copy()
+    env.setdefault("MCC_CONTAINER_UID", str(os.getuid()))
+    env.setdefault("MCC_CONTAINER_GID", str(os.getgid()))
+    if Path("/.dockerenv").exists() and Path("/data/appl/mcc/.env").is_file():
+        env.setdefault("MCC_DOTENV_PATH", "/data/appl/mcc/.env")
     try:
         result = subprocess.run(
             _compose_cmd("ps", "--format", "json", *names),
             capture_output=True,
             text=True,
             timeout=15,
-            cwd=str(compose_dir),
+            cwd=str(compose_cwd),
+            env=env,
         )
     except FileNotFoundError:
         return {

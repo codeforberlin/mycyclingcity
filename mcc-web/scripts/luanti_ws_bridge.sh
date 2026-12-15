@@ -2,7 +2,8 @@
 # Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Luanti WebSocket client (Django Daphne → local command queue for mcc_bridge).
+# Legacy host fallback for Luanti WebSocket client (Daphne → JSONL queue for mcc_bridge).
+# Prefer Compose service `luanti_ws_bridge` (mcc-docker.sh luanti-companions).
 # Usage: ./luanti_ws_bridge.sh {start|stop|restart|status}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,15 +54,15 @@ start() {
     fi
     if [ -z "$PYTHON_BIN" ] || [ ! -x "$PYTHON_BIN" ]; then
         echo "Python not found (tried venv and PATH)"
-        exit 1
+        return 1
     fi
     if is_running; then
         echo "luanti_ws_bridge already running (PID: $(get_pid))"
-        exit 1
+        return 0
     fi
-    cd "$PROJECT_DIR" || exit 1
+    cd "$PROJECT_DIR" || return 1
     export DJANGO_SETTINGS_MODULE=config.settings
-  if [ -f "$ENV_FILE" ]; then
+    if [ -f "$ENV_FILE" ]; then
         set -a
         # shellcheck disable=SC1090
         source <(grep -E '^(MCC_LUANTI_|REDIS_|DB_|POSTGRES_)' "$ENV_FILE" | sed 's/\r$//')
@@ -72,18 +73,18 @@ start() {
     sleep 1
     if is_running; then
         echo "luanti_ws_bridge started (PID: $(get_pid))"
-    else
-        echo "luanti_ws_bridge failed — see $LOG_FILE"
-        rm -f "$PIDFILE"
-        exit 1
+        return 0
     fi
+    echo "luanti_ws_bridge failed — see $LOG_FILE"
+    rm -f "$PIDFILE"
+    return 1
 }
 
 stop() {
     if ! is_running; then
         echo "luanti_ws_bridge is not running"
         rm -f "$PIDFILE"
-        exit 0
+        return 0
     fi
     PID=$(get_pid)
     kill -TERM "$PID" 2>/dev/null || true
@@ -91,28 +92,29 @@ stop() {
         if ! kill -0 "$PID" 2>/dev/null; then
             rm -f "$PIDFILE"
             echo "luanti_ws_bridge stopped"
-            exit 0
+            return 0
         fi
         sleep 1
     done
     kill -KILL "$PID" 2>/dev/null || true
     rm -f "$PIDFILE"
     echo "luanti_ws_bridge force stopped"
+    return 0
 }
 
 status() {
     if is_running; then
         echo "luanti_ws_bridge running (PID: $(get_pid))"
-        exit 0
+        return 0
     fi
     echo "luanti_ws_bridge is not running"
-    exit 1
+    return 1
 }
 
 case "$1" in
-    start) start ;;
-    stop) stop ;;
-    restart) stop || true; start ;;
-    status) status ;;
+    start) start; exit $? ;;
+    stop) stop; exit $? ;;
+    restart) stop || true; start; exit $? ;;
+    status) status; exit $? ;;
     *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac

@@ -31,7 +31,52 @@
 {% block content %}
 <div class="mqtt-diag">
     <h1>{{ title }}</h1>
-    <p>{% trans "Read-only Diagnose: Broker-Erreichbarkeit, mqtt_ingest-Heartbeat (Redis) und letzte verarbeitete MQTT-Nachrichten pro Gerät. Keine Payload-Speicherung." %}</p>
+    <p>{% trans "Diagnose: Broker-Erreichbarkeit, mqtt_ingest-Heartbeat (Redis) und letzte verarbeitete MQTT-Nachrichten pro Gerät. Keine Payload-Speicherung." %}</p>
+
+    <div class="card">
+        <h2>{% trans "Broker-ACL" %}</h2>
+        {% with sync=global_diag.acl_sync %}
+        <ul>
+            <li>
+                {% trans "Status" %}:
+                {% if sync.needs_sync %}
+                    <span class="light-yellow">{% trans "Sync nötig" %}</span>
+                    {% if sync.reasons %}
+                        — {{ sync.reasons|join:", " }}
+                    {% endif %}
+                {% else %}
+                    <span class="light-green">{% trans "aktuell" %}</span>
+                {% endif %}
+            </li>
+            <li>
+                {% trans "Erwartete Benutzer" %}: {{ sync.expected_count|default:"—" }}
+                {% if sync.acl_user_count != None %}
+                    ({% trans "ACL" %}: {{ sync.acl_user_count }})
+                {% endif %}
+            </li>
+            <li>
+                {% trans "Credentials-Verzeichnis" %}:
+                {% if sync.writable %}
+                    <span class="light-green">{% trans "beschreibbar" %}</span>
+                {% else %}
+                    <span class="light-red">{% trans "nicht beschreibbar" %}</span>
+                {% endif %}
+                <code>{{ sync.cred_dir }}</code>
+            </li>
+        </ul>
+        {% if can_sync_acl %}
+        <form method="post" style="margin-top: 0.75rem;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="sync_acl">
+            <button type="submit" class="button default">
+                {% trans "ACL jetzt synchronisieren" %}
+            </button>
+        </form>
+        {% else %}
+        <p><small>{% trans "Zum Synchronisieren wird die Berechtigung „MQTT-Broker-ACL synchronisieren“ benötigt." %}</small></p>
+        {% endif %}
+        {% endwith %}
+    </div>
 
     <div class="card">
         <h2>{% trans "Infrastruktur" %}</h2>
@@ -92,7 +137,7 @@
                     <th title="{% trans 'Seq-Nummer der letzten erfolgreichen MQTT-Distanz (nicht die Uhrzeit). Tooltip in der Zelle zeigt Seq und lokale Uhrzeit.' %}">{% trans "Letzte OK" %}</th>
                     <th title="{% trans 'Letzter Ingest-Fehler. Wird nach einer späteren OK-Distanz ausgeblendet. transport_http = MQTT empfangen, obwohl Distanz-Uplink in der Konfiguration HTTP war.' %}">{% trans "Fehler" %}</th>
                     <th title="{% trans 'Letzter HTTP-Kontakt der Box: Heartbeat, Konfigurationsabruf (config/fetch) oder Config-Report. Unabhängig vom MQTT-Distanz-Uplink. Anzeige in lokaler Zeit.' %}">{% trans "HB HTTP" %}</th>
-                    <th title="{% trans 'Ob in der Mosquitto-ACL ein Eintrag „user Gerätename“ existiert. Nach API-Key-Änderung ACL syncen.' %}">{% trans "ACL" %}</th>
+                    <th title="{% trans 'Ob in der Mosquitto-ACL ein Eintrag „user Gerätename“ existiert. Bei Abweichungen Broker-ACL oben synchronisieren.' %}">{% trans "ACL" %}</th>
                 </tr>
             </thead>
             <tbody>

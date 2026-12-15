@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # @file    luanti_server.sh
-# @note    Start/stop/status for the Luanti (Mineclonia) dedicated server.
+# @note    Start/stop/status for the Luanti dedicated server (gameid mycyclingcity).
+#          Also starts/stops Docker Luanti companions with the server
+#          (ws_bridge, motion_bridge, arena_race via mcc-docker.sh luanti-companions).
+#          Only luantiserver itself stays a host process. Skip with MCC_LUANTI_SKIP_COMPANIONS=1.
 # Usage: ./luanti_server.sh {start|stop|status|restart}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -214,6 +217,85 @@ link_game_mods_from_deploy() {
     fi
 }
 
+_luanti_manage_python() {
+    if [ -x "/data/appl/mcc/venv/bin/python" ]; then
+        echo "/data/appl/mcc/venv/bin/python"
+    elif [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
+        echo "$VIRTUAL_ENV/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+        command -v python3
+    fi
+}
+
+enable_luanti_ws_listener() {
+    local manage="$PROJECT_DIR/manage.py"
+    local py
+    py="$(_luanti_manage_python)"
+    if [ -z "$py" ] || [ ! -f "$manage" ]; then
+        echo "Warning: cannot enable WS listener (python/manage.py missing)" >&2
+        return 0
+    fi
+    if ! "$py" "$manage" shell -c \
+        "from luanti.services.ws_policy import set_ws_listener_enabled; set_ws_listener_enabled(True)"; then
+        echo "Warning: failed to enable Luanti WS listener in DB" >&2
+    fi
+}
+
+start_luanti_ws_bridge() {
+    local ws_sh="$SCRIPT_DIR/luanti_ws_bridge.sh"
+    if [ ! -f "$ws_sh" ]; then
+        return 0
+    fi
+    echo "Starting Luanti WS-Bridge (Daphne → command queue)..."
+    enable_luanti_ws_listener
+    if bash "$ws_sh" status >/dev/null 2>&1; then
+        echo "luanti_ws_bridge already running"
+        return 0
+    fi
+    if ! bash "$ws_sh" start; then
+        echo "Warning: luanti_ws_bridge failed to start (non-motion WS commands may be unavailable)" >&2
+        return 0
+    fi
+}
+
+stop_luanti_ws_bridge() {
+    local ws_sh="$SCRIPT_DIR/luanti_ws_bridge.sh"
+    if [ ! -f "$ws_sh" ]; then
+        return 0
+    fi
+    echo "Stopping Luanti WS-Bridge..."
+    bash "$ws_sh" stop || true
+}
+
+start_luanti_companions() {
+    if [ "${MCC_LUANTI_SKIP_COMPANIONS:-0}" = "1" ]; then
+        return 0
+    fi
+    local docker_sh="$SCRIPT_DIR/mcc-docker.sh"
+    if [ -f "$docker_sh" ]; then
+        echo "Starting Luanti companions (ws_bridge, motion, arena race)..."
+        if ! bash "$docker_sh" luanti-companions start; then
+            echo "Warning: Luanti companions failed to start (motion/WS may be unavailable)" >&2
+        fi
+        return 0
+    fi
+    # Host-only fallback without Compose (legacy script).
+    start_luanti_ws_bridge
+}
+
+stop_luanti_companions() {
+    if [ "${MCC_LUANTI_SKIP_COMPANIONS:-0}" = "1" ]; then
+        return 0
+    fi
+    local docker_sh="$SCRIPT_DIR/mcc-docker.sh"
+    if [ -f "$docker_sh" ]; then
+        echo "Stopping Luanti companions (ws_bridge, motion, arena race)..."
+        bash "$docker_sh" luanti-companions stop || true
+        return 0
+    fi
+    stop_luanti_ws_bridge
+}
+
 start_server() {
     local bin world_path
     if [ -z "$SERVER_DIR" ] || [ ! -d "$SERVER_DIR" ]; then
@@ -222,6 +304,7 @@ start_server() {
     fi
     if server_running; then
         echo "Luanti already running (PID: $(read_pid "$PIDFILE"))"
+        start_luanti_companions
         return 0
     fi
     if [ -n "$(find_orphan_pids)" ]; then
@@ -293,6 +376,7 @@ start_server() {
         echo "Dir: $SERVER_DIR"
         echo "World: $WORLD_NAME"
         echo "Log: $LOG_FILE"
+        start_luanti_companions
         return 0
     fi
     echo "Luanti failed to start; see $LOG_FILE"
@@ -366,17 +450,20 @@ prepare_sessions_before_stop() {
 
 stop_server() {
     local pid
+    local rc=0
     prepare_sessions_before_stop
     pid=$(read_pid "$PIDFILE")
     if [ -z "$pid" ] || ! pid_alive "$pid"; then
         echo "Luanti is not running (no valid PID file)"
         rm -f "$PIDFILE"
         kill_orphans
+        stop_luanti_companions
         return 0
     fi
     stop_graceful "$pid"
-    local rc=$?
+    rc=$?
     kill_orphans
+    stop_luanti_companions
     return $rc
 }
 

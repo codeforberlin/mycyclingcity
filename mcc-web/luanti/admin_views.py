@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 from django.conf import settings
@@ -15,6 +17,7 @@ from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import user_passes_test
 from django.core.paginator import Paginator
+from django.db import connection
 from django.db.models import Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -22,6 +25,8 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
+
+logger = logging.getLogger(__name__)
 
 from luanti.consumers import LuantiEventConsumer
 from luanti.models import (
@@ -160,6 +165,50 @@ def _run_luanti_script(action: str, *, timeout: int = 60) -> dict:
     return run_luanti_script(action, timeout=timeout)
 
 
+def _luanti_action_log_path() -> Path:
+    logs = Path(getattr(settings, "LOGS_DIR", Path(settings.BASE_DIR) / "data" / "logs"))
+    logs.mkdir(parents=True, exist_ok=True)
+    return logs / "luanti-server-action.log"
+
+
+def _spawn_luanti_script_background(action: str, *, timeout: int, username: str) -> None:
+    """Run start/stop/restart off the request thread so the Admin fetch does not time out."""
+    log_path = _luanti_action_log_path()
+
+    def runner() -> None:
+        try:
+            with open(log_path, "a", encoding="utf-8") as log_handle:
+                log_handle.write(
+                    f"\n--- {action} started by {username} at {timezone.now().isoformat()} ---\n"
+                )
+                log_handle.flush()
+            result = _run_luanti_script(action, timeout=timeout)
+            with open(log_path, "a", encoding="utf-8") as log_handle:
+                log_handle.write(
+                    f"ok={result.get('ok')} running={result.get('running')}\n"
+                    f"{result.get('output') or ''}\n"
+                    f"{result.get('error') or ''}\n"
+                )
+            if action in ("stop", "restart") and result.get("ok"):
+                mark_all_bridges_disconnected()
+        except Exception:
+            logger.exception("Background Luanti action %s failed", action)
+            try:
+                with open(log_path, "a", encoding="utf-8") as log_handle:
+                    log_handle.write(f"EXCEPTION during {action}\n")
+            except OSError:
+                pass
+        finally:
+            connection.close()
+
+    thread = threading.Thread(
+        target=runner,
+        name=f"luanti-admin-{action}",
+        daemon=True,
+    )
+    thread.start()
+
+
 def _get_luanti_server_status() -> dict:
     status = _run_luanti_script("status", timeout=10)
     return {
@@ -188,23 +237,30 @@ def luanti_control(request):
     bridges = list(LuantiBridgeConnection.objects.order_by("server_id"))
     ws_env_enabled = bool(settings.MCC_LUANTI_WS_ENABLED)
     ws_listener_on = is_luanti_ws_listener_enabled()
-    ws_client = bridge_status("luanti_ws_bridge")
-    motion_bridge = bridge_status("luanti_motion_bridge")
+    from luanti.services.bridge_process import is_bridge_active
     from luanti.services.ws_health import probe_luanti_ws_tcp
     from mgmt.services.server_runtime import fetch_compose_service_states, resolve_backend
+
+    ws_client = bridge_status("luanti_ws_bridge")
+    motion_bridge = bridge_status("luanti_motion_bridge")
+    ws_client_running = is_bridge_active("luanti_ws_bridge")
+    motion_bridge_running = is_bridge_active("luanti_motion_bridge")
 
     daphne_tcp = probe_luanti_ws_tcp()
     compose_backend = resolve_backend() == "compose"
     asgi_compose: dict | None = None
     motion_compose: dict | None = None
+    ws_compose: dict | None = None
     if compose_backend:
-        for row in fetch_compose_service_states(["asgi", "luanti_motion_bridge"]).get(
-            "services", []
-        ):
+        for row in fetch_compose_service_states(
+            ["asgi", "luanti_motion_bridge", "luanti_ws_bridge"]
+        ).get("services", []):
             if row.get("name") == "asgi":
                 asgi_compose = row
             elif row.get("name") == "luanti_motion_bridge":
                 motion_compose = row
+            elif row.get("name") == "luanti_ws_bridge":
+                ws_compose = row
 
     daphne_ok = bool(daphne_tcp.get("reachable")) or bool(
         asgi_compose and asgi_compose.get("ok")
@@ -224,12 +280,13 @@ def luanti_control(request):
         "ws_url": build_luanti_websocket_url(),
         "ws_client": ws_client,
         "motion_bridge": motion_bridge,
-        "ws_client_running": ws_client.get("running"),
-        "motion_bridge_running": motion_bridge.get("running"),
+        "ws_client_running": ws_client_running,
+        "motion_bridge_running": motion_bridge_running,
         "daphne_tcp": daphne_tcp,
         "daphne_ok": daphne_ok,
         "asgi_compose": asgi_compose,
         "motion_compose": motion_compose,
+        "ws_compose": ws_compose,
         "compose_backend": compose_backend,
     }
     return render(request, "admin/luanti/luanti_control.html", context)
@@ -303,32 +360,55 @@ def luanti_action(request, action: str):
         "server-restart": "restart",
     }[action]
     timeout = 180 if script_action in ("stop", "restart") else 120 if script_action == "start" else 10
-    result = _run_luanti_script(script_action, timeout=timeout)
     if script_action == "status":
+        from luanti.services.bridge_process import is_bridge_active
+
+        result = _run_luanti_script(script_action, timeout=timeout)
+        ws_up = is_bridge_active("luanti_ws_bridge")
+        motion_up = is_bridge_active("luanti_motion_bridge")
         return JsonResponse(
             {
                 "success": True,
                 "running": result.get("running"),
+                "ws_bridge_running": ws_up,
+                "motion_bridge_running": motion_up,
+                "companions_ready": bool(ws_up and motion_up),
                 "message": result.get("output") or "",
             }
         )
-    if result.get("ok"):
-        if script_action == "stop":
-            mark_all_bridges_disconnected()
-        return JsonResponse(
-            {
-                "success": True,
-                "running": result.get("running"),
-                "message": result.get("output") or _("OK"),
-            }
-        )
+
+    # Long-running: answer immediately and finish in a background thread so the
+    # browser fetch does not hit NetworkError while prepare/companions/stop run.
+    if script_action == "stop":
+        mark_all_bridges_disconnected()
+        expected_running = False
+        expect_companions = False
+        message = _("Server-Stop gestartet (Sessions werden gesichert)…")
+    elif script_action == "start":
+        expected_running = True
+        expect_companions = True
+        message = _("Server-Start gestartet…")
+    else:
+        mark_all_bridges_disconnected()
+        expected_running = True
+        expect_companions = True
+        message = _("Server-Neustart gestartet (Sessions werden gesichert)…")
+
+    _spawn_luanti_script_background(
+        script_action,
+        timeout=timeout,
+        username=getattr(request.user, "username", "") or "?",
+    )
     return JsonResponse(
         {
-            "success": False,
-            "running": result.get("running"),
-            "error": result.get("error") or result.get("output") or _("Failed"),
+            "success": True,
+            "background": True,
+            "expected_running": expected_running,
+            "expect_companions": expect_companions,
+            "running": expected_running if script_action == "start" else False,
+            "message": message,
         },
-        status=400,
+        status=202,
     )
 
 

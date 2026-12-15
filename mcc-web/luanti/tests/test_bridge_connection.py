@@ -139,9 +139,11 @@ def test_luanti_action_stop_marks_bridges_disconnected(control_client, monkeypat
     resp = control_client.post(
         reverse("admin:luanti_action", kwargs={"action": "server-stop"}),
     )
-    assert resp.status_code == 200
+    # Stop runs in a background thread; response is immediate (202).
+    assert resp.status_code in (200, 202)
     data = json.loads(resp.content)
     assert data["success"] is True
+    assert data.get("background") is True
     assert get_connected_server_ids() == []
     row = LuantiBridgeConnection.objects.get(pk="luanti-1")
     assert row.is_connected is False

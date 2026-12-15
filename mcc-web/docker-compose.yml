@@ -50,12 +50,16 @@ services:
       MCC_DATA_DIR: /data/var/mcc
       # Full app secrets (Luanti bridge, SECRET_KEY, …) — not in slim mcc-web/.env for Compose
       MCC_APP_DIR: /data/appl/mcc
+      # Needed when Admin runs `docker compose` from inside this container
+      MCC_CONTAINER_UID: ${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}
+      MCC_CONTAINER_GID: ${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID via ./scripts/mcc-docker.sh}
       # Luanti Control: runuser on host (mcc-docker.sh sets id -un of stack caller, e.g. mccweb)
       MCC_LUANTI_HOST_RUN_USER: ${MCC_LUANTI_HOST_RUN_USER:-}
       MCC_LUANTI_HOST_MCC_WEB: ${MCC_LUANTI_HOST_MCC_WEB:-/data/appl/mcc/mcc-web}
     volumes:
       - .:/app
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       # Luanti game tree + host runtime dirs (Admin reads worlds; server starts on host via chroot)
       - /data/games/mcc/luanti:/data/games/mcc/luanti
       - /data/var/mcc:/data/var/mcc
@@ -116,6 +120,33 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Luanti-only workers: started/stopped with the host Luanti server
+  # (scripts/luanti_server.sh → mcc-docker.sh luanti-companions), not with the default web stack.
+  # Only luantiserver itself remains a host process; these write the shared JSONL cmd queue under /data/var/mcc.
+  luanti_ws_bridge:
+    build: .
+    user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
+    command: ["python", "manage.py", "run_luanti_ws_bridge"]
+    env_file:
+      - ${MCC_DOTENV_PATH:-.env}
+    environment:
+      DB_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      MCC_DATA_DIR: /data/var/mcc
+      MCC_APP_DIR: /data/appl/mcc
+    volumes:
+      - .:/app
+      - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/var/mcc:/data/var/mcc
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # Do not depend_on asgi: compose up would recreate Daphne and can break Admin fetch.
     restart: unless-stopped
 
   luanti_motion_bridge:

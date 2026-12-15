@@ -23,12 +23,15 @@ MQTT-Zugangsdaten erscheinen nur in **`config/fetch`** (HTTPS), wenn ein MQTT-Mo
 - **`mosquitto`**: Port `1883` (HIL: zusätzlich `10.42.0.1:1883`)
 - **`mqtt_ingest`**: `python manage.py run_mqtt_ingest`
 
-Nach Migration oder Key-Änderung:
+Nach Key-Änderung oder neuem MQTT-Gerät: die ACL wird **automatisch** nachgezogen (API-Key generieren/rotieren/speichern) und lässt sich in **IoT → MQTT-Diagnose** mit **„ACL jetzt synchronisieren“** manuell anstoßen (Berechtigung `iot.sync_mqtt_broker_acl`). Sync schreibt als Web-App-User (kein Host-Root); Mosquitto bekommt optional SIGHUP über `docker.sock`.
+
+CLI-Fallback:
 
 ```bash
 ./scripts/mcc-docker.sh manage sync_mqtt_broker_acl
-docker compose restart mosquitto mqtt_ingest
 ```
+
+Voraussetzung: `/data/var/mcc/mosquitto` ist für den Web-Container-User beschreibbar.
 
 `.env` (Secret): `MQTT_INGEST_PASSWORD=…` für Benutzer `mcc_ingest` (Publisher/Ingest).
 
@@ -45,7 +48,7 @@ Distance-Payload = identisch zu HTTP `update_data` (+ optional `seq` für Dedup)
 
 Motion-Payload Schema v1/v2: `schema_version` (1 oder 2), `device_id`, `game_session_id`, `seq`, `device_ts_ms`, `speed_mps`, `steering_deg`. v2 ist Standard in `config/fetch` (`motion_schema_version: 2`).
 
-Nach dem Ingest publiziert Redis `mcc:motion:session:{uuid}`; die **Motion-Bridge** (`run_luanti_motion_bridge`, startbar unter Luanti Control) liefert `MOTION_TICK` an den Spielserver (JSONL-Queue / WS, siehe Luanti-Doku).
+Nach dem Ingest publiziert Redis `mcc:motion:session:{uuid}`; die **Motion-Bridge** (`run_luanti_motion_bridge`, Companion mit Luanti-Server / Luanti Control) liefert `MOTION_TICK` an den Spielserver (JSONL-Queue / WS, siehe Luanti-Doku).
 
 ### Manueller Motion-Teststrom (ESP-Simulation)
 
@@ -63,7 +66,7 @@ cd /home/roland/nas/public/dev/mycyclingcity/mcc-web   # oder DEV-Tree
 /data/appl/mcc/venv/bin/python scripts/test_luanti_mqtt_motion.py --dry-run --from-arena-assignments
 ```
 
-Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passende Bindung → Mosquitto/`mqtt_ingest`/`luanti_motion_bridge` → ggf. `python manage.py sync_mqtt_broker_acl` → Skript starten. Auth = Gerätename + `device_specific_api_key` auf Topic `{prefix}/{device}/motion`. Die Admin-Aktion **Simulation starten** nutzt denselben MQTT-Pfad.
+Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passende Bindung → Mosquitto/`mqtt_ingest`/`luanti_motion_bridge` → MQTT-Diagnose „ACL aktuell“ (sonst syncen) → Skript starten. Auth = Gerätename + `device_specific_api_key` auf Topic `{prefix}/{device}/motion`. Die Admin-Aktion **Simulation starten** nutzt denselben MQTT-Pfad.
 
 ## HIL
 
@@ -71,21 +74,22 @@ Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passend
 
 **OLED:** Bei aktivem MQTT-Distanz-Uplink zeigt Zeile 1 `TACHO MQTT` (bzw. `TEST MQTT` im Testmodus); HTTP bleibt `TACHO HTTP`. Details: `mcc-esp32/README.md` (OLED layout).
 
-## Diagnose in der Admin-GUI (read-only)
+## Diagnose in der Admin-GUI
 
-**Berechtigung:** `iot.view_mqtt_diagnostics` (Gruppen `mcc_operator` / `Operatoren` nach Migration).
+**Berechtigungen:** `iot.view_mqtt_diagnostics` (Anzeige), `iot.sync_mqtt_broker_acl` (Sync-Button); Gruppen `mcc_operator` / `Operatoren` nach Migration.
 
 | Ort | Inhalt |
 |-----|--------|
-| **IoT → MQTT-Diagnose** | Broker TCP, `mqtt_ingest`-Heartbeat (Redis), optional Mosquitto `$SYS`, Compose-Status `mosquitto` / `mqtt_ingest`, Tabelle aller MQTT-Geräte |
+| **IoT → MQTT-Diagnose** | Broker-ACL-Status (aktuell / Sync nötig), Sync-Button, Broker TCP, `mqtt_ingest`-Heartbeat, optional `$SYS`, Compose-Status, Gerätetabelle |
 | **Device Configuration → MQTT (Phase 5)** | Feld **MQTT-Diagnose** pro Gerät (Infrastruktur + letzte Distanz/Motion aus Ingest-Telemetrie) |
 
 **Was angezeigt wird**
 
+- **Broker-ACL:** Vergleich DB ↔ Manifest/`passwd`/`acl`; Drift z. B. nach manueller Dateiänderung oder Gerätenamen-Änderung ohne Auto-Sync.
 - **Broker:** nur Erreichbarkeit (TCP) und aggregierte `$SYS`-Metriken — **keine** Nachrichten-Historie (`persistence false`).
 - **mqtt_ingest:** Heartbeat-Key `mcc:mqtt:ingest:heartbeat` (TTL ~60 s); pro Gerät letzte erfolgreiche Distanz (`mcc:mqtt:device:{name}:distance`) bzw. Fehlergrund. Ein erfolgreicher Distanz-Ingest löscht den letzten Fehler (`transport_http` bleibt sonst bis zu 7 Tage stehen).
 - **HB HTTP / Heartbeat (HTTPS)** bleibt in **Device Health** — letzter HTTP-Kontakt der Box (Heartbeat, `config/fetch` oder Config-Report), unabhängig vom MQTT-Uplink. Anzeige in lokaler Zeit (`TIME_ZONE`, Europe/Berlin).
-- **ACL-Dateien:** ob ein `user {gerät}`-Eintrag existiert und `mtime` der ACL (Hinweis: nach Key-Änderung `sync_mqtt_broker_acl`).
+- **ACL pro Gerät:** ob ein `user {gerät}`-Eintrag existiert.
 
 **Ampel Distanz (nur bei Uplink MQTT):** Tooltip an der Spalte und am Farbwert. Grün = letzte OK-Distanz jünger als 2× Sendeintervall (mind. 120 s); gelb = bis 4×; rot = älter oder nie; `na` = Uplink HTTP.
 

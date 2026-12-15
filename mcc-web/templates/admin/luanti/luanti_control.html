@@ -27,13 +27,17 @@
   </div>
 
   <div class="btn-row" style="margin-bottom:16px;">
-    <button type="button" class="primary" onclick="performLuantiAction('server-start', this)">{% trans "Server starten" %}</button>
-    <button type="button" class="danger" onclick="performLuantiAction('server-stop', this)">{% trans "Server stoppen" %}</button>
-    <button type="button" class="info" onclick="performLuantiAction('server-restart', this)">{% trans "Server neu starten" %}</button>
-    <button type="button" onclick="performLuantiAction('server-status', this)">{% trans "Status aktualisieren" %}</button>
+    <button type="button" class="primary" onclick="performLuantiAction('server-start', this)"
+            title="{% trans 'Startet den Luanti-Server auf dem Host und danach die Companion-Container (WS-Bridge, Motion-Bridge, Arena-Race). Läuft im Hintergrund.' %}">{% trans "Server starten" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('server-stop', this)"
+            title="{% trans 'Sichert offene Sessions/Inventare, stoppt Companion-Container und beendet den Luanti-Server. Läuft im Hintergrund.' %}">{% trans "Server stoppen" %}</button>
+    <button type="button" class="info" onclick="performLuantiAction('server-restart', this)"
+            title="{% trans 'Stop (inkl. Session-Sicherung) und anschließender Neustart von Server und Companions. Läuft im Hintergrund.' %}">{% trans "Server neu starten" %}</button>
+    <button type="button" onclick="performLuantiAction('server-status', this)"
+            title="{% trans 'Liest den aktuellen Server-Status und lädt die Seite neu (inkl. Anzeige von WS-/Motion-Bridge).' %}">{% trans "Status aktualisieren" %}</button>
   </div>
   <p class="muted" style="margin-top:-8px; margin-bottom:16px;">
-    {% trans "Stop/Neustart sichert zuerst Inventare und beendet offene Sessions (kann bis ca. 30 s dauern)." %}
+    {% trans "Start/Stop/Neustart laufen im Hintergrund; die Anzeige aktualisiert sich automatisch (Sessions-Sicherung kann bis ca. 30 s dauern)." %}
   </p>
   <div id="luanti-output" class="card" style="display:none; margin-bottom:16px;"></div>
 
@@ -106,16 +110,24 @@
     {% trans ".env MCC_LUANTI_WS_ENABLED" %}: {% if ws_env_enabled %}{% trans "True" %}{% else %}{% trans "False" %}{% endif %}
   </p>
   <div class="btn-row" style="margin-bottom:16px;">
-    <button type="button" class="primary" onclick="performLuantiAction('ws-listener-start', this)">{% trans "WebSocket-Verbindungen an" %}</button>
-    <button type="button" class="danger" onclick="performLuantiAction('ws-listener-stop', this)">{% trans "WebSocket-Verbindungen aus" %}</button>
-    <button type="button" class="primary" onclick="performLuantiAction('ws-bridge-start', this)">{% trans "WS-Bridge starten" %}</button>
-    <button type="button" class="danger" onclick="performLuantiAction('ws-bridge-stop', this)">{% trans "WS-Bridge stoppen" %}</button>
-    <button type="button" onclick="performLuantiAction('ws-bridge-status', this)">{% trans "WS-Bridge Status" %}</button>
+    <button type="button" class="primary" onclick="performLuantiAction('ws-listener-start', this)"
+            title="{% trans 'Freigabe-Schalter: Daphne akzeptiert WebSocket-Verbindungen (/ws/luanti/events). Startet keinen Prozess — nur die DB-Freigabe.' %}">{% trans "WebSocket-Verbindungen an" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('ws-listener-stop', this)"
+            title="{% trans 'Sperrt neue WebSocket-Verbindungen (Code 4002). Die WS-Bridge verbindet sich dann nicht, auch wenn der Container läuft. Soft-Aus ohne Daphne-Stop.' %}">{% trans "WebSocket-Verbindungen aus" %}</button>
+    <button type="button" class="primary" onclick="performLuantiAction('ws-bridge-start', this)"
+            title="{% trans 'Startet den Compose-Service luanti_ws_bridge: verbindet sich mit Daphne und schreibt Befehle in die JSONL-Queue für mcc_bridge. Schaltet den Listener mit an.' %}">{% trans "WS-Bridge starten" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('ws-bridge-stop', this)"
+            title="{% trans 'Stoppt nur den WS-Bridge-Container. Luanti-Server und Listener bleiben unverändert.' %}">{% trans "WS-Bridge stoppen" %}</button>
+    <button type="button" onclick="performLuantiAction('ws-bridge-status', this)"
+            title="{% trans 'Prüft, ob der WS-Bridge-Prozess/Container läuft, ohne etwas zu starten oder zu stoppen.' %}">{% trans "WS-Bridge Status" %}</button>
   </div>
   <div class="btn-row" style="margin-bottom:16px;">
-    <button type="button" class="primary" onclick="performLuantiAction('motion-bridge-start', this)">{% trans "Motion-Bridge starten" %}</button>
-    <button type="button" class="danger" onclick="performLuantiAction('motion-bridge-stop', this)">{% trans "Motion-Bridge stoppen" %}</button>
-    <button type="button" onclick="performLuantiAction('motion-bridge-status', this)">{% trans "Motion-Bridge Status" %}</button>
+    <button type="button" class="primary" onclick="performLuantiAction('motion-bridge-start', this)"
+            title="{% trans 'Startet den Compose-Service luanti_motion_bridge: Redis-Motion (ESP/MQTT) → MOTION_TICK in die JSONL-Queue für flüssige Arena-Loren.' %}">{% trans "Motion-Bridge starten" %}</button>
+    <button type="button" class="danger" onclick="performLuantiAction('motion-bridge-stop', this)"
+            title="{% trans 'Stoppt nur die Motion-Bridge. MQTT-Ingest und Luanti-Server laufen weiter; Carts erhalten dann keine Speed-Ticks mehr.' %}">{% trans "Motion-Bridge stoppen" %}</button>
+    <button type="button" onclick="performLuantiAction('motion-bridge-status', this)"
+            title="{% trans 'Prüft, ob die Motion-Bridge läuft (Compose oder Host-Prozess), ohne etwas zu ändern.' %}">{% trans "Motion-Bridge Status" %}</button>
   </div>
 
   <div class="card-grid">
@@ -162,6 +174,44 @@ function getCookie(name) {
   return '';
 }
 
+async function fetchLuantiStatus() {
+  const resp = await fetch(`{% url 'admin:luanti_action' 'server-status' %}`, {
+    method: 'POST',
+    headers: {
+      'X-CSRFToken': getCookie('csrftoken'),
+      'Accept': 'application/json',
+    },
+  });
+  return resp.json();
+}
+
+async function waitForLuantiRunning(wantRunning, outEl, label, options) {
+  const opts = options || {};
+  const wantCompanions = Boolean(opts.expectCompanions);
+  const deadline = Date.now() + 120000;
+  let lastMsg = '';
+  while (Date.now() < deadline) {
+    try {
+      const data = await fetchLuantiStatus();
+      if (data && data.success && Boolean(data.running) === wantRunning) {
+        if (!wantCompanions || wantRunning === false || data.companions_ready) {
+          return data;
+        }
+        lastMsg = '{% trans "Server läuft — warte auf WS-/Motion-Bridge…" %}';
+      } else {
+        lastMsg = (data && data.message) || '';
+      }
+    } catch (_err) {
+      /* keep polling */
+    }
+    if (outEl) {
+      outEl.textContent = label + (lastMsg ? '\n' + lastMsg : '');
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+  }
+  return null;
+}
+
 async function performLuantiAction(action, btn) {
   if (action === 'server-stop' || action === 'server-restart') {
     const msg = action === 'server-stop'
@@ -188,14 +238,39 @@ async function performLuantiAction(action, btn) {
       },
     });
     const data = await resp.json();
-    if (data.success) {
-      out.textContent = data.message || 'OK';
-      window.setTimeout(() => window.location.reload(), 800);
-    } else {
+    if (!data.success) {
       out.textContent = data.error || 'Error';
+      return;
     }
+    out.textContent = data.message || 'OK';
+    if (action === 'server-status') {
+      window.setTimeout(() => window.location.reload(), 400);
+      return;
+    }
+    if (data.background) {
+      const wantRunning = Boolean(data.expected_running);
+      const expectCompanions = Boolean(data.expect_companions);
+      const waitLabel = wantRunning
+        ? '{% trans "Warte auf Server-Start…" %}'
+        : '{% trans "Warte auf Server-Stop…" %}';
+      out.textContent = waitLabel;
+      await waitForLuantiRunning(wantRunning, out, waitLabel, { expectCompanions: expectCompanions });
+      window.location.reload();
+      return;
+    }
+    window.setTimeout(() => window.location.reload(), 800);
   } catch (err) {
-    out.textContent = String(err);
+    const msg = String(err || '');
+    if (msg.includes('NetworkError') || msg.includes('Failed to fetch')) {
+      out.textContent = '{% trans "Antwort verzögert — Status wird geprüft…" %}';
+      const wantRunning = (action === 'server-start' || action === 'server-restart');
+      await waitForLuantiRunning(wantRunning, out, out.textContent, {
+        expectCompanions: wantRunning,
+      });
+      window.location.reload();
+    } else {
+      out.textContent = msg;
+    }
   } finally {
     if (btn) {
       btn.disabled = false;

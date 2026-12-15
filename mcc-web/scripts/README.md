@@ -15,7 +15,7 @@ chmod +x scripts/mcc-docker.sh
 
 Commands: `start` | `stop` | `stop all` | `restart` | `reload` | `status` | `logs`
 
-Environment: `MCC_DOCKER_COMPOSE_DIR`, `MCC_DOCKER_STACK_SERVICES`, `MCC_DOCKER_APP_SERVICES`
+Environment: `MCC_DOCKER_COMPOSE_DIR`, `MCC_DOCKER_STACK_SERVICES`, `MCC_DOCKER_APP_SERVICES`, `MCC_DOCKER_LUANTI_COMPANION_SERVICES` (motion/arena race; synced via `luanti-companions`)
 
 Log file: `data/logs/mcc-docker.log` (under the project checkout)
 

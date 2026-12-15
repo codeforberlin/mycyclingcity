@@ -46,13 +46,13 @@ Unter **Luanti → Arena / Loren** (`/admin/luanti/arena/`):
 - Speichern erzeugt/aktualisiert **Spiel-Echtzeit-Bindungen** (`DeviceGameRealtimeBinding`) inkl. `game_session_id` (offene Luanti-Session-UUID oder `arena-lane-<id>`).
 - **Init** sendet `CART_COMMAND spawn` (Snap auf Schienenknoten) an `mcc_bridge`; `MOTION_TICK` setzt nur die Speed — die Mod `carts` folgt Kurven/Schienen selbst (siehe [mqtt-phase5.md](mqtt-phase5.md)).
 - **RESET / Loren abräumen:** Cuboid unter **Luanti → Arena-Einstellungen** (`clear_min_*` / `clear_max_*`). Wenn X/Z gesetzt sind, räumt `CART_COMMAND clear` alle `carts:cart` in dieser Box ab; sonst Sweep entlang der Spuren.
-- **Rennen:** Modi Runden / Velo / Doppel-Sieg, Init → Start → Stop → Reset (wie Minecraft-Arena). Live-Status-Poll `status.json`. Finish-Koordinaten pro Spur (Admin → Arena-Spur). Compose-Service `luanti_arena_race` tickt Metriken/HUD.
+- **Rennen:** Modi Runden / Velo / Doppel-Sieg, Init → Start → Stop → Reset (wie Minecraft-Arena). Live-Status-Poll `status.json`. Finish-Koordinaten pro Spur (Admin → Arena-Spur). Compose-Service `luanti_arena_race` tickt Metriken/HUD — **nur solange der Luanti-Server läuft** (siehe Companion-Services unten).
 - **In-Game:** Lore-Nametag = Radlername; Rider-/Zuschauer-HUD als **kompakte Tabelle oben rechts** (Platz, Name, Velos, km/h, Runden). Beamer: Session-Modus **Zuschauen** (`watch`) + Flugmodus.
 
 Unter **Luanti → Arena-Simulation** (`/admin/luanti/arena/sim/`, Permission `run_luanti_arena_sim`):
 
 - Sim-Raten pro Spur, **Init** (Loren spawnen), **Simulation starten** (Motion-Bridge + Publisher `run_luanti_arena_sim` → **MQTT wie ESP** → `mqtt_ingest` → Redis → `MOTION_TICK`) oder **API-Live** (Motion-Bridge + echte ESP-MQTT-Pulse).
-- Im Docker-Stack läuft `luanti_motion_bridge` standardmäßig mit; alternativ Start unter **Luanti Control**.
+- `luanti_ws_bridge` / `luanti_motion_bridge` starten mit dem Luanti-Server (Compose-Companions); manuell auch unter **Luanti Control** bzw. `./scripts/mcc-docker.sh luanti-companions start`.
 - Voraussetzung: Zuweisungen in der Velo-Arena, Arena **aktiv**, Gerät mit API-Key + `game_realtime_enabled`, Mosquitto/`mqtt_ingest`, Motion-Bridge; nach Binding-Änderung am Gerät **config/fetch**.
 - **Manueller MQTT-Teststrom (ohne ESP):** `scripts/test_luanti_mqtt_motion.py` (siehe [mqtt-phase5.md](mqtt-phase5.md)).
 
@@ -65,6 +65,19 @@ Unter **Luanti → Control**:
 - Bridge-Heartbeat (Mod ↔ Django): auf Control gilt die Bridge nur als **online**, wenn der **Luanti-Server-Prozess läuft** und zuletzt ein Heartbeat kam. Nach **Server stoppen** setzt Django die Bridge-Einträge zurück (sofort offline, nicht erst nach Heartbeat-Timeout).
 
 Skript: `scripts/luanti_server.sh` (PID unter `/data/var/mcc/tmp/luanti-server.pid`).
+
+### Companion-Services (WS / Motion / Arena-Race)
+
+Die Compose-Services `luanti_ws_bridge`, `luanti_motion_bridge` und `luanti_arena_race` gehören **nicht** zum normalen Web-Stack (`mcc-docker.sh start`). Sie laufen nur mit aktivem Luanti-Server. **Nur `luantiserver` bleibt Host-Prozess**; die Companions schreiben die gemeinsame JSONL-Queue unter `/data/var/mcc` für `mcc_bridge`.
+
+| Aktion | Wirkung |
+|--------|---------|
+| `luanti_server.sh start` / Admin **Server starten** | Companion-Container (WS-Listener wird aktiviert) |
+| `luanti_server.sh stop` / Admin **Server stoppen** | stoppt Companion-Container |
+| `mcc-docker.sh restart` | synct Companions: an wenn Luanti läuft, sonst aus |
+| `mcc-docker.sh luanti-companions sync` | Companions manuell an Server-Status anpassen |
+
+Überspringen: `MCC_LUANTI_SKIP_COMPANIONS=1`. Liste: `MCC_DOCKER_LUANTI_COMPANION_SERVICES` (Default: `luanti_ws_bridge luanti_motion_bridge luanti_arena_race`). Legacy-Host-Skript `luanti_ws_bridge.sh` nur Fallback ohne Compose. Mosquitto/`mqtt_ingest`/`asgi` bleiben unabhängig vom Luanti-Server.
 
 ## Auth & Sessions
 
@@ -242,7 +255,7 @@ mcc_bridge.shared_secret = <gleich wie MCC_LUANTI_HTTP_SHARED_SECRET>
 Unter **Luanti → Control**:
 
 - **WebSocket-Verbindungen an/aus** — schaltet den Listener (`websocket_listener_enabled`); `.env` braucht weiterhin `MCC_LUANTI_WS_ENABLED=True`.
-- **WS-Bridge starten/stoppen** — Prozess `run_luanti_ws_bridge` (Empfang auf `ws/luanti/events`, Befehle in Queue-Datei für `mcc_bridge`).
+- **WS-Bridge starten/stoppen** — Compose-Service `luanti_ws_bridge` / `run_luanti_ws_bridge` (Daphne `ws/luanti/events` → JSONL-Queue für `mcc_bridge`). Startet automatisch mit dem Luanti-Server; manuell weiterhin hier.
 - **Motion-Bridge starten/stoppen** — `run_luanti_motion_bridge` (Redis `mcc:motion:session:*` → `MOTION_TICK`).
 
 Daphne läuft im `asgi`-Container (`:8002`). Für **flüssige Arena-Motion** schreibt die Motion-Bridge `MOTION_TICK` in die JSONL-Datei unter `MCC_LUANTI_WS_CMD_QUEUE_DIR` (ohne WS-Bridge). In `minetest.conf` setzen:

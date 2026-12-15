@@ -22,8 +22,11 @@ LOG_DIR="${MCC_DOCKER_LOG_DIR:-$PROJECT_DIR/data/logs}"
 LOG_FILE="$LOG_DIR/mcc-docker.log"
 
 # Space-separated service lists (override via env if needed).
-STACK_SERVICES="${MCC_DOCKER_STACK_SERVICES:-postgres redis mosquitto web asgi luanti-host mqtt_ingest luanti_motion_bridge luanti_arena_race}"
-APP_SERVICES="${MCC_DOCKER_APP_SERVICES:-web asgi mqtt_ingest luanti_motion_bridge luanti_arena_race}"
+# Luanti companions (ws/motion/arena) are NOT part of the default web stack —
+# they start/stop with the Luanti server via `luanti-companions` / luanti_server.sh.
+STACK_SERVICES="${MCC_DOCKER_STACK_SERVICES:-postgres redis mosquitto web asgi luanti-host mqtt_ingest}"
+APP_SERVICES="${MCC_DOCKER_APP_SERVICES:-web asgi mqtt_ingest}"
+LUANTI_COMPANION_SERVICES="${MCC_DOCKER_LUANTI_COMPANION_SERVICES:-luanti_ws_bridge luanti_motion_bridge luanti_arena_race}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -183,6 +186,39 @@ ensure_mcc_data_log_ownership() {
   done
 }
 
+# Mosquitto passwd/acl must be writable by web (sync_mqtt_broker_acl); docker helpers often leave root ownership.
+ensure_mqtt_credentials_ownership() {
+  local uid gid dir owner need_fix=0
+  uid="${MCC_CONTAINER_UID:-$(id -u)}"
+  gid="${MCC_CONTAINER_GID:-$(id -g)}"
+  dir="${MCC_DATA_DIR:-/data/var/mcc}/mosquitto"
+  mkdir -p "$dir"
+  owner="$(stat -c '%u' "$dir" 2>/dev/null || echo "")"
+  [[ "$owner" == "$uid" ]] || need_fix=1
+  local f
+  for f in "$dir/passwd" "$dir/acl"; do
+    [[ -e "$f" ]] || continue
+    owner="$(stat -c '%u' "$f" 2>/dev/null || echo "")"
+    [[ "$owner" == "$uid" ]] || need_fix=1
+  done
+  [[ "$need_fix" == "1" ]] || return 0
+  if chown -R "$uid:$gid" "$dir" 2>/dev/null; then
+    log_line "INFO" "chown $dir -> $uid:$gid"
+  elif command -v sudo >/dev/null 2>&1 && sudo -n chown -R "$uid:$gid" "$dir" 2>/dev/null; then
+    log_line "INFO" "sudo chown $dir -> $uid:$gid"
+  elif command -v docker >/dev/null 2>&1; then
+    if docker run --rm -v "$dir:/cred" alpine:3.20 chown -R "$uid:$gid" /cred 2>/dev/null; then
+      log_line "INFO" "docker chown $dir -> $uid:$gid"
+    else
+      echo -e "${YELLOW}Warning: $dir not writable as $uid — sync_mqtt_broker_acl may fail. Fix: sudo chown -R $uid:$gid $dir${NC}" >&2
+      log_line "WARN" "cannot fix ownership for $dir (want=$uid)"
+    fi
+  else
+    echo -e "${YELLOW}Warning: $dir not writable as $uid — sync_mqtt_broker_acl may fail. Fix: sudo chown -R $uid:$gid $dir${NC}" >&2
+    log_line "WARN" "cannot fix ownership for $dir (want=$uid)"
+  fi
+}
+
 # Compose always reads COMPOSE_DIR/.env for interpolation — must not point at full app secrets.
 sync_project_compose_dotenv() {
   local snippet="${MCC_COMPOSE_ENV_FILE:-/data/appl/mcc/compose.env}"
@@ -320,6 +356,95 @@ warn_if_host_port_blocked() {
     fi
 }
 
+luanti_host_running() {
+    local script="$SCRIPT_DIR/luanti_server.sh"
+    if [[ ! -f "$script" ]]; then
+        return 1
+    fi
+    bash "$script" status >/dev/null 2>&1
+}
+
+enable_luanti_ws_listener_db() {
+    local manage="$PROJECT_DIR/manage.py"
+    local py=""
+    if [[ -x "/data/appl/mcc/venv/bin/python" ]]; then
+        py="/data/appl/mcc/venv/bin/python"
+    elif [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python" ]]; then
+        py="${VIRTUAL_ENV}/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+        py="$(command -v python3)"
+    fi
+    if [[ -z "$py" || ! -f "$manage" ]]; then
+        return 0
+    fi
+    "$py" "$manage" shell -c \
+        "from luanti.services.ws_policy import set_ws_listener_enabled; set_ws_listener_enabled(True)" \
+        >/dev/null 2>&1 || true
+}
+
+stop_legacy_host_ws_bridge() {
+    # Prefer Compose WS-Bridge; stop leftover host process to avoid duplicate clients.
+    local ws_sh="$SCRIPT_DIR/luanti_ws_bridge.sh"
+    if [[ -f "$ws_sh" ]]; then
+        bash "$ws_sh" stop >/dev/null 2>&1 || true
+    fi
+}
+
+luanti_companions() {
+    require_compose
+    local action="${1:-}"
+    case "$action" in
+        start)
+            echo -e "${BLUE}Starting Luanti companion services: $LUANTI_COMPANION_SERVICES${NC}"
+            log_line "INFO" "luanti-companions start: $LUANTI_COMPANION_SERVICES"
+            ensure_mcc_data_log_ownership
+            ensure_mqtt_credentials_ownership
+            enable_luanti_ws_listener_db
+            stop_legacy_host_ws_bridge
+            # shellcheck disable=SC2086
+            compose up -d $LUANTI_COMPANION_SERVICES
+            echo -e "${GREEN}✓ Luanti companions started${NC}"
+            ;;
+        stop)
+            echo -e "${BLUE}Stopping Luanti companion services: $LUANTI_COMPANION_SERVICES${NC}"
+            log_line "INFO" "luanti-companions stop: $LUANTI_COMPANION_SERVICES"
+            stop_legacy_host_ws_bridge
+            # shellcheck disable=SC2086
+            compose stop $LUANTI_COMPANION_SERVICES || true
+            echo -e "${GREEN}✓ Luanti companions stopped${NC}"
+            ;;
+        restart)
+            echo -e "${BLUE}Restarting Luanti companion services: $LUANTI_COMPANION_SERVICES${NC}"
+            log_line "INFO" "luanti-companions restart: $LUANTI_COMPANION_SERVICES"
+            ensure_mcc_data_log_ownership
+            ensure_mqtt_credentials_ownership
+            enable_luanti_ws_listener_db
+            stop_legacy_host_ws_bridge
+            # shellcheck disable=SC2086
+            compose up -d $LUANTI_COMPANION_SERVICES
+            # shellcheck disable=SC2086
+            compose restart $LUANTI_COMPANION_SERVICES
+            echo -e "${GREEN}✓ Luanti companions restarted${NC}"
+            ;;
+        status)
+            # shellcheck disable=SC2086
+            compose ps $LUANTI_COMPANION_SERVICES
+            ;;
+        sync)
+            # Align companions with current Luanti host process (used after stack start/restart).
+            if luanti_host_running; then
+                luanti_companions start
+            else
+                luanti_companions stop
+            fi
+            ;;
+        *)
+            echo "Usage: $0 luanti-companions {start|stop|restart|status|sync}" >&2
+            return 2
+            ;;
+    esac
+}
+
 start() {
     require_compose
     if [[ "${MCC_DOCKER_PROD_OVERRIDE:-0}" != "1" ]]; then
@@ -332,9 +457,12 @@ start() {
     fi
     log_line "INFO" "start stack: $STACK_SERVICES"
     ensure_mcc_data_log_ownership
+    ensure_mqtt_credentials_ownership
     # shellcheck disable=SC2086
     compose up -d $STACK_SERVICES
     echo -e "${GREEN}✓ Stack started${NC}"
+    # Bring motion/arena workers up only when the Luanti server is already running.
+    luanti_companions sync
     # deploy_production.py starts postgres+redis only before migrate; do not fail on missing web
     if [[ " $STACK_SERVICES " == *" web "* ]]; then
         status
@@ -372,10 +500,10 @@ stop() {
     require_compose
     local target="${1:-app}"
     if [[ "$target" == "all" ]]; then
-        echo -e "${BLUE}Stopping all stack services: $STACK_SERVICES${NC}"
-        log_line "INFO" "stop all: $STACK_SERVICES"
+        echo -e "${BLUE}Stopping all stack services: $STACK_SERVICES (+ Luanti companions)${NC}"
+        log_line "INFO" "stop all: $STACK_SERVICES $LUANTI_COMPANION_SERVICES"
         # shellcheck disable=SC2086
-        compose stop $STACK_SERVICES
+        compose stop $STACK_SERVICES $LUANTI_COMPANION_SERVICES || true
     else
         echo -e "${BLUE}Stopping application containers: $APP_SERVICES${NC}"
         log_line "INFO" "stop app: $APP_SERVICES"
@@ -390,8 +518,15 @@ restart() {
     echo -e "${BLUE}Restarting: $APP_SERVICES${NC}"
     log_line "INFO" "restart: $APP_SERVICES"
     ensure_mcc_data_log_ownership
+    ensure_mqtt_credentials_ownership
     # shellcheck disable=SC2086
     compose restart $APP_SERVICES
+    # Redeploy companion code only when Luanti is active (or containers already up).
+    if luanti_host_running; then
+        luanti_companions restart
+    else
+        luanti_companions stop
+    fi
     echo -e "${GREEN}✓ Restart completed${NC}"
     status
 }
@@ -497,14 +632,14 @@ logs() {
 }
 
 usage() {
-    echo "Usage: $0 {build|start|stop|restart|reload|status|logs|run|manage|restore-db}"
+    echo "Usage: $0 {build|start|stop|restart|reload|status|logs|run|manage|restore-db|luanti-companions}"
     echo ""
     echo "Commands:"
     echo "  build            docker compose build (loads /data/appl/mcc/.env via --env-file)"
     echo "  start            Start full stack incl. MQTT (MCC_DOCKER_STACK_SERVICES)"
     echo "  stop             Stop web and asgi only (keeps postgres/redis)"
-    echo "  stop all         Stop entire stack including postgres and redis"
-    echo "  restart          Restart web and asgi"
+    echo "  stop all         Stop entire stack including postgres, redis, Luanti companions"
+    echo "  restart          Restart app services; sync Luanti companions to server state"
     echo "  reload           SIGHUP to Gunicorn in web container"
     echo "  status           docker compose ps"
     echo "  logs [SERVICE]   Last lines (default: web)"
@@ -513,12 +648,14 @@ usage() {
     echo "  manage ARGS         python manage.py in web (exec if running, else compose run --no-deps)"
     echo "  wait-infra          Wait until postgres accepts connections (deploy / cold start)"
     echo "  restore-db ARGS     DB restore (utils/restore_database.py) via compose run — web must be stopped"
+    echo "  luanti-companions   start|stop|restart|status|sync  (ws_bridge + motion + arena_race)"
     echo ""
     echo "Environment:"
     echo "  MCC_DOCKER_BIN              docker binary (default: docker)"
     echo "  MCC_DOCKER_COMPOSE_DIR      directory with docker-compose.yml"
-    echo "  MCC_DOCKER_STACK_SERVICES   services for 'start' (default: postgres redis mosquitto web asgi luanti-host mqtt_ingest luanti_motion_bridge)"
-    echo "  MCC_DOCKER_APP_SERVICES     services for stop/restart (default: web asgi mqtt_ingest luanti_motion_bridge)"
+    echo "  MCC_DOCKER_STACK_SERVICES   services for 'start' (default: postgres redis mosquitto web asgi luanti-host mqtt_ingest)"
+    echo "  MCC_DOCKER_APP_SERVICES     services for stop/restart (default: web asgi mqtt_ingest)"
+    echo "  MCC_DOCKER_LUANTI_COMPANION_SERVICES  Luanti-only workers (default: luanti_ws_bridge luanti_motion_bridge luanti_arena_race)"
     echo "  MCC_DOCKER_PROD_OVERRIDE=1  load docker-compose.prod.yml (cbm-srv1: auto if unset)"
     echo "  MCC_DOTENV_PATH             .env for containers (default: mcc-web/.env or /data/appl/mcc/.env)"
     echo ""
@@ -526,6 +663,7 @@ usage() {
     echo "  $0 start"
     echo "  $0 manage migrate --noinput"
     echo "  $0 restart"
+    echo "  $0 luanti-companions sync"
     echo "  $0 logs -f asgi"
 }
 
@@ -577,6 +715,10 @@ case "${1:-}" in
     restore-db)
         shift
         restore_db "$@"
+        ;;
+    luanti-companions)
+        shift || true
+        luanti_companions "${1:-}"
         ;;
     *)
         usage

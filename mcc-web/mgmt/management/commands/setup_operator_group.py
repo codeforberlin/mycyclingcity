@@ -160,13 +160,25 @@ class Command(BaseCommand):
             Permission.objects.get(codename='view_kioskplaylistentry', content_type=ContentType.objects.get_for_model(KioskPlaylistEntry)),
         ])
 
-        # MQTT read-only diagnostics (IoT Management)
+        # MQTT diagnostics + broker ACL sync (IoT Management)
+        mqtt_ct = ContentType.objects.get_for_model(DeviceManagementSettings)
         permissions_to_assign.append(
             Permission.objects.get(
                 codename='view_mqtt_diagnostics',
-                content_type=ContentType.objects.get_for_model(DeviceManagementSettings),
+                content_type=mqtt_ct,
             )
         )
+        try:
+            permissions_to_assign.append(
+                Permission.objects.get(
+                    codename='sync_mqtt_broker_acl',
+                    content_type=mqtt_ct,
+                )
+            )
+        except Permission.DoesNotExist:
+            self.stdout.write(self.style.WARNING(
+                'Permission sync_mqtt_broker_acl not found (run migrate).'
+            ))
         
         # Assign all permissions
         group.permissions.set(permissions_to_assign)

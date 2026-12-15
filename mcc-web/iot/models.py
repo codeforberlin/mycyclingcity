@@ -391,7 +391,13 @@ class DeviceConfiguration(models.Model):
         self.device_specific_api_key = api_key
         self.api_key_last_rotated = timezone.now()
         self.save(update_fields=['device_specific_api_key', 'api_key_last_rotated', 'previous_api_key', 'previous_api_key_expires_at'])
-        
+
+        from iot.mqtt.acl_sync import maybe_sync_broker_acl_after_credential_change
+
+        maybe_sync_broker_acl_after_credential_change(
+            reason=f"generate_api_key:{self.device_id}"
+        )
+
         return api_key
     
     def rotate_api_key_if_needed(self) -> bool:
@@ -822,6 +828,7 @@ class DeviceManagementSettings(models.Model):
         verbose_name_plural = _("Geräteverwaltungs-Einstellungen")
         permissions = [
             ("view_mqtt_diagnostics", _("MQTT-Diagnose anzeigen")),
+            ("sync_mqtt_broker_acl", _("MQTT-Broker-ACL synchronisieren")),
         ]
 
     def __str__(self):

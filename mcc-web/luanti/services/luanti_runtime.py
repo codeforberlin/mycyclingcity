@@ -138,28 +138,93 @@ def _luanti_env_inline() -> str:
 
 
 def _compose_dir() -> Path:
+    """Compose file directory as seen by this process (often /app in the web container)."""
     return Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
+
+
+def _compose_project_dir() -> Path:
+    """
+    Host path for Compose project directory (relative bind mounts like .:/app).
+
+    Inside the web container BASE_DIR is /app; if that is used as the project dir,
+    the Docker daemon bind-mounts host /app (empty) and companions crash with
+    missing manage.py.
+    """
+    if Path("/.dockerenv").exists():
+        host_web = _host_mcc_web_dir()
+        if host_web is not None:
+            return host_web
+    return _compose_dir()
+
+
+def _compose_file_path() -> Path:
+    """Compose YAML path readable by the Docker CLI in this environment."""
+    local = _compose_dir() / "docker-compose.yml"
+    if local.is_file():
+        return local
+    return _compose_project_dir() / "docker-compose.yml"
 
 
 def _compose_prefix() -> list[str]:
     docker_bin = getattr(settings, "MCC_DOCKER_BIN", "docker")
-    compose_dir = _compose_dir()
-    return [
+    prefix = [
         docker_bin,
         "compose",
+        "--project-directory",
+        str(_compose_project_dir()),
         "-f",
-        str(compose_dir / "docker-compose.yml"),
+        str(_compose_file_path()),
     ]
+    # Match running DEV stack when HIL override is enabled (env) and file is visible.
+    if os.environ.get("MCC_DOCKER_HIL_OVERRIDE", "0") == "1":
+        hil_client = _compose_dir() / "docker-compose.hil.override.yml"
+        if hil_client.is_file():
+            prefix.extend(["-f", str(hil_client)])
+    return prefix
+
+
+def _compose_subprocess_env() -> dict[str, str]:
+    """Env for `docker compose` interpolation when invoked from the web container."""
+    env = os.environ.copy()
+    # Required by docker-compose.yml user: "${MCC_CONTAINER_UID:?...}"
+    # Force non-empty values (empty string still fails Compose :? interpolation).
+    if not str(env.get("MCC_CONTAINER_UID") or "").strip():
+        env["MCC_CONTAINER_UID"] = str(os.getuid())
+    if not str(env.get("MCC_CONTAINER_GID") or "").strip():
+        env["MCC_CONTAINER_GID"] = str(os.getgid())
+    # Service env_file must be a host path the daemon can open.
+    if Path("/.dockerenv").exists():
+        host_dotenv = Path("/data/appl/mcc/.env")
+        if host_dotenv.is_file():
+            env.setdefault("MCC_DOTENV_PATH", str(host_dotenv))
+    return env
+
+
+def _compose_env_file_args() -> list[str]:
+    """--env-file for Compose variable interpolation (POSTGRES_*, optional UID)."""
+    # Prefer compose.env (has MCC_CONTAINER_UID); fall back to app .env + subprocess env UID.
+    candidates = [
+        Path(os.environ.get("MCC_COMPOSE_ENV_FILE", "") or ""),
+        Path("/data/appl/mcc/compose.env"),
+        Path("/data/appl/mcc/.env"),
+        _compose_dir() / ".env",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return ["--env-file", str(path)]
+    return []
 
 
 def _luanti_sidecar_running() -> bool:
     try:
         result = subprocess.run(
-            _compose_prefix() + ["ps", "-q", "luanti-host"],
+            _compose_prefix() + _compose_env_file_args() + ["ps", "-q", "luanti-host"],
             capture_output=True,
             text=True,
             timeout=15,
+            # cwd must exist in this process; project dir is a host path via --project-directory.
             cwd=str(_compose_dir()),
+            env=_compose_subprocess_env(),
         )
         return result.returncode == 0 and bool((result.stdout or "").strip())
     except (OSError, subprocess.SubprocessError):
@@ -197,11 +262,73 @@ def luanti_host_run_user() -> str:
 def _compose_host_inner(action: str, host_web: Path, host_script: Path) -> str:
     exports = _luanti_env_inline()
     skip_prepare = " MCC_LUANTI_SKIP_PREPARE=1" if action in ("stop", "restart") else ""
+    # Companions are managed from the web container (see _sync_luanti_companions).
+    # Nested docker compose via chroot hangs and causes Admin fetch NetworkError.
+    skip_companions = " MCC_LUANTI_SKIP_COMPANIONS=1"
     detach = " MCC_LUANTI_START_DETACH=setsid" if action in ("start", "restart") else ""
     return (
-        f"cd {shlex.quote(str(host_web))} && {exports}{skip_prepare}{detach} "
+        f"cd {shlex.quote(str(host_web))} && {exports}{skip_prepare}{skip_companions}{detach} "
         f"bash {shlex.quote(str(host_script))} {shlex.quote(action)}"
     )
+
+
+def _luanti_companion_services() -> list[str]:
+    raw = (
+        os.environ.get("MCC_DOCKER_LUANTI_COMPANION_SERVICES")
+        or getattr(settings, "MCC_DOCKER_LUANTI_COMPANION_SERVICES", "")
+        or "luanti_ws_bridge luanti_motion_bridge luanti_arena_race"
+    )
+    return [s for s in str(raw).split() if s]
+
+
+def _sync_luanti_companions(action: str, *, timeout: int = 90) -> str:
+    """
+    Start/stop Luanti companion containers from the web container via docker compose.
+
+    Avoids nested docker (web → luanti-host chroot → mcc-docker.sh), which can hang
+    the Admin request until the browser shows NetworkError.
+    """
+    if action not in {"start", "stop"}:
+        return ""
+    services = _luanti_companion_services()
+    if not services:
+        return ""
+    notes: list[str] = []
+    if action == "start":
+        try:
+            from luanti.services.ws_policy import set_ws_listener_enabled
+
+            set_ws_listener_enabled(True)
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"Warning: enable WS listener failed: {exc}")
+        cmd = _compose_prefix() + _compose_env_file_args() + ["up", "-d", *services]
+    else:
+        cmd = _compose_prefix() + _compose_env_file_args() + ["stop", *services]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            # cwd must exist here (/app); host checkout is only for --project-directory.
+            cwd=str(_compose_dir()),
+            env=_compose_subprocess_env(),
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        notes.append(f"Warning: luanti companions {action} timed out")
+        return "\n".join(notes) + "\n"
+    except OSError as exc:
+        notes.append(f"Warning: luanti companions {action} failed: {exc}")
+        return "\n".join(notes) + "\n"
+    out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if proc.returncode != 0:
+        notes.append(f"Warning: luanti companions {action} exit {proc.returncode}: {out}")
+    elif out:
+        notes.append(f"companions {action}:\n{out}")
+    else:
+        notes.append(f"companions {action}: ok")
+    return "\n".join(notes) + "\n"
 
 
 def _compose_exec_luanti_cmd(action: str) -> list[str] | None:
@@ -213,6 +340,7 @@ def _compose_exec_luanti_cmd(action: str) -> list[str] | None:
     inner = _compose_host_inner(action, host_web, host_script)
     return [
         *_compose_prefix(),
+        *_compose_env_file_args(),
         "exec",
         "-T",
         "luanti-host",
@@ -379,6 +507,8 @@ def _run_compose_host_script(
             capture_output=True,
             text=True,
             timeout=timeout,
+            cwd=str(_compose_dir()),
+            env=_compose_subprocess_env(),
         )
         output = prep_note + (result.stdout or "") + (result.stderr or "")
         payload = _parse_action_result(action, result.returncode, output)
@@ -427,6 +557,7 @@ def read_luanti_server_version_output(*, timeout: int = 20) -> str:
         )
         cmd = [
             *_compose_prefix(),
+            *_compose_env_file_args(),
             "exec",
             "-T",
             "luanti-host",
@@ -447,6 +578,7 @@ def read_luanti_server_version_output(*, timeout: int = 20) -> str:
                 text=True,
                 timeout=timeout,
                 cwd=str(_compose_dir()),
+                env=_compose_subprocess_env(),
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
@@ -475,13 +607,34 @@ def run_luanti_script(action: str, *, timeout: int = 60) -> dict[str, Any]:
     if backend == "compose_host":
         if action == "restart":
             prep = _prepare_shutdown_in_django() if Path("/.dockerenv").exists() else ""
+            companions_off = _sync_luanti_companions("stop")
             stop = _run_compose_host_script("stop", timeout=timeout, _skip_prepare=True)
-            stop["output"] = prep + (stop.get("output") or "")
+            stop["output"] = prep + companions_off + (stop.get("output") or "")
             if not stop.get("ok"):
                 stop["backend"] = "compose_host"
                 return stop
             start = _run_compose_host_script("start", timeout=timeout, _skip_prepare=True)
-            start["output"] = (stop.get("output") or "") + (start.get("output") or "")
+            companions_on = _sync_luanti_companions("start")
+            start["output"] = (
+                (stop.get("output") or "")
+                + (start.get("output") or "")
+                + companions_on
+            )
+            start["backend"] = "compose_host"
+            return start
+        if action == "stop":
+            prep = ""
+            if Path("/.dockerenv").exists():
+                prep = _prepare_shutdown_in_django()
+            companions_off = _sync_luanti_companions("stop")
+            stop = _run_compose_host_script("stop", timeout=timeout, _skip_prepare=True)
+            stop["output"] = prep + companions_off + (stop.get("output") or "")
+            stop["backend"] = "compose_host"
+            return stop
+        if action == "start":
+            start = _run_compose_host_script("start", timeout=timeout)
+            companions_on = _sync_luanti_companions("start")
+            start["output"] = (start.get("output") or "") + companions_on
             start["backend"] = "compose_host"
             return start
         return _run_compose_host_script(action, timeout=timeout)
