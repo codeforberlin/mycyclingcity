@@ -442,6 +442,15 @@ class LuantiSession(models.Model):
             "Zuschauen hat Flug immer; Noclip nur Zuschauen/Server-Op."
         ),
     )
+    motion_player_drive = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Fahrrad-Steuerung"),
+        help_text=_(
+            "Wenn gesetzt: Vorwärts/Lenken der Figur (oder angehängtes Fahrzeug) "
+            "aus MQTT-Motion der zugewiesenen MCC-Box. Tastatur bleibt nutzbar."
+        ),
+    )
     spawn_region = models.ForeignKey(
         "LuantiProtectedRegion",
         on_delete=models.SET_NULL,

@@ -756,6 +756,348 @@ function M.ensure_steering_hud(player_name, steering_deg)
     update_steering_hud(name, steering_deg or last_steering_deg[name] or 0)
 end
 
+-- Session freigabe: drive player (or attached vehicle) from MQTT motion.
+-- Look-yaw via gamma-shaped bicycle kinematics + forward along look.
+-- Speed uses the same slew as arena carts (SPEED_SLEW_*) so MQTT pulses feel smooth.
+-- add_velocity at ~12 Hz (not move_to: engine anti-cheat "moved too fast" resets).
+-- Arena cart motion stays in M.drive below (rails / slew); intentionally separate.
+local motion_player_drive = {} -- player_name -> true
+local last_player_cmd = {} -- player_name -> {speed_mps, steering_deg, t, server_ts_ms}
+local steer_filt = {} -- player_name -> EMA-filtered steering_deg
+local player_applied_speed = {} -- player_name -> slewed m/s (arena-style)
+local player_motion_accum = 0
+local latency_warn_last_t = {} -- player_name -> last warn time
+
+-- Tunables (player drive only; arena carts use their own constants).
+local MOTION_SPEED_SCALE = {
+    walk = 1.15,
+    bike = 1.4,
+    car = 1.8,
+    train = 1.5,
+}
+local SPEED_DEADZONE_MPS = 0.08
+local STEER_DEADZONE_DEG = 4.0
+local STEER_MAX_ANGLE_DEG = 20.0 -- normalize usable bar throw to u in [-1,1]
+local STEER_GAMMA = 1.5 -- >1: fine near center, full at rim
+local STEER_SMOOTH_ALPHA = 0.35
+local WHEELBASE_M = 1.4
+local MAX_STEER_RAD = 0.50 -- virtual delta_max (~28°)
+local MAX_TURN_RATE_RAD_S = 2.5 -- safety clamp on omega
+local MIN_SPEED_FOR_TURN = 0.05 -- no spin-in-place when nearly stopped
+local MOTION_CMD_STALE_S = 0.5 -- telemetry timeout → slew target to 0
+local LATENCY_WARN_MS = 150
+local PLAYER_MOTION_HZ = 12
+
+function M.set_motion_player_drive(player_name, enabled)
+    local name = resolve_connected_player_name(player_name) or player_name
+    if not name or name == "" then
+        return
+    end
+    if enabled then
+        motion_player_drive[name] = true
+    else
+        motion_player_drive[name] = nil
+        last_player_cmd[name] = nil
+        steer_filt[name] = nil
+        player_applied_speed[name] = nil
+    end
+end
+
+function M.clear_motion_player_drive(player_name)
+    M.set_motion_player_drive(player_name, false)
+end
+
+local function entity_name_of(obj)
+    if not obj or not obj.get_luaentity then
+        return ""
+    end
+    local ent = obj:get_luaentity()
+    if not ent then
+        return ""
+    end
+    return tostring(ent.name or "")
+end
+
+local function detect_motion_mode(player)
+    if not player or not player.get_attach then
+        return "walk"
+    end
+    local parent = player:get_attach()
+    if not parent then
+        return "walk"
+    end
+    local ename = string.lower(entity_name_of(parent))
+    if ename == "" then
+        return "car"
+    end
+    if ename:find("bike", 1, true) or ename:find("bicycle", 1, true) then
+        return "bike"
+    end
+    if ename:find("advtrains", 1, true) or ename:find("carts:", 1, true) or ename:find("train", 1, true) then
+        return "train"
+    end
+    if ename:find("vehicle", 1, true) or ename:find("car", 1, true) or ename:find("auto", 1, true) then
+        return "car"
+    end
+    -- Unknown attachment → treat as generic vehicle
+    return "car"
+end
+
+--- True while MQTT player-drive is enabled for this login (resolved name).
+function M.is_motion_player_drive(player_name)
+    local name = resolve_connected_player_name(player_name) or player_name
+    if not name or name == "" then
+        return false
+    end
+    return motion_player_drive[name] == true
+end
+
+--- Slewed applied horizontal speed (m/s) for ESP/MQTT drive, or 0.
+function M.get_player_drive_speed(player_name)
+    local name = resolve_connected_player_name(player_name) or player_name
+    if not name or name == "" then
+        return 0
+    end
+    return tonumber(player_applied_speed[name]) or 0
+end
+
+--- Motion mode for animation gating: walk | bike | car | train.
+function M.get_player_drive_mode(player_name)
+    local name = resolve_connected_player_name(player_name) or player_name
+    if not name or name == "" then
+        return "walk"
+    end
+    local player = core.get_player_by_name(name)
+    return detect_motion_mode(player)
+end
+
+--- Same epsilon as internal stop/coast (for walk-anim wrappers).
+function M.get_drive_speed_stop_eps()
+    return SPEED_STOP_EPS
+end
+
+local function drive_target_for_player(player)
+    if player and player.get_attach then
+        local parent = player:get_attach()
+        if parent then
+            return parent
+        end
+    end
+    return player
+end
+
+--- Store latest MQTT sample; motion applied on throttled globalstep.
+local function apply_player_motion_from_tick(player_name, cmd)
+    local name = resolve_connected_player_name(player_name)
+    if not name or not motion_player_drive[name] then
+        return
+    end
+    local server_ts = tonumber(cmd.server_ts_ms)
+    if server_ts then
+        local age_ms = (now_s() * 1000.0) - server_ts
+        if age_ms > LATENCY_WARN_MS then
+            local last_w = latency_warn_last_t[name] or 0
+            if (now_s() - last_w) >= 2.0 then
+                latency_warn_last_t[name] = now_s()
+                core.log(
+                    "warning",
+                    string.format(
+                        "[mcc_bridge] motion latency player=%s age_ms=%.0f",
+                        name,
+                        age_ms
+                    )
+                )
+            end
+        end
+    end
+    last_player_cmd[name] = {
+        speed_mps = math.max(0, tonumber(cmd.speed_mps) or 0),
+        steering_deg = tonumber(cmd.steering_deg) or 0,
+        server_ts_ms = server_ts,
+        t = now_s(),
+    }
+end
+
+local function apply_horizontal_velocity(obj, vx, vz)
+    if not obj then
+        return
+    end
+    if obj.add_velocity then
+        -- Cancel prior horizontal drift, then apply target (keeps gravity/vertical).
+        local cur = obj.get_velocity and obj:get_velocity() or nil
+        if cur then
+            obj:add_velocity({ x = -cur.x + vx, y = 0, z = -cur.z + vz })
+        else
+            obj:add_velocity({ x = vx, y = 0, z = vz })
+        end
+        return
+    end
+    if obj.set_velocity then
+        local cur = obj.get_velocity and obj:get_velocity() or { x = 0, y = 0, z = 0 }
+        obj:set_velocity({ x = vx, y = cur.y or 0, z = vz })
+    end
+end
+
+--- EMA on raw steering_deg (degrees).
+local function ema_steering_deg(name, raw_deg)
+    local raw = tonumber(raw_deg) or 0
+    local prev = steer_filt[name]
+    local filt
+    if prev == nil then
+        filt = raw
+    else
+        filt = STEER_SMOOTH_ALPHA * raw + (1.0 - STEER_SMOOTH_ALPHA) * prev
+    end
+    steer_filt[name] = filt
+    return filt
+end
+
+--- theta_deg → u in [-1,1] with deadzone + max angle, then gamma shaping.
+local function shaped_steer_u(theta_deg)
+    local mag = math.abs(theta_deg)
+    if mag < STEER_DEADZONE_DEG then
+        return 0
+    end
+    local span = STEER_MAX_ANGLE_DEG - STEER_DEADZONE_DEG
+    if span < 0.1 then
+        span = 0.1
+    end
+    local u = (mag - STEER_DEADZONE_DEG) / span
+    if u > 1 then
+        u = 1
+    end
+    local sign = (theta_deg < 0) and -1 or 1
+    return sign * (u ^ STEER_GAMMA)
+end
+
+--- Bicycle kinematics: omega = (v/L)*tan(delta); 0 when nearly stopped.
+--- Negate for Luanti yaw so +steering_deg (HUD right) turns look right.
+local function bike_omega_rad_s(u_shaped, v_mps)
+    if v_mps < MIN_SPEED_FOR_TURN then
+        return 0
+    end
+    local delta = u_shaped * MAX_STEER_RAD
+    local L = WHEELBASE_M
+    if L < 0.1 then
+        L = 0.1
+    end
+    local omega = (v_mps / L) * math.tan(delta)
+    if omega > MAX_TURN_RATE_RAD_S then
+        omega = MAX_TURN_RATE_RAD_S
+    elseif omega < -MAX_TURN_RATE_RAD_S then
+        omega = -MAX_TURN_RATE_RAD_S
+    end
+    return -omega
+end
+
+local function wrap_pi(yaw)
+    local two_pi = math.pi * 2
+    yaw = yaw % two_pi
+    if yaw > math.pi then
+        yaw = yaw - two_pi
+    elseif yaw < -math.pi then
+        yaw = yaw + two_pi
+    end
+    return yaw
+end
+
+--- Same slew curve as arena carts (accel fast, coast soft, brake on zero target).
+local function slew_applied_speed(prev, target, dt)
+    local slowing = target < prev
+    local slew = SPEED_SLEW_UP
+    if slowing then
+        slew = (target < SPEED_STOP_EPS) and SPEED_SLEW_BRAKE or SPEED_SLEW_DOWN
+    end
+    local max_delta = slew * dt
+    local speed = prev
+    if math.abs(target - prev) <= max_delta then
+        speed = target
+    elseif target > prev then
+        speed = prev + max_delta
+    else
+        speed = prev - max_delta
+    end
+    if speed < SPEED_STOP_EPS then
+        speed = 0
+    end
+    return speed
+end
+
+local function apply_player_motion_step(name, dt)
+    if not motion_player_drive[name] then
+        return
+    end
+    local cmd = last_player_cmd[name]
+    local now = now_s()
+    local stale = (not cmd) or ((now - (cmd.t or 0)) > MOTION_CMD_STALE_S)
+    if stale and cmd then
+        last_player_cmd[name] = nil
+        steer_filt[name] = nil
+        cmd = nil
+    end
+
+    local prev = tonumber(player_applied_speed[name]) or 0
+    -- No telemetry and already stopped → nothing to do (keyboard free).
+    if stale and prev < SPEED_STOP_EPS then
+        player_applied_speed[name] = nil
+        return
+    end
+
+    local player = core.get_player_by_name(name)
+    if not player then
+        return
+    end
+
+    local mode = detect_motion_mode(player)
+    local scale = MOTION_SPEED_SCALE[mode] or MOTION_SPEED_SCALE.walk
+    local target_speed = 0
+    if cmd then
+        target_speed = math.max(0, tonumber(cmd.speed_mps) or 0) * scale
+        if target_speed < SPEED_DEADZONE_MPS then
+            target_speed = 0
+        end
+    end
+
+    local speed = slew_applied_speed(prev, target_speed, dt)
+    player_applied_speed[name] = speed
+
+    local yaw = player.get_look_horizontal and player:get_look_horizontal() or 0
+    -- Look-yaw from bike kinematics while telemetry is fresh (stale → coast, omega=0).
+    if cmd then
+        local theta = ema_steering_deg(name, cmd.steering_deg)
+        local u = shaped_steer_u(theta)
+        local omega = bike_omega_rad_s(u, speed)
+        if omega ~= 0 and player.set_look_horizontal then
+            yaw = wrap_pi(yaw + omega * dt)
+            player:set_look_horizontal(yaw)
+        end
+    end
+
+    if speed < SPEED_STOP_EPS then
+        if stale then
+            player_applied_speed[name] = nil
+        end
+        return
+    end
+
+    local fx = -math.sin(yaw)
+    local fz = math.cos(yaw)
+    local vx = fx * speed
+    local vz = fz * speed
+
+    local target = drive_target_for_player(player)
+    apply_horizontal_velocity(target, vx, vz)
+    if target ~= player and target.set_yaw then
+        target:set_yaw(yaw)
+    end
+end
+
+local function apply_all_player_motion_steps(dt)
+    for name, _ in pairs(motion_player_drive) do
+        apply_player_motion_step(name, dt)
+    end
+end
+
 function M.drive(cmd)
     if cmd.drive_enabled == false or cmd.drive_enabled == "false" or cmd.drive_enabled == 0 then
         return
@@ -1168,6 +1510,7 @@ function M.handle_motion_tick(cmd)
     if resolved then
         player_login_by_device[device_id] = resolved
         update_steering_hud(resolved, cmd.steering_deg)
+        apply_player_motion_from_tick(resolved, cmd)
     elseif login ~= "" then
         -- Player not online yet; keep mapping for when they join.
         update_steering_hud(login, cmd.steering_deg)
@@ -1724,6 +2067,18 @@ core.register_globalstep(function(dtime)
     countdown_accum = countdown_accum + dtime
     handbrake_accum = handbrake_accum + dtime
     path_report_accum = path_report_accum + dtime
+    -- Bike MQTT → look-yaw + forward (~8 Hz add_velocity; avoids anti-cheat + OpenAL spam).
+    if next(motion_player_drive) then
+        player_motion_accum = player_motion_accum + dtime
+        local interval = 1.0 / PLAYER_MOTION_HZ
+        if player_motion_accum >= interval then
+            local dt = player_motion_accum
+            player_motion_accum = 0
+            apply_all_player_motion_steps(dt)
+        end
+    else
+        player_motion_accum = 0
+    end
     if lap_accum >= 0.2 then
         lap_accum = 0
         if next(race_lanes) then

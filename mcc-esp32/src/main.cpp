@@ -121,7 +121,7 @@ WebServer server(80);
 Preferences preferences;
 bool configMode = false;
 bool testActive = false;
-bool debugEnabled = true;
+bool debugEnabled = false; // Live quiet; enable via Admin debug_mode → NVS
 bool testModeActive = false;
 
 // Static variables for config mode RFID tag detection
@@ -418,7 +418,7 @@ void setup() {
     delay(1000);
 
 
-    Serial.printf("Setup: debugEnabled= %d\n", debugEnabled);
+    if (debugEnabled) { Serial.printf("Setup: debugEnabled= %d\n", debugEnabled); }
 
     // Generate unique device ID
     uint8_t mac[6];
@@ -428,7 +428,7 @@ void setup() {
     deviceIdSuffix = String("_") + String(macSuffix);
 
 
-    Serial.println("Setup: Reading configuration from NVS storage, getPreferences ...");
+    if (debugEnabled) { Serial.println("Setup: Reading configuration from NVS storage, getPreferences ..."); }
     delay(1000);
     preferences.begin("bike-tacho", false);
     getPreferences();
@@ -442,9 +442,9 @@ void setup() {
     bool wasConfigExit = preferences.getBool("configExit", false);
     if (wasConfigExit) {
         if (!preferences.putBool("configExit", false)) { // Reset flag immediately
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'configExit' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'configExit' to NVS\n"); }
         }
-        Serial.println("INFO: Previous restart was triggered to exit configuration mode.");
+        if (debugEnabled) { Serial.println("INFO: Previous restart was triggered to exit configuration mode."); }
     }
 
     // ----------------------------------------------------------------------
@@ -481,39 +481,39 @@ void setup() {
     if (wifi_ssid.length() == 0) {
         criticalConfigMissing = true;
         if (missingParameter.length() == 0) missingParameter = "wifi_ssid";
-        Serial.println("ERROR: getPreferences() - Critical parameter 'wifi_ssid' is missing!");
+        if (debugEnabled) { Serial.println("ERROR: getPreferences() - Critical parameter 'wifi_ssid' is missing!"); }
     }
     // wifi_password.length() == 0 || // Password can be empty, e.g. for Freifunk
     if (defaultIdTagCheck.length() == 0) {
         criticalConfigMissing = true;
         if (missingParameter.length() == 0) missingParameter = "default_id_tag";
-        Serial.println("ERROR: getPreferences() - Critical parameter 'default_id_tag' (or 'idTag') is missing!");
+        if (debugEnabled) { Serial.println("ERROR: getPreferences() - Critical parameter 'default_id_tag' (or 'idTag') is missing!"); }
     }
     if (wheel_size < 500.0 || wheel_size > 3000.0) {  // Valid range: 500-3000 mm
         criticalConfigMissing = true;
         if (missingParameter.length() == 0) missingParameter = "wheel_size";
-        Serial.printf("ERROR: getPreferences() - Critical parameter 'wheel_size' is invalid (value: %.1f mm, valid range: 500-3000 mm)!\n", wheel_size);
+        if (debugEnabled) { Serial.printf("ERROR: getPreferences() - Critical parameter 'wheel_size' is invalid (value: %.1f mm, valid range: 500-3000 mm)!\n", wheel_size); }
     }
     if (sendInterval_sec == 0) {
         criticalConfigMissing = true;
         if (missingParameter.length() == 0) missingParameter = "sendInterval";
-        Serial.println("ERROR: getPreferences() - Critical parameter 'sendInterval' is missing or zero!");
+        if (debugEnabled) { Serial.println("ERROR: getPreferences() - Critical parameter 'sendInterval' is missing or zero!"); }
     }
     if (serverUrlCritical) {
         criticalConfigMissing = true;
         if (missingParameter.length() == 0) missingParameter = "serverUrl";
-        Serial.println("ERROR: getPreferences() - Critical parameter 'serverUrl' is missing!");
+        if (debugEnabled) { Serial.println("ERROR: getPreferences() - Critical parameter 'serverUrl' is missing!"); }
     }
     if (apiKeyCritical) {
         criticalConfigMissing = true;
         if (missingParameter.length() == 0) missingParameter = "apiKey";
-        Serial.println("ERROR: getPreferences() - Critical parameter 'apiKey' is missing!");
+        if (debugEnabled) { Serial.println("ERROR: getPreferences() - Critical parameter 'apiKey' is missing!"); }
     }
 
     if (criticalConfigMissing) {
         configMode = true;
         configModeForced = true;
-        Serial.println("WARNING: Critical configurations missing! Forcing configuration mode.");
+        if (debugEnabled) { Serial.println("WARNING: Critical configurations missing! Forcing configuration mode."); }
         
         // Display missing parameter on OLED
         #ifdef ENABLE_OLED
@@ -590,7 +590,7 @@ void setup() {
     #ifdef BOARD_HELTEC
     #ifdef ENABLE_OLED
     // Turn on display power before any I2C (Heltec only).
-    Serial.println("DEBUG: Turning on display - time to show");
+    if (debugEnabled) { Serial.println("DEBUG: Turning on display - time to show"); }
     pinMode(VEXT_PIN, OUTPUT);
     digitalWrite(VEXT_PIN, LOW);  // LOW = ON (intuitive!)
     delay(50);  // Give display time to power up (as in example code)
@@ -623,6 +623,33 @@ void setup() {
         Serial.println("DEBUG: OLED display.begin() called (after I2C/IMU init)");
     }
     #endif
+
+#ifdef ENABLE_BMI270
+    // U8G2 begin() reconfigures Wire — re-probe BMI270 if the first claim failed
+    // or the chip NACKed after the OLED took the bus.
+    if (!imuOk()) {
+      delay(50);
+      if (!imuBegin(OLED_SDA_PIN, OLED_SCL_PIN) && debugEnabled) {
+        Serial.println("DEBUG: BMI270 retry after OLED begin failed");
+      }
+    }
+#ifdef ENABLE_OLED
+    // Always show IMU status briefly (debug_mode may be off — otherwise silent fail).
+    {
+      display.clearBuffer();
+      display.setFont(u8g2_font_7x14_tf);
+      if (imuOk()) {
+        oledDrawCenteredLine(display, "Lenker-IMU OK", 28);
+      } else {
+        oledDrawCenteredLine(display, "Lenker-IMU", 20);
+        oledDrawCenteredLine(display, "FEHLER", 40);
+        oledDrawCenteredLine(display, "Winkel=0", 56);
+      }
+      display.sendBuffer();
+      delay(1500);
+    }
+#endif
+#endif
  
     // RFID reader
     #ifdef ENABLE_RFID
@@ -630,7 +657,7 @@ void setup() {
     #endif
     
     // Print sensor PIN configuration
-    Serial.printf("SENSOR_PIN: %.d \n", SENSOR_PIN);
+    if (debugEnabled) { Serial.printf("SENSOR_PIN: %.d \n", SENSOR_PIN); }
 
     // Check wakeup reason
     esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
@@ -647,7 +674,7 @@ void setup() {
         
         configMode = true; // Always activate configuration mode on restart
         
-        Serial.println("Starting configuration mode (Automatic on every restart).");
+        if (debugEnabled) { Serial.println("Starting configuration mode (Automatic on every restart)."); }
         
         // Store current idTag value to detect if a new RFID tag is detected during config mode
         // This prevents false triggers from the idTag loaded from NVS
@@ -716,9 +743,9 @@ void setup() {
         // Don't end setup here so code in loop() runs and checks timeout/pulse.
     } else {
         configMode = false;
-        Serial.println("Awakened from deep sleep. Skipping configuration check.");
+        if (debugEnabled) { Serial.println("Awakened from deep sleep. Skipping configuration check."); }
         play_wakeup_tone(); // <-- CALL: 2x short
-        Serial.println("DEBUG: Setup - connectToWiFi() ...");
+        if (debugEnabled) { Serial.println("DEBUG: Setup - connectToWiFi() ..."); }
         connectToWiFi();
         
         // Send heartbeat and fetch config after wakeup from deep sleep
@@ -763,7 +790,7 @@ void setup() {
     }
         
     // Configure PCNT unit
-    Serial.println("Setup: Configuring ESP32 PCNT counter");
+    if (debugEnabled) { Serial.println("Setup: Configuring ESP32 PCNT counter"); }
     pcnt_config_t pcnt_config = {};
     pcnt_config.pulse_gpio_num = SENSOR_PIN;
     pcnt_config.ctrl_gpio_num = PCNT_PIN_NOT_USED;
@@ -789,7 +816,7 @@ void setup() {
     // Initialize deep sleep
     //setupDeepSleep(); 
 
-    Serial.println("Setup finished, starting loop ...");
+    if (debugEnabled) { Serial.println("Setup finished, starting loop ..."); }
     
 }
 
@@ -860,7 +887,7 @@ void loop() {
         if (idTag.length() > 0 && idTag != idTagAtConfigStart) {
             idTagAtConfigStartInitialized = false; // Reset for next config mode entry
             pulseBaselineAtConfigReady = false;
-            Serial.println("\nINFO: RFID tag detected. Ending configuration mode and switching to normal operation.");
+            if (debugEnabled) { Serial.println("\nINFO: RFID tag detected. Ending configuration mode and switching to normal operation."); }
             
             // Note: Tag detected tone is already played in RFID_MFRC522_loop_handler() for every tag detection
             
@@ -947,7 +974,7 @@ void loop() {
             if (stillMissingCritical) {
                 // Critical configs still missing - reset timeout and stay in config mode
                 configModeStartTime = millis(); // Reset timeout timer
-                Serial.println("\nWARNING: Configuration mode timeout reached, but critical configurations still missing. Staying in config mode.");
+                if (debugEnabled) { Serial.println("\nWARNING: Configuration mode timeout reached, but critical configurations still missing. Staying in config mode."); }
                 
                 #ifdef ENABLE_OLED
                 display.clearBuffer();
@@ -968,7 +995,7 @@ void loop() {
             idTagAtConfigStartInitialized = false;
             pulseBaselineAtConfigReady = false;
             
-            Serial.println("\nINFO: Configuration mode timeout reached. All critical configurations present. Switching to normal operation and connecting to server.");
+            if (debugEnabled) { Serial.println("\nINFO: Configuration mode timeout reached. All critical configurations present. Switching to normal operation and connecting to server."); }
             
             #ifdef ENABLE_OLED
             display.clearBuffer();
@@ -1018,7 +1045,7 @@ void loop() {
             idTagAtConfigStartInitialized = false;
             pulseBaselineAtConfigReady = false;
             
-            Serial.println("\nINFO: Pulse detected. Ending configuration mode and switching to normal operation.");
+            if (debugEnabled) { Serial.println("\nINFO: Pulse detected. Ending configuration mode and switching to normal operation."); }
             
             if (debugEnabled) {
                 Serial.println("DEBUG: Pulse detected, switching to normal operation without restart");
@@ -1146,7 +1173,7 @@ void loop() {
             } else {
                 // Already tried 3 times, don't retry (error message already shown)
                 if (debugEnabled && (millis() % 60000 < 100)) { // Log every ~60 seconds
-                    Serial.println("DEBUG: WiFi connection failed after 3 attempts. Not retrying.");
+                    if (debugEnabled) { Serial.println("DEBUG: WiFi connection failed after 3 attempts. Not retrying."); }
                 }
             }
         } else {
@@ -1263,11 +1290,11 @@ void loop() {
             // Don't read counter value to prevent counting pulses that cannot be sent
             if (debugEnabled && (millis() % 10000 < 100)) { // Log every ~10 seconds
                 if (WiFi.status() != WL_CONNECTED) {
-                    Serial.println("DEBUG: Pulse counting blocked - WLAN not connected");
+                    if (debugEnabled) { Serial.println("DEBUG: Pulse counting blocked - WLAN not connected"); }
                 } else if (apiKeyErrorActive) {
-                    Serial.println("DEBUG: Pulse counting blocked - API key error active");
+                    if (debugEnabled) { Serial.println("DEBUG: Pulse counting blocked - API key error active"); }
                 } else {
-                    Serial.println("DEBUG: Pulse counting blocked - no valid username assigned");
+                    if (debugEnabled) { Serial.println("DEBUG: Pulse counting blocked - no valid username assigned"); }
                 }
             }
         }
@@ -1311,8 +1338,8 @@ void loop() {
             }
         }
 
-        // BMI270 + OLED share I2C (SDA/SCL). Cap IMU rate; redraw OLED only when
-        // chevron level changes — avoid hammering the bus with full-frame refreshes.
+        // BMI270 ~40 Hz on shared I2C with OLED (100 Hz starved the bus → imuOk/reads fail).
+        // Deep Sleep stays pulse-based only (IMU must not refresh lastPulseTime).
         {
             static unsigned long lastImuMs = 0;
             const unsigned long imuNow = millis();
@@ -1323,59 +1350,34 @@ void loop() {
                 }
                 lastImuMs = imuNow;
                 imuUpdate(dt);
-                // Breadboard/handlebar motion counts as activity so Deep Sleep does not
-                // blank the OLED (sleepOn) while testing without continuous pedaling.
-                if (imuOk() && fabsf(imuSteeringDeg()) >= 1.5f) {
-                    lastPulseTime = imuNow;
-                }
+            }
+            // Late recovery if boot-time probe failed (bus busy / power settle).
+            static unsigned long lastImuRetryMs = 0;
+            if (!imuOk() && (lastImuRetryMs == 0 || (imuNow - lastImuRetryMs) >= 10000)) {
+                lastImuRetryMs = imuNow;
+                imuBegin(OLED_SDA_PIN, OLED_SCL_PIN);
             }
         }
 
 #ifdef ENABLE_OLED
-        // Optional steering chevrons: gated by Admin flag oled_steering_chevrons_enabled
-        // to avoid hammering shared I2C (OLED + BMI270).
-        if (oledSteeringChevronsEnabled
-            && imuOk()
-            && hasValidUsername
-            && steeringZeroDoneForTag == idTag
-            && idTag.length() > 0) {
-            static unsigned long lastSteerOledMs = 0;
+        // Keep SSD1306 awake until Deep Sleep (pulse timeout). Not angle-driven.
+        // display_Data() also runs maybeConfirmSteeringZero when username is ready.
+        {
             static unsigned long lastOledKeepaliveMs = 0;
-            static int lastChevronKey = 0;  // sign*10 + level
             const unsigned long oledNow = millis();
-            const float steerNow = imuSteeringDeg();
-            const float mag = fabsf(steerNow);
-            int level = 0;
-            if (mag >= 15.0f) {
-                level = 3;
-            } else if (mag >= 6.0f) {
-                level = 2;
-            } else if (mag >= 1.5f) {
-                level = 1;
-            }
-            int sign = 0;
-            if (steerNow < 0.0f) {
-                sign = -1;
-            } else if (steerNow > 0.0f) {
-                sign = 1;
-            }
-            const int chevronKey = sign * 10 + level;
-            // Redraw only when arrows change; min 100 ms between frames (shared I2C).
-            if (chevronKey != lastChevronKey && (oledNow - lastSteerOledMs) >= 100) {
-                lastSteerOledMs = oledNow;
-                lastChevronKey = chevronKey;
-                display.setPowerSave(0);
-                display_Data();
-            } else if (oledNow - lastOledKeepaliveMs >= 3000) {
-                // Recover SSD1306 if I2C glitches left the panel blank / powered down.
+            if (oledNow - lastOledKeepaliveMs >= 3000) {
                 lastOledKeepaliveMs = oledNow;
                 display.setPowerSave(0);
-                display_Data();
+                if (hasValidUsername || testActive) {
+                    display_Data();
+                } else {
+                    display.setPowerSave(0);
+                }
             }
         }
 #endif
 
-        // Live game motion: continuous MQTT (~5 Hz, gated in publishMotionTelemetry).
+        // Live game motion MQTT (~25 Hz moving / idle heartbeat; gated in publish).
         // Independent of distance uplink interval (sendInterval_sec).
         if (WiFi.status() == WL_CONNECTED && hasValidUsername) {
             publishMotionTelemetry(currentSpeed_kmh, imuSteeringDeg(), debugEnabled);
@@ -1391,10 +1393,12 @@ void loop() {
                 
                 if (debugEnabled && shouldFetch) {
                     if (lastConfigFetchTime == 0) {
-                        Serial.println("DEBUG: Periodic config fetch - first fetch after startup");
+                        if (debugEnabled) { Serial.println("DEBUG: Periodic config fetch - first fetch after startup"); }
                     } else {
+                        if (debugEnabled) {
                         Serial.printf("DEBUG: Periodic config fetch triggered (interval: %u s, elapsed: %lu s)\n", 
                             configFetchInterval_sec, elapsed_ms / 1000);
+                        }
                     }
                 }
                 
@@ -1414,9 +1418,9 @@ void loop() {
             } else {
                 if (debugEnabled && (millis() % 60000 < 100)) { // Log every ~60 seconds
                     if (apiKeyErrorActive) {
-                        Serial.println("DEBUG: Periodic config fetch skipped - API key error active (must fix API key first)");
+                        if (debugEnabled) { Serial.println("DEBUG: Periodic config fetch skipped - API key error active (must fix API key first)"); }
                     } else {
-                Serial.printf("DEBUG: Periodic config fetch skipped - WiFi not connected (interval: %u s)\n", configFetchInterval_sec);
+                if (debugEnabled) { Serial.printf("DEBUG: Periodic config fetch skipped - WiFi not connected (interval: %u s)\n", configFetchInterval_sec); }
                     }
                 }
             }
@@ -1613,14 +1617,8 @@ void loop() {
               }
           }
           
-          // Skip Deep Sleep while a live rider session is active after handlebar zero —
-          // otherwise breadboard IMU tests (few pulses) blank the OLED via sleepOn().
-          if (imuOk() && hasValidUsername && steeringZeroDoneForTag == idTag && idTag.length() > 0) {
-            lastPulseTime = millis();
-            if (debugEnabled) {
-              Serial.println("DEBUG: Deep Sleep postponed (active IMU rider session).");
-            }
-          } else if (digitalRead(SENSOR_PIN) == HIGH) {
+          // Deep Sleep is pulse-timeout based only (classic). OLED stays on until sleepOn().
+          if (digitalRead(SENSOR_PIN) == HIGH) {
             if (debugEnabled) {
               Serial.println("DEBUG: Pin is HIGH. Switching to deep sleep mode.");
             }
@@ -1782,7 +1780,7 @@ void connectToWiFi() {
                 Serial.println("DEBUG: Config fetched successfully after WiFi connection");
             }
         } else if (debugEnabled) {
-            Serial.println("DEBUG: Config fetch failed after WiFi connection, will retry later");
+            if (debugEnabled) { Serial.println("DEBUG: Config fetch failed after WiFi connection, will retry later"); }
         }
 
         if (debugEnabled) {
@@ -1886,6 +1884,8 @@ void connectToWiFi() {
                     display_Data();
                 } else if (username.length() > 0 && username != "NULL") {
                     display_IdTag_Name(username.c_str(), idTagFromRFID, true);
+                    delay(2000);
+                    maybeConfirmSteeringZero();
                 } else {
                     // HTTP 404 - error message was already shown in getUserIdFromTag(), don't overwrite it
                 }
@@ -2029,10 +2029,10 @@ void runTestModeTick(bool allowUplink, bool accumulateDistance) {
             lastServerErrorTime = 0;
             apiKeyErrorActive = false;
         } else if (debugEnabled) {
-            Serial.printf("DEBUG: Test uplink failed, code=%d\n", responseCode);
+            if (debugEnabled) { Serial.printf("DEBUG: Test uplink failed, code=%d\n", responseCode); }
         }
     } else if (debugEnabled) {
-        Serial.println("DEBUG: Test mode local tick (no uplink)");
+        if (debugEnabled) { Serial.println("DEBUG: Test mode local tick (no uplink)"); }
     }
 #ifdef ENABLE_OLED
     display_Data();
@@ -2158,11 +2158,11 @@ int sendDataToServer(float currentSpeed_kmh, float distanceInInterval_mm, int pu
       Serial.println(response);
     }
   } else if (debugEnabled) {
-    Serial.printf("HTTP Code: %d\n", httpCode);
+    if (debugEnabled) { Serial.printf("HTTP Code: %d\n", httpCode); }
     if (httpCode > 0) {
-      Serial.println(http.getString());
+      if (debugEnabled) { Serial.println(http.getString()); }
     } else {
-      Serial.printf("HTTP error: %s\n", http.errorToString(httpCode).c_str());
+      if (debugEnabled) { Serial.printf("HTTP error: %s\n", http.errorToString(httpCode).c_str()); }
     }
   }
 
@@ -2472,31 +2472,31 @@ String getUserIdFromTag(String& tagId) {
  * @note Side effects: Writes to Serial output
  */
 void displayNVSConfig() {
-    Serial.println("\n--- NVS configuration data ---");
-    Serial.printf("WiFi SSID: %s\n", preferences.getString("wifi_ssid", "").c_str());
-    Serial.printf("WiFi password: %s\n", preferences.getString("wifi_password", "").c_str());
-    Serial.printf("Device name: %s\n", (preferences.getString("deviceName", "") + deviceIdSuffix).c_str());
-    Serial.printf("ID Tag: %s\n", preferences.getString("idTag", "").c_str());
-    Serial.printf("Wheel size: %.1f mm\n", preferences.getFloat("wheel_size", 2075.0));
-    Serial.printf("Paedagogischer bonus: %.2f\n", preferences.getFloat("ped_bonus", 0.0f));
-    Serial.printf("Server URL: %s\n", preferences.getString("serverUrl", "").c_str());
-    Serial.printf("API Key: %s\n", preferences.getString("apiKey", "").c_str());
-    Serial.printf("Send interval: %d s\n", preferences.getUInt("sendInterval", 30));
-    Serial.printf("LED enabled: %s\n", preferences.getBool("ledEnabled", true) ? "Yes" : "No");
-    Serial.printf("Debug mode: %s\n", preferences.getBool("debugEnabled", false) ? "Yes" : "No");
+    if (debugEnabled) { Serial.println("\n--- NVS configuration data ---"); }
+    if (debugEnabled) { Serial.printf("WiFi SSID: %s\n", preferences.getString("wifi_ssid", "").c_str()); }
+    if (debugEnabled) { Serial.printf("WiFi password: %s\n", preferences.getString("wifi_password", "").c_str()); }
+    if (debugEnabled) { Serial.printf("Device name: %s\n", (preferences.getString("deviceName", "") + deviceIdSuffix).c_str()); }
+    if (debugEnabled) { Serial.printf("ID Tag: %s\n", preferences.getString("idTag", "").c_str()); }
+    if (debugEnabled) { Serial.printf("Wheel size: %.1f mm\n", preferences.getFloat("wheel_size", 2075.0)); }
+    if (debugEnabled) { Serial.printf("Paedagogischer bonus: %.2f\n", preferences.getFloat("ped_bonus", 0.0f)); }
+    if (debugEnabled) { Serial.printf("Server URL: %s\n", preferences.getString("serverUrl", "").c_str()); }
+    if (debugEnabled) { Serial.printf("API Key: %s\n", preferences.getString("apiKey", "").c_str()); }
+    if (debugEnabled) { Serial.printf("Send interval: %d s\n", preferences.getUInt("sendInterval", 30)); }
+    if (debugEnabled) { Serial.printf("LED enabled: %s\n", preferences.getBool("ledEnabled", true) ? "Yes" : "No"); }
+    if (debugEnabled) { Serial.printf("Debug mode: %s\n", preferences.getBool("debugEnabled", false) ? "Yes" : "No"); }
     // NVS key max length is 15 characters, so use shorter key
-    Serial.printf("Deep-Sleep-Zeit: %lu s\n", preferences.getUInt("deep_sleep", 300));
-    Serial.printf("Test mode: %s\n", preferences.getBool("testModeEnabled", false) ? "Yes" : "No");
-    Serial.printf("  Test distance: %.2f km\n", preferences.getFloat("testDistance", 0.01));
-    Serial.printf("  Test interval: %d s\n", preferences.getUInt("testInterval", 5));
+    if (debugEnabled) { Serial.printf("Deep-Sleep-Zeit: %lu s\n", preferences.getUInt("deep_sleep", 300)); }
+    if (debugEnabled) { Serial.printf("Test mode: %s\n", preferences.getBool("testModeEnabled", false) ? "Yes" : "No"); }
+    if (debugEnabled) { Serial.printf("  Test distance: %.2f km\n", preferences.getFloat("testDistance", 0.01)); }
+    if (debugEnabled) { Serial.printf("  Test interval: %d s\n", preferences.getUInt("testInterval", 5)); }
     // Config-WLAN-Passwort (nicht im Klartext aus Sicherheitsgründen)
     String apPassword = preferences.getString("ap_passwd", "");
     if (apPassword.length() > 0) {
-        Serial.printf("Config-WLAN-Passwort: *** (gesetzt, %d Zeichen)\n", apPassword.length());
+        if (debugEnabled) { Serial.printf("Config-WLAN-Passwort: *** (gesetzt, %d Zeichen)\n", apPassword.length()); }
     } else {
-        Serial.printf("Config-WLAN-Passwort: (Standard)\n");
+        if (debugEnabled) { Serial.printf("Config-WLAN-Passwort: (Standard)\n"); }
     }
-    Serial.println("------------------------------\n");
+    if (debugEnabled) { Serial.println("------------------------------\n"); }
 }
 
 
@@ -2552,7 +2552,7 @@ void getPreferences() {
         deviceName = String(DEFAULT_DEVICE_NAME);
         // Write default device name to NVS so it's available on next startup
         if (!preferences.putString("deviceName", deviceName)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'deviceName' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'deviceName' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.print("DEBUG: Using build flag DEFAULT_DEVICE_NAME as fallback and saving to NVS: ");
@@ -2570,7 +2570,7 @@ void getPreferences() {
         // If found in legacy key, migrate to new key
         if (defaultIdTag.length() > 0) {
             if (!preferences.putString("default_id_tag", defaultIdTag)) {
-                Serial.print("ERROR: getPreferences() - Failed to write parameter 'default_id_tag' to NVS\n");
+                if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'default_id_tag' to NVS\n"); }
             }
         }
     }
@@ -2580,7 +2580,7 @@ void getPreferences() {
         defaultIdTag = String(DEFAULT_ID_TAG);
         // Write default ID tag to NVS so it's available on next startup
         if (!preferences.putString("default_id_tag", defaultIdTag)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'default_id_tag' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'default_id_tag' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.print("DEBUG: Using build flag DEFAULT_ID_TAG as fallback and saving to NVS: ");
@@ -2609,7 +2609,7 @@ void getPreferences() {
     if (sendInterval_sec == 0) {
         sendInterval_sec = 30;
         if (!preferences.putUInt("sendInterval", sendInterval_sec)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'sendInterval' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'sendInterval' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.print("DEBUG: Using default sendInterval (30 seconds) and saving to NVS: ");
@@ -2645,7 +2645,7 @@ void getPreferences() {
         serverUrl = String(DEFAULT_SERVER_URL);
         // Write default server URL to NVS so it's available on next startup
         if (!preferences.putString("serverUrl", serverUrl)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'serverUrl' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'serverUrl' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.print("DEBUG: Using build flag DEFAULT_SERVER_URL as fallback and saving to NVS: ");
@@ -2659,7 +2659,7 @@ void getPreferences() {
         apiKey = String(DEFAULT_API_KEY);
         // Write default API key to NVS so it's available on next startup
         if (!preferences.putString("apiKey", apiKey)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'apiKey' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'apiKey' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.print("DEBUG: Using build flag DEFAULT_API_KEY as fallback and saving to NVS: ");
@@ -2703,7 +2703,7 @@ void getPreferences() {
     // This ensures the value is always in NVS, even if it was never set before
     if (!preferences.isKey("testDistance")) {
         if (!preferences.putFloat("testDistance", testDistance)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'testDistance' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'testDistance' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.printf("DEBUG: Initialized testDistance in NVS: %.2f km\n", testDistance);
@@ -2713,7 +2713,7 @@ void getPreferences() {
     // Same for testInterval_sec
     if (!preferences.isKey("testInterval")) {
         if (!preferences.putUInt("testInterval", testInterval_sec)) {
-            Serial.print("ERROR: getPreferences() - Failed to write parameter 'testInterval' to NVS\n");
+            if (debugEnabled) { Serial.print("ERROR: getPreferences() - Failed to write parameter 'testInterval' to NVS\n"); }
         }
         if (debugEnabled) {
             Serial.printf("DEBUG: Initialized testInterval in NVS: %u s\n", testInterval_sec);
@@ -3113,32 +3113,7 @@ void display_SteeringZeroHint() {
     oledDrawCenteredLine(display, "Lenker gerade", 16);
     oledDrawCenteredLine(display, "halten", 32);
     oledDrawCenteredLine(display, "dann treten", 48);
-    // Live chevrons so the rider can straighten before pedaling (optional).
-    if (oledSteeringChevronsEnabled && imuOk()) {
-        const float deg = imuSteeringDeg();
-        const float mag = fabsf(deg);
-        int level = 0;
-        if (mag >= 15.0f) {
-            level = 3;
-        } else if (mag >= 6.0f) {
-            level = 2;
-        } else if (mag >= 1.5f) {
-            level = 1;
-        }
-        if (level > 0) {
-            // Display L/R mirrored vs sensor yaw (same as drawCyclingScreen).
-            static const char* kLeft[] = {"", "<", "<<", "<<<"};
-            static const char* kRight[] = {"", ">", ">>", ">>>"};
-            if (deg < 0.0f) {
-                const char* r = kRight[level];
-                display.drawStr(128 - display.getStrWidth(r), 62, r);
-            } else {
-                display.drawStr(0, 62, kLeft[level]);
-            }
-        } else {
-            oledDrawCenteredLine(display, "OK", 62);
-        }
-    }
+    oledDrawCenteredLine(display, "OK", 62);
     display.sendBuffer();
 }
 

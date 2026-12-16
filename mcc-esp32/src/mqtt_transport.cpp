@@ -8,11 +8,12 @@
 #include <WiFi.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include <math.h>
 
 String distanceUplinkTransport = "http";
 String velosDownlinkTransport = "http";
 bool gameRealtimeEnabled = false;
-bool oledSteeringChevronsEnabled = true;
+bool oledSteeringChevronsEnabled = false; // OLED angle chevrons removed (perf); flag ignored for draw
 String mqttBrokerHost = "";
 uint16_t mqttBrokerPort = 1883;
 String mqttUsername = "";
@@ -29,7 +30,11 @@ static uint32_t mqttBootId = 0;
 static WiFiClient mqttWifiClient;
 static PubSubClient mqttClient(mqttWifiClient);
 static unsigned long lastMotionPublishMs = 0;
-static const unsigned long MOTION_INTERVAL_MS = 200;
+// Live motion: ~25 Hz while moving; idle heartbeat slower (QoS 0 / non-retained publish).
+static const unsigned long MOTION_INTERVAL_MS = 40;
+static const unsigned long MOTION_IDLE_INTERVAL_MS = 250;
+static const float MOTION_IDLE_SPEED_MPS = 0.05f;
+static const float MOTION_IDLE_STEER_DEG = 2.0f;
 
 extern bool debugEnabled;
 
@@ -82,7 +87,7 @@ void loadMqttSettingsFromNvs() {
   distanceUplinkTransport = preferences.getString("dist_uplink", "http");
   velosDownlinkTransport = preferences.getString("velos_down", "http");
   gameRealtimeEnabled = preferences.getBool("game_rt", false);
-  oledSteeringChevronsEnabled = preferences.getBool("oled_chev", true);
+  oledSteeringChevronsEnabled = preferences.getBool("oled_chev", false);
   mqttBrokerHost = preferences.getString("mqtt_host", "");
   mqttBrokerPort = (uint16_t)preferences.getUInt("mqtt_port", 1883);
   mqttUsername = preferences.getString("mqtt_user", "");
@@ -285,17 +290,20 @@ void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled
   if (mqttTopicMotion.length() == 0) {
     return;
   }
+  float speedMps = speedKmh / 3.6f;
+  if (speedMps < 0.0f) {
+    speedMps = 0.0f;
+  }
+  const bool idle = (speedMps < MOTION_IDLE_SPEED_MPS)
+      && (fabsf(steeringDeg) < MOTION_IDLE_STEER_DEG);
+  const unsigned long intervalMs = idle ? MOTION_IDLE_INTERVAL_MS : MOTION_INTERVAL_MS;
   unsigned long now = millis();
-  if (now - lastMotionPublishMs < MOTION_INTERVAL_MS) {
+  if (now - lastMotionPublishMs < intervalMs) {
     return;
   }
   lastMotionPublishMs = now;
   if (!mqttEnsureConnected()) {
     return;
-  }
-  float speedMps = speedKmh / 3.6f;
-  if (speedMps < 0.0f) {
-    speedMps = 0.0f;
   }
   mqttMotionSeq++;
   StaticJsonDocument<256> doc;
@@ -308,6 +316,7 @@ void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled
   doc["steering_deg"] = steeringDeg;
   String payload;
   serializeJson(doc, payload);
+  // PubSubClient 3-arg publish: QoS 0, retained=false — low broker load for multi-box.
   bool ok = mqttClient.publish(mqttTopicMotion.c_str(), payload.c_str(), false);
   if (debugEnabled) {
     Serial.printf(

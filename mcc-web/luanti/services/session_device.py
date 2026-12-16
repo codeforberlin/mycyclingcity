@@ -152,6 +152,16 @@ def bound_device_names_by_session_ids(
     session_ids: list | set,
 ) -> dict[str, str]:
     """Map str(session.pk) -> display label for active bindings (admin card batch)."""
+    return {
+        key: meta["name"]
+        for key, meta in bound_device_meta_by_session_ids(session_ids).items()
+    }
+
+
+def bound_device_meta_by_session_ids(
+    session_ids: list | set,
+) -> dict[str, dict[str, Any]]:
+    """Map str(session.pk) -> {name, id} for active bindings (admin card batch)."""
     ids = [sid for sid in session_ids if sid is not None]
     if not ids:
         return {}
@@ -163,7 +173,7 @@ def bound_device_names_by_session_ids(
         .select_related("device")
         .order_by("luanti_session_id", "-created_at")
     )
-    out: dict[str, str] = {}
+    out: dict[str, dict[str, Any]] = {}
     for binding in rows:
         key = str(binding.luanti_session_id)
         if key in out:
@@ -172,7 +182,7 @@ def bound_device_names_by_session_ids(
             continue
         device = binding.device
         label = (device.display_name or device.name or "").strip() or device.name
-        out[key] = label
+        out[key] = {"name": label, "id": device.pk}
     return out
 
 

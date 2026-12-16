@@ -316,6 +316,7 @@ def start_session(
     wallet_group=None,
     teleport_to_spawn: bool = False,
     allow_fly: bool | None = None,
+    motion_player_drive: bool = False,
     spawn_region=None,
     spawn_region_id: int | str | None = None,
 ) -> LuantiSession:
@@ -355,6 +356,7 @@ def start_session(
         wallet_group=wallet_group,
         teleport_to_spawn=do_teleport,
         allow_fly=do_allow_fly,
+        motion_player_drive=bool(motion_player_drive),
         spawn_region=resolved_region,
     )
     from luanti.services.presence import clear_waiting
@@ -916,6 +918,7 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
         "spawn": spawn_payload,
         "mcc_box_name": box["mcc_box_name"],
         "mcc_box_id": box["mcc_box_id"],
+        "motion_player_drive": bool(session.motion_player_drive),
     }
 
 

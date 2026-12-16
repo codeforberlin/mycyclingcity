@@ -64,6 +64,7 @@ def test_motion_tick_from_binding():
     assert tick["game_session_id"] == str(session.pk)
     assert tick["drive_enabled"] is True
     assert tick["player_login"] == "velo1"
+    assert tick["server_ts_ms"] == envelope["server_ts_ms"]
 
 
 @pytest.mark.django_db

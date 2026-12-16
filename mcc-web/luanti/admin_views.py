@@ -1192,11 +1192,13 @@ def luanti_sessions(request):
                     wallet_group=wallet_group,
                     teleport_to_spawn=bool(request.POST.get("teleport_to_spawn")),
                     allow_fly=bool(request.POST.get("allow_fly")),
+                    motion_player_drive=bool(request.POST.get("motion_player_drive")),
                     spawn_region_id=(request.POST.get("spawn_region_id") or "").strip()
                     or None,
                 )
                 from luanti.services.session_device import (
                     bind_device_to_luanti_session,
+                    motion_devices_for_account_top,
                     resolve_device_for_freigabe,
                 )
 
@@ -1205,6 +1207,20 @@ def luanti_sessions(request):
                     account,
                     allowed_top_group_ids=operator_session_top_ids(request.user),
                 )
+                # Fahrrad ohne Box-Auswahl: einzige TOP-Box automatisch zuweisen.
+                if device is None and bool(session.motion_player_drive):
+                    candidates = motion_devices_for_account_top(
+                        account,
+                        allowed_top_group_ids=operator_session_top_ids(request.user),
+                    )
+                    if len(candidates) == 1:
+                        device = resolve_device_for_freigabe(
+                            str(candidates[0]["id"]),
+                            account,
+                            allowed_top_group_ids=operator_session_top_ids(
+                                request.user
+                            ),
+                        )
                 bind_device_to_luanti_session(session, device)
                 from luanti.services.session_device import bound_device_payload_for_session
 
@@ -1218,6 +1234,7 @@ def luanti_sessions(request):
                         "session_id": str(session.session_id),
                         "mcc_box_name": box["mcc_box_name"],
                         "mcc_box_id": box["mcc_box_id"],
+                        "motion_player_drive": bool(session.motion_player_drive),
                     }
                 )
                 if device:
@@ -1340,6 +1357,67 @@ def luanti_sessions(request):
                         request,
                         _("Bridge offline — Modus ohne Live-Inventar gewechselt."),
                     )
+            elif action == "set_motion_player_drive" and session_id:
+                session = get_object_or_404(LuantiSession, pk=session_id)
+                if not account_in_operator_session_scope(request.user, session.account):
+                    raise SessionError("group_out_of_scope")
+                if session.status not in LuantiSession.OPEN_STATUSES:
+                    raise SessionError("not_active")
+                session.motion_player_drive = bool(request.POST.get("motion_player_drive"))
+                session.save(update_fields=["motion_player_drive"])
+                LuantiEventConsumer.push_to_all_sync(
+                    {
+                        "type": "SET_MOTION_PLAYER_DRIVE",
+                        "player": session.login_name,
+                        "motion_player_drive": bool(session.motion_player_drive),
+                        "session_id": str(session.session_id),
+                    }
+                )
+                messages.success(
+                    request,
+                    _("Fahrrad-Steuerung %(state)s.")
+                    % {
+                        "state": _("an") if session.motion_player_drive else _("aus"),
+                    },
+                )
+            elif action == "set_mcc_device" and session_id:
+                session = get_object_or_404(LuantiSession, pk=session_id)
+                if not account_in_operator_session_scope(request.user, session.account):
+                    raise SessionError("group_out_of_scope")
+                if session.status not in LuantiSession.OPEN_STATUSES:
+                    raise SessionError("not_active")
+                from luanti.services.session_device import (
+                    bind_device_to_luanti_session,
+                    bound_device_payload_for_session,
+                    resolve_device_for_freigabe,
+                )
+
+                device = resolve_device_for_freigabe(
+                    request.POST.get("mcc_device_id") or "",
+                    session.account,
+                    allowed_top_group_ids=operator_session_top_ids(request.user),
+                )
+                bind_device_to_luanti_session(session, device)
+                box = bound_device_payload_for_session(session)
+                LuantiEventConsumer.push_to_all_sync(
+                    {
+                        "type": "SESSION_STARTED",
+                        "player": session.login_name,
+                        "mode": session.mode,
+                        "session_id": str(session.session_id),
+                        "mcc_box_name": box["mcc_box_name"],
+                        "mcc_box_id": box["mcc_box_id"],
+                        "motion_player_drive": bool(session.motion_player_drive),
+                    }
+                )
+                if device:
+                    messages.success(
+                        request,
+                        _("MCC-Box %(box)s zugewiesen.")
+                        % {"box": device.display_name or device.name},
+                    )
+                else:
+                    messages.success(request, _("MCC-Box-Zuweisung entfernt."))
             elif action == "set_allow_fly" and session_id:
                 session = get_object_or_404(LuantiSession, pk=session_id)
                 if not account_in_operator_session_scope(request.user, session.account):
@@ -1420,11 +1498,11 @@ def luanti_sessions(request):
     cfg = LuantiIntegrationConfig.get_config()
     now = timezone.now()
     from luanti.services.session_device import (
-        bound_device_names_by_session_ids,
+        bound_device_meta_by_session_ids,
         motion_devices_for_account_top,
     )
 
-    bound_box_by_session = bound_device_names_by_session_ids(
+    bound_box_by_session = bound_device_meta_by_session_ids(
         [s.session_id for s in active]
     )
     session_cards = []
@@ -1434,13 +1512,16 @@ def luanti_sessions(request):
         remaining_sec = None
         remaining_label = None
         bound_device_name = ""
+        bound_device_id = None
         if session:
             if session.status == LuantiSession.STATUS_PAUSED and session.remaining_seconds is not None:
                 remaining_sec = max(0, int(session.remaining_seconds))
             elif session.ends_at:
                 remaining_sec = max(0, int((session.ends_at - now).total_seconds()))
             remaining_label = _format_remaining_seconds(remaining_sec)
-            bound_device_name = bound_box_by_session.get(str(session.session_id), "")
+            box_meta = bound_box_by_session.get(str(session.session_id)) or {}
+            bound_device_name = box_meta.get("name") or ""
+            bound_device_id = box_meta.get("id")
         session_cards.append(
             {
                 "account": account,
@@ -1455,6 +1536,7 @@ def luanti_sessions(request):
                     allowed_top_group_ids=allowed_tops,
                 ),
                 "bound_device_name": bound_device_name,
+                "bound_device_id": bound_device_id,
                 "resolved": wallet_payload(account, session=session),
                 "duration": _account_duration_meta(account),
                 "remaining_seconds": remaining_sec,

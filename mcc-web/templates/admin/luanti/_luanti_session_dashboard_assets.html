@@ -456,13 +456,31 @@
     var unlimited = form.querySelector('[name="session_unlimited"]');
     var spawn = form.querySelector('[name="teleport_to_spawn"]');
     var region = form.querySelector('[name="spawn_region_id"]');
+    var allowFly = form.querySelector('[name="allow_fly"]');
+    var motionDrive = form.querySelector('[name="motion_player_drive"]');
+    var mccDevice = form.querySelector('[name="mcc_device_id"]');
+    var mode = form.querySelector('[name="mode"]');
     return {
       wallet_group: wallet ? wallet.value : '',
       duration_minutes: duration ? duration.value : '',
       session_unlimited: !!(unlimited && unlimited.checked),
       teleport_to_spawn: !!(spawn && spawn.checked),
       spawn_region_id: region ? region.value : '',
+      allow_fly: !!(allowFly && allowFly.checked),
+      motion_player_drive: !!(motionDrive && motionDrive.checked),
+      mcc_device_id: mccDevice ? mccDevice.value : '',
+      mode: mode ? mode.value : '',
     };
+  }
+
+  function applySelectValue(select, value) {
+    if (!select || value == null) return;
+    var match = Array.prototype.find.call(select.options, function (o) {
+      return o.value === String(value);
+    });
+    if (match || value === '') {
+      select.value = String(value);
+    }
   }
 
   function applyDraft(form, draft) {
@@ -472,14 +490,11 @@
     var unlimited = form.querySelector('[name="session_unlimited"]');
     var spawn = form.querySelector('[name="teleport_to_spawn"]');
     var region = form.querySelector('[name="spawn_region_id"]');
-    if (wallet && draft.wallet_group != null) {
-      var opt = Array.prototype.find.call(wallet.options, function (o) {
-        return o.value === String(draft.wallet_group);
-      });
-      if (opt || draft.wallet_group === '') {
-        wallet.value = String(draft.wallet_group);
-      }
-    }
+    var allowFly = form.querySelector('[name="allow_fly"]');
+    var motionDrive = form.querySelector('[name="motion_player_drive"]');
+    var mccDevice = form.querySelector('[name="mcc_device_id"]');
+    var mode = form.querySelector('[name="mode"]');
+    applySelectValue(wallet, draft.wallet_group);
     if (unlimited) {
       unlimited.checked = !!draft.session_unlimited;
       if (duration) {
@@ -492,13 +507,16 @@
     if (spawn) {
       spawn.checked = !!draft.teleport_to_spawn;
     }
-    if (region && draft.spawn_region_id != null) {
-      var ropt = Array.prototype.find.call(region.options, function (o) {
-        return o.value === String(draft.spawn_region_id);
-      });
-      if (ropt || draft.spawn_region_id === '') {
-        region.value = String(draft.spawn_region_id);
-      }
+    applySelectValue(region, draft.spawn_region_id);
+    if (allowFly && draft.allow_fly != null) {
+      allowFly.checked = !!draft.allow_fly;
+    }
+    if (motionDrive && draft.motion_player_drive != null) {
+      motionDrive.checked = !!draft.motion_player_drive;
+    }
+    applySelectValue(mccDevice, draft.mcc_device_id);
+    if (mode && draft.mode) {
+      mode.value = String(draft.mode);
     }
     updateWalletPreview(form);
   }
@@ -535,7 +553,11 @@
         updateWalletPreview(form);
       }
 
-      form.querySelectorAll('[name="wallet_group"], [name="duration_minutes"], [name="session_unlimited"], [name="teleport_to_spawn"], [name="spawn_region_id"]').forEach(function (el) {
+      form.querySelectorAll(
+        '[name="wallet_group"], [name="duration_minutes"], [name="session_unlimited"], ' +
+        '[name="teleport_to_spawn"], [name="spawn_region_id"], [name="allow_fly"], ' +
+        '[name="motion_player_drive"], [name="mcc_device_id"], [name="mode"]'
+      ).forEach(function (el) {
         el.addEventListener('change', persist);
         el.addEventListener('input', persist);
       });

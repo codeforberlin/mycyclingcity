@@ -971,7 +971,37 @@ local function apply_bridge_commands(commands)
                         .. " mode="
                         .. tostring(cmd.mode or "?")
                 )
+                -- Apply box/steering HUD immediately (join poll can lag a second).
+                update_mcc_box_hud(pname, cmd.mcc_box_name)
+                if motion_arena and motion_arena.set_motion_player_drive then
+                    local drive_on = cmd.motion_player_drive == true
+                        or cmd.motion_player_drive == "true"
+                        or cmd.motion_player_drive == 1
+                    motion_arena.set_motion_player_drive(pname, drive_on)
+                    if drive_on and motion_arena.ensure_steering_hud then
+                        motion_arena.ensure_steering_hud(pname, 0)
+                    end
+                end
                 request_session_join(pname, { granted_chat = true })
+            elseif t == "SET_MOTION_PLAYER_DRIVE" and cmd.player then
+                local pname = tostring(cmd.player)
+                if motion_arena and motion_arena.set_motion_player_drive then
+                    local drive_on = cmd.motion_player_drive == true
+                        or cmd.motion_player_drive == "true"
+                        or cmd.motion_player_drive == 1
+                    motion_arena.set_motion_player_drive(pname, drive_on)
+                    if drive_on and motion_arena.ensure_steering_hud then
+                        motion_arena.ensure_steering_hud(pname, 0)
+                    elseif not drive_on and motion_arena.clear_steering_hud then
+                        -- Keep box HUD; only drop angle line when drive is off and no box.
+                        -- (Box assignment re-creates steering via update_mcc_box_hud.)
+                    end
+                    core.chat_send_player(
+                        pname,
+                        drive_on and "Fahrrad-Steuerung an / Bike drive on"
+                            or "Fahrrad-Steuerung aus / Bike drive off"
+                    )
+                end
             elseif t == "SET_MODE" and cmd.player then
                 local pname = tostring(cmd.player)
                 local player = core.get_player_by_name(pname)
@@ -1891,6 +1921,9 @@ apply_join_result = function(name, join)
             return
         end
         clear_mcc_box_hud(name)
+        if motion_arena and motion_arena.clear_motion_player_drive then
+            motion_arena.clear_motion_player_drive(name)
+        end
         lock_waiting_player(player, name)
         storage:set_string("paused_" .. name, "")
         clear_player_inventories(player)
@@ -1975,6 +2008,19 @@ apply_join_result = function(name, join)
     update_mcc_box_hud(name, box_name)
     if box_name ~= "" then
         core.chat_send_player(name, "MCC-Box: " .. box_name)
+    end
+    if motion_arena and motion_arena.set_motion_player_drive then
+        local drive_on = join.motion_player_drive == true
+            or join.motion_player_drive == "true"
+            or join.motion_player_drive == 1
+        motion_arena.set_motion_player_drive(name, drive_on)
+        if drive_on then
+            core.chat_send_player(name, "Fahrrad-Steuerung aktiv / Bike drive enabled")
+            -- Steering HUD even if box name missing (ticks may arrive later).
+            if motion_arena.ensure_steering_hud then
+                motion_arena.ensure_steering_hud(name, 0)
+            end
+        end
     end
     if type(join.spawn) == "table" and join.spawn.x ~= nil then
         local label = "Region"
@@ -2387,6 +2433,9 @@ core.register_on_leaveplayer(function(player)
     join_resync_after[name] = nil
     waiting_intro_sent[name] = nil
     clear_mcc_box_hud(name)
+    if motion_arena and motion_arena.clear_motion_player_drive then
+        motion_arena.clear_motion_player_drive(name)
+    end
     clear_stored_session_id(name)
     if region_outline and region_outline.clear_player then
         region_outline.clear_player(name)
@@ -2623,5 +2672,118 @@ core.register_chatcommand("mccsell", {
 })
 
 ws_queue.start_globalstep(apply_bridge_commands)
+
+-- ESP/MQTT player-drive moves via add_velocity only; player_api walk/stand is WASD-only.
+-- Force walk while driving on foot. Do NOT let default globalstep flip stand↔walk every
+-- tick (that restarts the mesh animation → twitch). Use model default anim speed (30).
+core.register_on_mods_loaded(function()
+    if not player_api or type(player_api.globalstep) ~= "function" then
+        return
+    end
+    if not motion_arena or not motion_arena.is_motion_player_drive then
+        return
+    end
+
+    local old_globalstep = player_api.globalstep
+    local drive_anim_active = {} -- player_name -> true while local anim suspended for drive
+    local none = { x = 0, y = 0 }
+
+    local function model_anim_speed(player)
+        local data = player_api.get_animation and player_api.get_animation(player)
+        local model_name = data and data.model
+        local model = model_name and player_api.registered_models and player_api.registered_models[model_name]
+        return (model and model.animation_speed) or 30
+    end
+
+    local function restore_local_animation(player)
+        if not player or not player.set_local_animation then
+            return
+        end
+        local data = player_api.get_animation and player_api.get_animation(player)
+        local model_name = data and data.model
+        local model = model_name and player_api.registered_models and player_api.registered_models[model_name]
+        if not model or not model.animations then
+            return
+        end
+        local a = model.animations
+        player:set_local_animation(
+            a.stand,
+            a.walk,
+            a.mine,
+            a.walk_mine,
+            model.animation_speed or 30
+        )
+    end
+
+    local function suspend_local_animation(player)
+        if player and player.set_local_animation then
+            player:set_local_animation(none, none, none, none, 1)
+        end
+    end
+
+    local function want_drive_walk(player, name)
+        if not motion_arena.is_motion_player_drive(name) then
+            return false
+        end
+        if player_api.player_attached and player_api.player_attached[name] then
+            return false
+        end
+        local speed_eps = 0.04
+        if motion_arena.get_drive_speed_stop_eps then
+            speed_eps = motion_arena.get_drive_speed_stop_eps()
+        end
+        if motion_arena.get_player_drive_speed(name) <= speed_eps then
+            return false
+        end
+        local mode = "walk"
+        if motion_arena.get_player_drive_mode then
+            mode = motion_arena.get_player_drive_mode(name) or "walk"
+        end
+        return mode == "walk"
+    end
+
+    function player_api.globalstep(dtime)
+        -- Mark ESP walkers as attached for one step so default logic skips stand/walk.
+        local skipped = {}
+        for _, player in ipairs(core.get_connected_players()) do
+            local name = player:get_player_name()
+            if want_drive_walk(player, name) and not (player_api.player_attached and player_api.player_attached[name]) then
+                player_api.player_attached[name] = true
+                skipped[name] = player
+            end
+        end
+
+        old_globalstep(dtime)
+
+        for name, player in pairs(skipped) do
+            player_api.player_attached[name] = false
+            local anim_speed = model_anim_speed(player) -- fixed 30 for character.b3d; no per-tick restart
+            if not drive_anim_active[name] then
+                suspend_local_animation(player)
+            end
+            if player_api.set_animation then
+                player_api.set_animation(player, "walk", anim_speed)
+            end
+            if not drive_anim_active[name] then
+                -- walk has no override_local; keep local WASD mapping suspended.
+                suspend_local_animation(player)
+            end
+            drive_anim_active[name] = true
+        end
+
+        for name, _ in pairs(drive_anim_active) do
+            if not skipped[name] then
+                drive_anim_active[name] = nil
+                local player = core.get_player_by_name(name)
+                if player then
+                    if player_api.set_animation then
+                        player_api.set_animation(player, "stand")
+                    end
+                    restore_local_animation(player)
+                end
+            end
+        end
+    end
+end)
 
 dofile(modpath .. "/api/http_note.lua")

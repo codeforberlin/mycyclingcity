@@ -183,6 +183,34 @@
                   {% trans "Flug freigeben" %}
                 </label>
               </form>
+              <form method="post" class="lt-check" style="margin-top:0.35rem;"
+                    title="{% trans 'Figur/Fahrzeug aus MCC-Box Motion bewegen (Vorwärts + Lenken).' %}">
+                {% csrf_token %}
+                {% if selected_top_id %}<input type="hidden" name="top" value="{{ selected_top_id }}">{% endif %}
+                <input type="hidden" name="session_id" value="{{ s.session_id }}">
+                <input type="hidden" name="action" value="set_motion_player_drive">
+                <label>
+                  <input type="checkbox" name="motion_player_drive" value="1"
+                         {% if s.motion_player_drive %}checked{% endif %}
+                         onchange="this.form.submit();">
+                  {% trans "Fahrrad-Steuerung" %}
+                </label>
+              </form>
+              <form method="post" style="margin-top:0.45rem;display:flex;flex-wrap:wrap;gap:0.35rem;align-items:center;"
+                    title="{% trans 'IoT-Box für Lenker/Motion dieser Session zuweisen' %}">
+                {% csrf_token %}
+                {% if selected_top_id %}<input type="hidden" name="top" value="{{ selected_top_id }}">{% endif %}
+                <input type="hidden" name="session_id" value="{{ s.session_id }}">
+                <input type="hidden" name="action" value="set_mcc_device">
+                <label for="mcc-live-{{ a.pk }}" class="lt-sub" style="margin:0;">{% trans "MCC-Box" %}</label>
+                <select id="mcc-live-{{ a.pk }}" name="mcc_device_id" class="lt-start-select"
+                        onchange="this.form.submit();">
+                  <option value="">— {% trans "Keine Box" %}</option>
+                  {% for d in row.mcc_devices %}
+                  <option value="{{ d.id }}"{% if row.bound_device_id == d.id %} selected{% endif %}>{{ d.label }}</option>
+                  {% endfor %}
+                </select>
+              </form>
             </div>
             {% endif %}
             <form method="post">
@@ -272,6 +300,11 @@
                        {% if a.allow_fly %}checked{% endif %}
                        {% if not row.is_waiting %} disabled{% endif %}>
                 {% trans "Flug" %}
+              </label>
+              <label class="lt-check" title="{% trans 'Figur/Fahrzeug aus MCC-Box Motion bewegen (Vorwärts + Lenken).' %}">
+                <input type="checkbox" name="motion_player_drive" value="1"
+                       {% if not row.is_waiting %} disabled{% endif %}>
+                {% trans "Fahrrad" %}
               </label>
               {% if spawn_regions %}
               <label for="region-{{ a.pk }}" class="lt-sub" style="margin:0;">{% trans "Region" %}</label>

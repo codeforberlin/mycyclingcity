@@ -49,6 +49,18 @@ def test_join_payload_includes_server_op_privs(db):
     assert payload["ok"] is True
     assert "server" in payload["privs"]
     assert "kick" in payload["privs"]
+    assert payload.get("motion_player_drive") is False
+
+
+@pytest.mark.django_db
+def test_join_payload_motion_player_drive(db):
+    acc = LuantiAccount.objects.create(
+        login_name="DriveJoin", id_tag="DriveJoin", server_op=False
+    )
+    start_session(account=acc, mode="play", duration=10, motion_player_drive=True)
+    payload = join_payload(acc.login_name)
+    assert payload["ok"] is True
+    assert payload["motion_player_drive"] is True
 
 
 @pytest.mark.django_db

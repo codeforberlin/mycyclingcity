@@ -44,16 +44,34 @@ bool imuBegin(int sdaPin, int sclPin) {
   // 100 kHz: SSD1306 + BMI270 on one bus is more reliable than 400 kHz.
   Wire.begin(sdaPin, sclPin);
   Wire.setClock(100000);
+  delay(20);
 
-  // Primary 0x68, alternate 0x69 (SDO).
-  if (gImu.beginI2C(BMI2_I2C_PRIM_ADDR) != BMI2_OK) {
-    if (gImu.beginI2C(BMI2_I2C_SEC_ADDR) != BMI2_OK) {
-      Serial.println("WARN: BMI270 not found on I2C (0x68/0x69)");
-      return false;
+  // Primary 0x68, alternate 0x69 (SDO). Retry once — OLED/U8G2 can leave the bus noisy.
+  extern bool debugEnabled;
+  bool found = false;
+  for (int attempt = 0; attempt < 2 && !found; attempt++) {
+    if (attempt > 0) {
+      delay(30);
+      Wire.begin(sdaPin, sclPin);
+      Wire.setClock(100000);
     }
-    Serial.println("DEBUG: BMI270 ok at 0x69");
-  } else {
-    Serial.println("DEBUG: BMI270 ok at 0x68");
+    if (gImu.beginI2C(BMI2_I2C_PRIM_ADDR) == BMI2_OK) {
+      found = true;
+      if (debugEnabled) {
+        Serial.println("DEBUG: BMI270 ok at 0x68");
+      }
+    } else if (gImu.beginI2C(BMI2_I2C_SEC_ADDR) == BMI2_OK) {
+      found = true;
+      if (debugEnabled) {
+        Serial.println("DEBUG: BMI270 ok at 0x69");
+      }
+    }
+  }
+  if (!found) {
+    if (debugEnabled) {
+      Serial.println("WARN: BMI270 not found on I2C (0x68/0x69)");
+    }
+    return false;
   }
 
   gOk = true;
@@ -65,6 +83,8 @@ void imuUpdate(float dtSec) {
     return;
   }
   float dt = clampf(dtSec, kMinDt, kMaxDt);
+  // U8G2 may bump the bus clock; keep BMI270 at 100 kHz before each read.
+  Wire.setClock(100000);
   if (gImu.getSensorData() != BMI2_OK) {
     return;
   }

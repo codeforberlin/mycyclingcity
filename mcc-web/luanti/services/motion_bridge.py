@@ -138,6 +138,13 @@ def build_motion_tick(
     dt = envelope.get("dt")
     if dt is not None:
         extra["dt"] = float(dt)
+    if envelope.get("server_ts_ms") is not None:
+        extra["server_ts_ms"] = int(envelope["server_ts_ms"])
+    if envelope.get("device_ts_ms") is not None:
+        try:
+            extra["device_ts_ms"] = int(envelope["device_ts_ms"])
+        except (TypeError, ValueError):
+            pass
     return motion_tick_command(
         device_id=str(envelope.get("device_id") or ""),
         speed_mps=speed,

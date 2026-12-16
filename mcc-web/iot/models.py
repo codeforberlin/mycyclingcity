@@ -224,6 +224,7 @@ class DeviceConfiguration(models.Model):
             "Standard (aus): richtige Seitenzuordnung für die übliche Montage."
         ),
     )
+    # Legacy Admin flag; ESP no longer draws OLED steering chevrons (perf).
     oled_steering_chevrons_enabled = models.BooleanField(
         default=True,
         verbose_name=_("OLED Lenk-Pfeile"),
