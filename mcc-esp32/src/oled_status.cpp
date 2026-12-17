@@ -5,6 +5,7 @@
 #include "oled_status.h"
 
 #include "configserver.h"
+#include "i2c_bus.h"
 #include "imu_bmi270.h"
 #include "mqtt_transport.h"
 #include "velos.h"
@@ -203,7 +204,11 @@ void drawCyclingScreen(U8G2& display, const OledStatusSnapshot& s) {
   }
   oledDrawTruncatedLeft(display, velosLine, 60, 126);
 
-  display.sendBuffer();
+  if (i2cBusLock(pdMS_TO_TICKS(40))) {
+    i2cBusSetClock(100000);
+    display.sendBuffer();
+    i2cBusUnlock();
+  }
 }
 
 void drawUserIntroScreen(
@@ -232,6 +237,10 @@ void drawUserIntroScreen(
     oledDrawTruncatedCentered(display, secondaryLine, 36, 126);
   }
 
-  display.sendBuffer();
+  if (i2cBusLock(pdMS_TO_TICKS(40))) {
+    i2cBusSetClock(100000);
+    display.sendBuffer();
+    i2cBusUnlock();
+  }
 }
 #endif

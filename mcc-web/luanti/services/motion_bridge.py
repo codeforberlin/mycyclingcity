@@ -18,7 +18,7 @@ logger = get_logger("luanti")
 
 
 def _max_hz() -> float:
-    return max(1.0, float(getattr(settings, "LUANTI_MOTION_MAX_HZ", 15) or 15))
+    return max(1.0, float(getattr(settings, "LUANTI_MOTION_MAX_HZ", 40) or 40))
 
 
 def _stale_ms() -> int:

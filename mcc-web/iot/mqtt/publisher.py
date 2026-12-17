@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any
 
-import paho.mqtt.publish as mqtt_publish
+import paho.mqtt.client as mqtt
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 
@@ -15,7 +16,9 @@ from iot.mqtt.topics import distance_ack_topic, velos_topic
 
 logger = get_logger("mqtt_publish")
 
-_client: Any | None = None
+_client: mqtt.Client | None = None
+_client_lock = threading.Lock()
+_connected = False
 
 
 def _broker_kwargs() -> dict:
@@ -29,6 +32,61 @@ def _broker_kwargs() -> dict:
     return {"hostname": host, "port": port, "auth": auth}
 
 
+def _on_connect(client: mqtt.Client, userdata: Any, flags: Any, rc: int, properties: Any = None) -> None:
+    global _connected
+    _connected = rc == 0
+    if rc != 0:
+        logger.warning("[mqtt_publish] persistent client connect rc=%s", rc)
+
+
+def _on_disconnect(client: mqtt.Client, userdata: Any, rc: int, properties: Any = None) -> None:
+    global _connected
+    _connected = False
+
+
+def _get_persistent_client() -> mqtt.Client | None:
+    """Lazy singleton MQTT client (avoids paho single() TCP handshake per ping)."""
+    global _client, _connected
+    with _client_lock:
+        if _client is not None:
+            return _client
+        try:
+            kw = _broker_kwargs()
+            client = mqtt.Client(
+                callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+                client_id="mcc-web-publish",
+            )
+        except (TypeError, AttributeError):
+            # paho-mqtt 1.x
+            client = mqtt.Client(client_id="mcc-web-publish")
+            kw = _broker_kwargs()
+        auth = kw.get("auth") or {}
+        if auth.get("username"):
+            client.username_pw_set(auth["username"], auth.get("password") or "")
+        client.on_connect = _on_connect
+        client.on_disconnect = _on_disconnect
+        try:
+            client.connect(kw["hostname"], int(kw["port"]), keepalive=60)
+            client.loop_start()
+            _client = client
+            _connected = True
+            logger.info(
+                "[mqtt_publish] persistent client connected host=%s port=%s",
+                kw["hostname"],
+                kw["port"],
+            )
+            return _client
+        except Exception as exc:
+            logger.warning("[mqtt_publish] persistent client connect failed: %s", exc)
+            try:
+                client.loop_stop()
+            except Exception:
+                pass
+            _client = None
+            _connected = False
+            return None
+
+
 def publish_json(
     topic: str,
     payload: dict[str, Any],
@@ -36,10 +94,23 @@ def publish_json(
     retain: bool = False,
     qos: int = 1,
 ) -> None:
+    body = json.dumps(payload, cls=DjangoJSONEncoder)
+    client = _get_persistent_client()
+    if client is not None:
+        try:
+            info = client.publish(topic, payload=body, qos=int(qos), retain=retain)
+            if info.rc != mqtt.MQTT_ERR_SUCCESS:
+                logger.warning("[mqtt_publish] publish rc=%s topic=%s", info.rc, topic)
+            return
+        except Exception as exc:
+            logger.warning("[mqtt_publish] persistent publish failed topic=%s: %s", topic, exc)
+            # Fall through to single() once.
     try:
+        import paho.mqtt.publish as mqtt_publish
+
         mqtt_publish.single(
             topic,
-            payload=json.dumps(payload, cls=DjangoJSONEncoder),
+            payload=body,
             qos=int(qos),
             retain=retain,
             **_broker_kwargs(),

@@ -9,10 +9,12 @@ from django.urls import reverse
 
 from iot.models import Device, DeviceConfiguration
 from iot.mqtt.latency_store import (
+    estimate_one_way_ms,
     get_rtt_summary,
     host_traffic_light,
     record_pong_result,
     rtt_traffic_light,
+    steer_traffic_light,
     store_rtt_summary,
     summarize_ms,
     wait_pong_result,
@@ -34,10 +36,14 @@ def test_latency_topics_and_subscriptions(settings):
 
 
 def test_rtt_traffic_lights():
+    # Ampel bewertet geschätzte eine Richtung (RTT/2).
+    assert estimate_one_way_ms(131) == 65.5
+    assert steer_traffic_light(65.5) == "green"
     assert rtt_traffic_light(None) == "na"
-    assert rtt_traffic_light(50) == "green"
-    assert rtt_traffic_light(100) == "yellow"
-    assert rtt_traffic_light(200) == "red"
+    assert rtt_traffic_light(50) == "green"  # ≈25 ms one-way
+    assert rtt_traffic_light(100) == "green"  # ≈50 ms one-way
+    assert rtt_traffic_light(180) == "yellow"  # ≈90 ms one-way
+    assert rtt_traffic_light(320) == "red"  # ≈160 ms one-way
     assert host_traffic_light(10) == "green"
     assert host_traffic_light(40) == "yellow"
     assert host_traffic_light(60) == "red"
@@ -51,9 +57,11 @@ def test_summarize_and_store_rtt(settings):
     assert summary["p50_ms"] is not None
     stored = store_rtt_summary("boxlat", [10.0, 20.0, 30.0])
     assert stored["light"] in ("green", "yellow", "red")
+    assert stored["one_way_p95_ms"] == estimate_one_way_ms(stored["p95_ms"])
     loaded = get_rtt_summary("boxlat")
     assert loaded is not None
     assert loaded["count"] == 3
+    assert loaded.get("one_way_p95_ms") is not None
 
 
 def test_pong_wait_roundtrip(settings):

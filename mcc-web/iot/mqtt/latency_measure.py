@@ -39,8 +39,16 @@ def measure_device_rtt(
     """Publish latency/ping series; collect pongs via mqtt_ingest → Redis."""
     samples: list[float] = []
     missed = 0
+    # Warm persistent publisher once so RTT samples exclude TCP connect.
+    publish_json(
+        latency_ping_topic(device_name),
+        {"probe_id": "warmup", "t0_ms": 0},
+        qos=0,
+    )
+    time.sleep(0.05)
     for _ in range(max(1, int(n))):
         probe_id = uuid.uuid4().hex[:16]
+        # Stamp t0 immediately before publish (persistent client → low skew).
         t0_ms = int(time.time() * 1000)
         publish_json(
             latency_ping_topic(device_name),

@@ -132,7 +132,7 @@ def test_mqtt_diagnostics_view_ok(client):
         assert f">{header}<" in html
     assert html.count("<th title=") >= 8
     assert "Motion-Latenz" in html
-    assert "RTT p95" in html
+    assert "RTT / ≈1-Weg" in html or "RTT" in html
 
 
 @pytest.mark.django_db

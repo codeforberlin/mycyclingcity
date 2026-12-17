@@ -783,7 +783,8 @@ MCC_LUANTI_WS_CMD_QUEUE_DIR = config(
     'MCC_LUANTI_WS_CMD_QUEUE_DIR',
     default=str(DATA_DIR / 'tmp' / 'luanti-ws-queue'),
 )
-LUANTI_MOTION_MAX_HZ = config('LUANTI_MOTION_MAX_HZ', default=30, cast=int)
+# Match ESP steer publish (~25–40 Hz); HUD feels laggy if bridge caps lower.
+LUANTI_MOTION_MAX_HZ = config('LUANTI_MOTION_MAX_HZ', default=40, cast=int)
 LUANTI_MOTION_STALE_MS = config('LUANTI_MOTION_STALE_MS', default=800, cast=int)
 MCC_LUANTI_HTTP_SHARED_SECRET = config('MCC_LUANTI_HTTP_SHARED_SECRET', default='SECRET')
 MCC_LUANTI_ALLOWED_SERVER_IDS = config('MCC_LUANTI_ALLOWED_SERVER_IDS', default='', cast=Csv())

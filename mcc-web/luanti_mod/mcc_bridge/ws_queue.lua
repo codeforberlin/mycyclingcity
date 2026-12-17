@@ -66,7 +66,8 @@ function M.poll(apply_fn)
 end
 
 function M.start_globalstep(apply_bridge_commands)
-    local interval = tonumber(core.settings:get("mcc_bridge.ws_queue_interval")) or 0.05
+    -- ~40 Hz default so steering HUD tracks ESP motion without 50 ms steps.
+    local interval = tonumber(core.settings:get("mcc_bridge.ws_queue_interval")) or 0.025
     local acc = 0
     core.register_globalstep(function(dtime)
         acc = acc + (tonumber(dtime) or 0)

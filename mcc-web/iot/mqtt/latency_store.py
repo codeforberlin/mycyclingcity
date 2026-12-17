@@ -61,15 +61,33 @@ def summarize_ms(samples: list[float]) -> dict[str, Any]:
     }
 
 
-def rtt_traffic_light(p95_ms: float | None) -> str:
-    """Site WLAN / ESP RTT feasibility for Luanti steering."""
-    if p95_ms is None:
+def estimate_one_way_ms(rtt_ms: float | None) -> float | None:
+    """Rough one-hop estimate from full ping/pong RTT (RTT/2)."""
+    if rtt_ms is None:
+        return None
+    return round(float(rtt_ms) / 2.0, 1)
+
+
+def steer_traffic_light(one_way_p95_ms: float | None) -> str:
+    """
+    Ampel for steering feel at the venue, based on estimated one-way latency.
+    Thresholds: green < 80 ms, yellow < 150 ms, red ≥ 150 ms (one direction).
+    """
+    if one_way_p95_ms is None:
         return "na"
-    if p95_ms < 80:
+    if one_way_p95_ms < 80:
         return "green"
-    if p95_ms < 150:
+    if one_way_p95_ms < 150:
         return "yellow"
     return "red"
+
+
+def rtt_traffic_light(p95_ms: float | None) -> str:
+    """
+    Traffic light for a measured full RTT sample: evaluates RTT/2 (steering path).
+    Raw RTT remains displayed separately in Admin.
+    """
+    return steer_traffic_light(estimate_one_way_ms(p95_ms))
 
 
 def host_traffic_light(p95_ms: float | None) -> str:
@@ -132,10 +150,14 @@ def wait_pong_result(probe_id: str, *, timeout_s: float = 0.5) -> dict[str, Any]
 
 def store_rtt_summary(device_name: str, samples_ms: list[float]) -> dict[str, Any]:
     summary = summarize_ms(samples_ms)
+    one_way_p95 = estimate_one_way_ms(summary.get("p95_ms"))
+    one_way_p50 = estimate_one_way_ms(summary.get("p50_ms"))
     payload = {
         **summary,
         "samples_ms": [round(float(x), 1) for x in samples_ms[-50:]],
-        "light": rtt_traffic_light(summary.get("p95_ms")),
+        "one_way_p95_ms": one_way_p95,
+        "one_way_p50_ms": one_way_p50,
+        "light": steer_traffic_light(one_way_p95),
         "measured_at": time.time(),
     }
     try:

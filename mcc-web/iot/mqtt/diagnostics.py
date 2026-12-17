@@ -15,7 +15,12 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from iot.models import DeviceConfiguration
-from iot.mqtt.latency_store import get_pipeline_summary, get_rtt_summary
+from iot.mqtt.latency_store import (
+    estimate_one_way_ms,
+    get_pipeline_summary,
+    get_rtt_summary,
+    steer_traffic_light,
+)
 from iot.mqtt.status_store import (
     get_cached_broker_sys,
     get_device_distance_error,
@@ -343,6 +348,14 @@ def build_device_row(config: DeviceConfiguration, acl_text: str) -> dict[str, An
         age_sec = time.time() - float(distance["last_ok_at"])
     acl_entry = device_has_acl_entry(name, acl_text) if acl_text else None
 
+    rtt_p95 = (rtt or {}).get("p95_ms") if rtt else None
+    rtt_one_way = None
+    if rtt:
+        rtt_one_way = rtt.get("one_way_p95_ms")
+        if rtt_one_way is None:
+            rtt_one_way = estimate_one_way_ms(rtt_p95)
+    rtt_light = steer_traffic_light(rtt_one_way) if rtt else "na"
+
     return {
         "device_pk": device.pk,
         "device_name": name,
@@ -357,17 +370,19 @@ def build_device_row(config: DeviceConfiguration, acl_text: str) -> dict[str, An
         "motion_status": motion,
         "rtt": rtt,
         "pipeline": pipeline,
-        "rtt_light": (rtt or {}).get("light") or "na",
-        "rtt_p95": (rtt or {}).get("p95_ms"),
-        "rtt_p50": (rtt or {}).get("p50_ms"),
+        "rtt_p95": rtt_p95,
+        "rtt_p50": (rtt or {}).get("p50_ms") if rtt else None,
+        "rtt_one_way_p95": rtt_one_way,
+        "rtt_light": rtt_light,
         "host_light": (pipeline or {}).get("host_light") or "na",
         "host_p95": (pipeline or {}).get("host_total_p95_ms"),
         "luanti_light": (pipeline or {}).get("luanti_light") or "na",
         "luanti_p95": (pipeline or {}).get("luanti_rtt_p95_ms"),
         "rtt_title": str(
             _(
-                "MQTT-RTT ESP↔Server (on-demand). Grün p95 < 80 ms, gelb < 150 ms, rot ≥ 150 ms. "
-                "Maß für Standort/WLAN-Machbarkeit der Lenkung."
+                "Gemessen: MQTT-RTT hin und zurück (Ping→ESP→Pong). "
+                "Ampel und ≈-Wert = geschätzte eine Richtung (RTT/2) für Lenken: "
+                "grün < 80 ms, gelb < 150 ms, rot ≥ 150 ms."
             )
         ),
         "pipeline_title": str(

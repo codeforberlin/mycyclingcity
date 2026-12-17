@@ -23,6 +23,10 @@
 #include "mqtt_transport.h"
 #include "oled_status.h"
 #include "imu_bmi270.h"
+#include "i2c_bus.h"
+#include "shared_state.h"
+#include "ftms_client.h"
+#include "tacho_sensor.h"
 // getFirmwareVersion() is declared in device_management.h
 
 #ifdef ENABLE_OLED
@@ -417,6 +421,17 @@ void setup() {
     Serial.begin(115200); 
     delay(1000);
 
+    // Boot diagnose (heap / chip) — Phase-2 baseline for RAM + FTMS budgeting.
+    Serial.printf(
+        "MCC boot: chip=%s cores=%u freq=%uMHz flash=%uB free_heap=%u\n",
+        ESP.getChipModel(),
+        (unsigned)ESP.getChipCores(),
+        (unsigned)ESP.getCpuFreqMHz(),
+        (unsigned)ESP.getFlashChipSize(),
+        (unsigned)ESP.getFreeHeap());
+
+    sharedStateBegin();
+    ftmsClientBegin();
 
     if (debugEnabled) { Serial.printf("Setup: debugEnabled= %d\n", debugEnabled); }
 
@@ -608,8 +623,7 @@ void setup() {
       }
     }
 #elif defined(ENABLE_OLED)
-    Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
-    Wire.setClock(100000);
+    i2cBusBegin(OLED_SDA_PIN, OLED_SCL_PIN, 100000);
 #endif
 
     #ifdef ENABLE_OLED
@@ -633,6 +647,9 @@ void setup() {
         Serial.println("DEBUG: BMI270 retry after OLED begin failed");
       }
     }
+    if (imuOk()) {
+      imuTaskStart();
+    }
 #ifdef ENABLE_OLED
     // Always show IMU status briefly (debug_mode may be off — otherwise silent fail).
     {
@@ -645,7 +662,10 @@ void setup() {
         oledDrawCenteredLine(display, "FEHLER", 40);
         oledDrawCenteredLine(display, "Winkel=0", 56);
       }
-      display.sendBuffer();
+      if (i2cBusLock(pdMS_TO_TICKS(40))) {
+        display.sendBuffer();
+        i2cBusUnlock();
+      }
       delay(1500);
     }
 #endif
@@ -1272,18 +1292,15 @@ void loop() {
             lastPulseTime = currentTime; // Update the timestamp of the last pulse for Deep Sleep
             
             #ifdef ENABLE_OLED
-            display_Data();
+            // Dirty mark — OLED pacer below redraws at ~10–15 Hz (avoid I2C flood).
             #endif
 
-            // Let LED briefly blink on counted pulse
+            // Non-blocking pulse LED (do not delay mqttLoop / IMU).
             if (ledEnabled) {
-                //ledIsOn = true;
-                //ledOnTime = millis();
                 digitalWrite(LED_PIN, HIGH);
-                delay(50);
-                //ledIsOn = false;
-                digitalWrite(LED_PIN, LOW);
-                }
+                ledIsOn = true;
+                ledOnTime = millis();
+            }
             }
         } else {
             // Block pulse counting when errors are active
@@ -1338,49 +1355,73 @@ void loop() {
             }
         }
 
-        // BMI270 ~40 Hz on shared I2C with OLED (100 Hz starved the bus → imuOk/reads fail).
+        // Clear pulse LED without blocking the loop.
+        if (ledIsOn && (millis() - ledOnTime) >= 50) {
+            digitalWrite(LED_PIN, LOW);
+            ledIsOn = false;
+        }
+
+        // BMI270: FreeRTOS task @ ~200 Hz (Core 0). Loop only retries begin + mirrors speed.
         // Deep Sleep stays pulse-based only (IMU must not refresh lastPulseTime).
         {
-            static unsigned long lastImuMs = 0;
             const unsigned long imuNow = millis();
-            if (lastImuMs == 0 || (imuNow - lastImuMs) >= 25) {
-                float dt = 0.025f;
-                if (lastImuMs > 0) {
-                    dt = (imuNow - lastImuMs) / 1000.0f;
-                }
-                lastImuMs = imuNow;
-                imuUpdate(dt);
-            }
-            // Late recovery if boot-time probe failed (bus busy / power settle).
             static unsigned long lastImuRetryMs = 0;
             if (!imuOk() && (lastImuRetryMs == 0 || (imuNow - lastImuRetryMs) >= 10000)) {
                 lastImuRetryMs = imuNow;
-                imuBegin(OLED_SDA_PIN, OLED_SCL_PIN);
+                if (imuBegin(OLED_SDA_PIN, OLED_SCL_PIN)) {
+                    imuTaskStart();
+                }
             }
+            SharedTelemetry st = sharedStateRead();
+            st.speedKmh = currentSpeed_kmh;
+            if (ftmsClientActive()) {
+                const FtmsSample fs = ftmsClientLastSample();
+                st.ftmsActive = true;
+                st.ftmsSpeedKmh = fs.speedKmh;
+                st.speedKmh = fs.speedKmh;
+                oledPulseSource = PulseSource::Ftms;
+            } else {
+                st.ftmsActive = false;
+                oledPulseSource = PulseSource::Tacho;
+            }
+            st.updatedMs = imuNow;
+            sharedStateWrite(st);
+            ftmsClientLoop();
         }
 
 #ifdef ENABLE_OLED
-        // Keep SSD1306 awake until Deep Sleep (pulse timeout). Not angle-driven.
-        // display_Data() also runs maybeConfirmSteeringZero when username is ready.
+        // OLED pacer ~10–15 Hz dirty-check (was 3 s full redraw + per-pulse redraw).
         {
-            static unsigned long lastOledKeepaliveMs = 0;
+            static unsigned long lastOledMs = 0;
+            static float lastOledSpeed = -1.0f;
+            static float lastOledSteer = 999.0f;
             const unsigned long oledNow = millis();
-            if (oledNow - lastOledKeepaliveMs >= 3000) {
-                lastOledKeepaliveMs = oledNow;
+            const float steer = imuSteeringDeg();
+            const bool dirty = (fabsf(currentSpeed_kmh - lastOledSpeed) >= 0.15f)
+                || (fabsf(steer - lastOledSteer) >= 1.0f)
+                || (oledNow - lastOledMs >= 2000);
+            if ((hasValidUsername || testActive)
+                && dirty
+                && (oledNow - lastOledMs) >= 80) {
+                lastOledMs = oledNow;
+                lastOledSpeed = currentSpeed_kmh;
+                lastOledSteer = steer;
                 display.setPowerSave(0);
-                if (hasValidUsername || testActive) {
-                    display_Data();
-                } else {
-                    display.setPowerSave(0);
-                }
+                display_Data();
+            } else if (oledNow - lastOledMs >= 3000) {
+                lastOledMs = oledNow;
+                display.setPowerSave(0);
             }
         }
 #endif
 
-        // Live game motion MQTT (~25 Hz moving / idle heartbeat; gated in publish).
-        // Independent of distance uplink interval (sendInterval_sec).
+        // Live game motion MQTT (steer change-gated ~25–40 Hz / telemetry ~5–10 Hz).
         if (WiFi.status() == WL_CONNECTED && hasValidUsername) {
-            publishMotionTelemetry(currentSpeed_kmh, imuSteeringDeg(), debugEnabled);
+            publishMotionTelemetry(
+                currentSpeed_kmh,
+                imuSteeringDeg(),
+                debugEnabled,
+                imuSteerNorm());
         }
 
         // Periodic config fetch (even when Deep Sleep is disabled)
@@ -1733,10 +1774,14 @@ void connectToWiFi() {
         // Reset connection attempt counter on successful connection
         bool hadWifiError = (wifiConnectAttempts >= 3);
         wifiConnectAttempts = 0;
+        mqttApplyWifiPowerSave();
         if (debugEnabled) {
           Serial.println("\nDEBUG: Connected!");
           Serial.print("DEBUG: IP address: ");
           Serial.println(WiFi.localIP());
+          Serial.printf("DEBUG: free_heap=%u WiFi_sleep=%s\n",
+                        (unsigned)ESP.getFreeHeap(),
+                        gameRealtimeEnabled ? "off(game_rt)" : "policy");
         }
         
         // Update display if WiFi error was just resolved

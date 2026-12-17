@@ -32,9 +32,19 @@ bool mqttTransportWanted();
 bool mqttEnsureConnected();
 void mqttLoop();
 int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled);
-void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled);
+/**
+ * Publish live motion. Steer path ~25–40 Hz (change-gated); speed telemetry ~5–10 Hz.
+ * Optional steerNorm ∈ [-1,1] is published as steer_norm when finite.
+ */
+void publishMotionTelemetry(
+    float speedKmh,
+    float steeringDeg,
+    bool debugEnabled,
+    float steerNorm = NAN);
 bool distanceUplinkUsesMqtt();
 bool velosDownlinkUsesMqtt();
 bool mqttIsConnected();
+/** Disable WiFi modem sleep when game realtime needs low RTT. */
+void mqttApplyWifiPowerSave();
 
 #endif

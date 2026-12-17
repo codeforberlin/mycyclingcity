@@ -31,12 +31,19 @@ static uint32_t mqttBootId = 0;
 
 static WiFiClient mqttWifiClient;
 static PubSubClient mqttClient(mqttWifiClient);
-static unsigned long lastMotionPublishMs = 0;
-// Live motion: ~25 Hz while moving; idle heartbeat slower (QoS 0 / non-retained publish).
-static const unsigned long MOTION_INTERVAL_MS = 40;
+static unsigned long lastSteerPublishMs = 0;
+static unsigned long lastTelePublishMs = 0;
+static float lastPublishedSteerDeg = 0.0f;
+static float lastPublishedSpeedMps = -1.0f;
+// Steer: up to ~40 Hz change-gated; telemetry (speed) ~6–10 Hz; idle heartbeat slower.
+// Steer changes must publish even at speed≈0 (table / direction reverse without pedaling).
+static const unsigned long STEER_MIN_INTERVAL_MS = 25;
+static const unsigned long TELEMETRY_INTERVAL_MS = 120;
 static const unsigned long MOTION_IDLE_INTERVAL_MS = 250;
 static const float MOTION_IDLE_SPEED_MPS = 0.05f;
 static const float MOTION_IDLE_STEER_DEG = 2.0f;
+static const float STEER_CHANGE_DEG = 1.0f;
+static const float SPEED_CHANGE_MPS = 0.04f;
 // PubSubClient: do not publish from inside onMqttMessage — defer to mqttLoop.
 static bool latencyPongPending = false;
 static String latencyPongPayload = "";
@@ -291,6 +298,17 @@ void applyMqttConfigFromServer(JsonObject config) {
     }
     mqttReconnectAndSubscribe();
   }
+  mqttApplyWifiPowerSave();
+}
+
+void mqttApplyWifiPowerSave() {
+  if (WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  // Modem sleep adds 50–200 ms downlink jitter; disable for live Luanti steering.
+  if (gameRealtimeEnabled || mqttTransportWanted()) {
+    WiFi.setSleep(false);
+  }
 }
 
 bool mqttTransportWanted() {
@@ -333,6 +351,7 @@ bool mqttEnsureConnected() {
     return false;
   }
   mqttSubscribeDownlinkTopics();
+  mqttApplyWifiPowerSave();
   return true;
 }
 
@@ -363,12 +382,16 @@ int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled) {
   }
   doc["seq"] = mqttDistanceSeq;
   doc["boot_id"] = mqttBootId;
-  String payload;
-  serializeJson(doc, payload);
+  char payload[384];
+  const size_t n = serializeJson(doc, payload, sizeof(payload));
+  if (n == 0 || n >= sizeof(payload)) {
+    return -2;
+  }
 
+  // Non-blocking: do not wait for ACK here (mqttLoop handles downlink).
   bool published = mqttClient.publish(
       mqttTopicDistance.c_str(),
-      payload.c_str(),
+      payload,
       false);
   if (debugEnabled) {
     Serial.printf("DEBUG: MQTT publish distance topic=%s seq=%lu boot_id=%lu\n",
@@ -379,15 +402,15 @@ int publishDistanceMqtt(const String& jsonPayload, bool debugEnabled) {
   if (!published) {
     return -3;
   }
-  unsigned long start = millis();
-  while (millis() - start < 2000) {
-    mqttClient.loop();
-    delay(5);
-  }
+  mqttClient.loop();
   return 200;
 }
 
-void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled) {
+void publishMotionTelemetry(
+    float speedKmh,
+    float steeringDeg,
+    bool debugEnabled,
+    float steerNorm) {
   if (!gameRealtimeEnabled || gameSessionId.length() == 0) {
     return;
   }
@@ -400,28 +423,70 @@ void publishMotionTelemetry(float speedKmh, float steeringDeg, bool debugEnabled
   }
   const bool idle = (speedMps < MOTION_IDLE_SPEED_MPS)
       && (fabsf(steeringDeg) < MOTION_IDLE_STEER_DEG);
-  const unsigned long intervalMs = idle ? MOTION_IDLE_INTERVAL_MS : MOTION_INTERVAL_MS;
-  unsigned long now = millis();
-  if (now - lastMotionPublishMs < intervalMs) {
+  const unsigned long now = millis();
+  const bool steerChanged = fabsf(steeringDeg - lastPublishedSteerDeg) >= STEER_CHANGE_DEG;
+  const bool speedChanged = (lastPublishedSpeedMps < 0.0f)
+      || (fabsf(speedMps - lastPublishedSpeedMps) >= SPEED_CHANGE_MPS);
+
+  // Always publish on steer change (incl. through zero) — idle only slows speed heartbeat.
+  bool dueSteer = steerChanged && (now - lastSteerPublishMs) >= STEER_MIN_INTERVAL_MS;
+  bool dueTele = false;
+  if (idle) {
+    dueTele = (now - lastTelePublishMs) >= MOTION_IDLE_INTERVAL_MS;
+  } else {
+    dueTele = speedChanged && (now - lastTelePublishMs) >= TELEMETRY_INTERVAL_MS;
+    // Heartbeat while moving even if values are steady.
+    if (!dueSteer && !dueTele && (now - lastTelePublishMs) >= TELEMETRY_INTERVAL_MS) {
+      dueTele = true;
+    }
+  }
+  if (!dueSteer && !dueTele) {
     return;
   }
-  lastMotionPublishMs = now;
   if (!mqttEnsureConnected()) {
     return;
   }
   mqttMotionSeq++;
-  StaticJsonDocument<256> doc;
-  doc["schema_version"] = 1;
-  doc["device_id"] = mqttUsername;
-  doc["game_session_id"] = gameSessionId;
-  doc["seq"] = mqttMotionSeq;
-  doc["device_ts_ms"] = (uint64_t)now;
-  doc["speed_mps"] = speedMps;
-  doc["steering_deg"] = steeringDeg;
-  String payload;
-  serializeJson(doc, payload);
-  // PubSubClient 3-arg publish: QoS 0, retained=false — low broker load for multi-box.
-  bool ok = mqttClient.publish(mqttTopicMotion.c_str(), payload.c_str(), false);
+  lastSteerPublishMs = now;
+  lastTelePublishMs = now;
+  lastPublishedSteerDeg = steeringDeg;
+  lastPublishedSpeedMps = speedMps;
+
+  // Fixed buffer — avoid String / heap churn on the hot path.
+  char payload[256];
+  int n;
+  if (isfinite(steerNorm)) {
+    n = snprintf(
+        payload,
+        sizeof(payload),
+        "{\"schema_version\":1,\"device_id\":\"%s\",\"game_session_id\":\"%s\","
+        "\"seq\":%lu,\"device_ts_ms\":%lu,\"speed_mps\":%.4f,\"steering_deg\":%.2f,"
+        "\"steer_norm\":%.4f}",
+        mqttUsername.c_str(),
+        gameSessionId.c_str(),
+        (unsigned long)mqttMotionSeq,
+        (unsigned long)now,
+        speedMps,
+        steeringDeg,
+        steerNorm);
+  } else {
+    n = snprintf(
+        payload,
+        sizeof(payload),
+        "{\"schema_version\":1,\"device_id\":\"%s\",\"game_session_id\":\"%s\","
+        "\"seq\":%lu,\"device_ts_ms\":%lu,\"speed_mps\":%.4f,\"steering_deg\":%.2f}",
+        mqttUsername.c_str(),
+        gameSessionId.c_str(),
+        (unsigned long)mqttMotionSeq,
+        (unsigned long)now,
+        speedMps,
+        steeringDeg);
+  }
+  if (n <= 0 || n >= static_cast<int>(sizeof(payload))) {
+    return;
+  }
+  // PubSubClient 3-arg publish: QoS 0, retained=false.
+  bool ok = mqttClient.publish(mqttTopicMotion.c_str(), payload, false);
   if (debugEnabled) {
     Serial.printf(
         "DEBUG: MQTT motion %s speed=%.2f m/s steer=%.1f deg seq=%lu topic=%s\n",

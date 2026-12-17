@@ -671,7 +671,12 @@ local function resolve_connected_player_name(login)
 end
 
 local function steering_chevron_line(deg)
-    local mag = math.abs(tonumber(deg) or 0)
+    local raw = tonumber(deg) or 0
+    -- Snap near zero (matches firmware null hysteresis ~2°).
+    if math.abs(raw) < 2.0 then
+        raw = 0
+    end
+    local mag = math.abs(raw)
     local level = 0
     if mag >= 25 then
         level = 3
@@ -682,14 +687,14 @@ local function steering_chevron_line(deg)
     end
     local left = ({ "", "<", "<<", "<<<" })[level + 1]
     local right = ({ "", ">", ">>", ">>>" })[level + 1]
-    if (tonumber(deg) or 0) < 0 then
+    if raw < 0 then
         right = ""
-    elseif (tonumber(deg) or 0) > 0 then
+    elseif raw > 0 then
         left = ""
     else
         left, right = "", ""
     end
-    return string.format("%-3s  %5.0f°  %3s", left, tonumber(deg) or 0, right)
+    return string.format("%-3s  %5.0f°  %3s", left, raw, right)
 end
 
 local function update_steering_hud(player_name, steering_deg)
