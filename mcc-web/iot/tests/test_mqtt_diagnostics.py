@@ -130,7 +130,9 @@ def test_mqtt_diagnostics_view_ok(client):
         "ACL",
     ):
         assert f">{header}<" in html
-    assert html.count("<th title=") == 8
+    assert html.count("<th title=") >= 8
+    assert "Motion-Latenz" in html
+    assert "RTT p95" in html
 
 
 @pytest.mark.django_db

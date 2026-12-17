@@ -26,9 +26,17 @@ def motion_topic(device_name: str) -> str:
     return f"{topic_prefix()}/{device_name}/motion"
 
 
+def latency_ping_topic(device_name: str) -> str:
+    return f"{topic_prefix()}/{device_name}/latency/ping"
+
+
+def latency_pong_topic(device_name: str) -> str:
+    return f"{topic_prefix()}/{device_name}/latency/pong"
+
+
 def ingest_subscriptions() -> list[str]:
     p = topic_prefix()
-    return [f"{p}/+/distance", f"{p}/+/motion"]
+    return [f"{p}/+/distance", f"{p}/+/motion", f"{p}/+/latency/pong"]
 
 
 def device_from_distance_topic(topic: str) -> str | None:
@@ -36,4 +44,13 @@ def device_from_distance_topic(topic: str) -> str | None:
     if not topic.startswith(prefix) or not topic.endswith("/distance"):
         return None
     inner = topic[len(prefix) :]
+    return inner.split("/")[0] or None
+
+
+def device_from_latency_pong_topic(topic: str) -> str | None:
+    prefix = topic_prefix() + "/"
+    suffix = "/latency/pong"
+    if not topic.startswith(prefix) or not topic.endswith(suffix):
+        return None
+    inner = topic[len(prefix) : -len(suffix)]
     return inner.split("/")[0] or None

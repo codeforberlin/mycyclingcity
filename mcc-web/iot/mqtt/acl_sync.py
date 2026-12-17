@@ -111,8 +111,10 @@ def build_acl_text(entries: list[BrokerUserEntry]) -> str:
         lines.append(f"user {name}")
         lines.append(f"topic write {prefix}/{name}/distance")
         lines.append(f"topic write {prefix}/{name}/motion")
+        lines.append(f"topic write {prefix}/{name}/latency/pong")
         lines.append(f"topic read {prefix}/{name}/distance/ack")
         lines.append(f"topic read {prefix}/{name}/velos")
+        lines.append(f"topic read {prefix}/{name}/latency/ping")
         lines.append("")
     return "\n".join(lines)
 

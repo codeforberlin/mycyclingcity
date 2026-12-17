@@ -470,6 +470,8 @@ class DeviceConfiguration(models.Model):
             "mqtt_topic_distance_ack": f"{base}/distance/ack",
             "mqtt_topic_velos": f"{base}/velos",
             "mqtt_topic_motion": f"{base}/motion",
+            "mqtt_topic_latency_ping": f"{base}/latency/ping",
+            "mqtt_topic_latency_pong": f"{base}/latency/pong",
             "motion_schema_version": 2,
         }
         binding = DeviceGameRealtimeBinding.objects.filter(

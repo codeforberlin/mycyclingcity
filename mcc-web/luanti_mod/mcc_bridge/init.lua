@@ -256,6 +256,16 @@ mcc_bridge.report_arena_paths = function(lanes)
     })
 end
 
+mcc_bridge.report_motion_latency = function(cmd)
+    api_post("/api/luanti/motion-latency/", {
+        probe_id = tostring(cmd.probe_id or ""),
+        device_id = tostring(cmd.device_id or ""),
+        enqueue_ts_ms = tonumber(cmd.enqueue_ts_ms) or 0,
+        bridge_ts_ms = tonumber(cmd.bridge_ts_ms) or 0,
+        server_ts_ms = tonumber(cmd.server_ts_ms) or 0,
+    })
+end
+
 -- Players waiting for Admin session freigabe (poll join until granted).
 local waiting_poll = {} -- name -> true
 -- True from join until first apply_join_result (HTTP auth/join in flight).
@@ -1379,6 +1389,10 @@ local function apply_bridge_commands(commands)
                 mcc_bridge.cart_command(cmd)
             elseif t == "MOTION_TICK" then
                 motion_arena.handle_motion_tick(cmd)
+            elseif t == "MOTION_LATENCY_PROBE" then
+                if mcc_bridge.report_motion_latency then
+                    mcc_bridge.report_motion_latency(cmd)
+                end
             elseif t == "RACE_CONFIG" then
                 motion_arena.handle_race_config(cmd)
             elseif t == "MEASURE_CONFIG" then

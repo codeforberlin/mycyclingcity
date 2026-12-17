@@ -22,6 +22,8 @@ String mqttTopicDistance = "";
 String mqttTopicDistanceAck = "";
 String mqttTopicVelos = "";
 String mqttTopicMotion = "";
+String mqttTopicLatencyPing = "";
+String mqttTopicLatencyPong = "";
 String gameSessionId = "";
 uint32_t mqttDistanceSeq = 0;
 static uint32_t mqttMotionSeq = 0;
@@ -35,10 +37,46 @@ static const unsigned long MOTION_INTERVAL_MS = 40;
 static const unsigned long MOTION_IDLE_INTERVAL_MS = 250;
 static const float MOTION_IDLE_SPEED_MPS = 0.05f;
 static const float MOTION_IDLE_STEER_DEG = 2.0f;
+// PubSubClient: do not publish from inside onMqttMessage — defer to mqttLoop.
+static bool latencyPongPending = false;
+static String latencyPongPayload = "";
 
 extern bool debugEnabled;
 
+/** Derive latency topics from motion/distance base if NVS/config not yet filled. */
+static void ensureLatencyTopics() {
+  if (mqttTopicLatencyPing.length() > 0 && mqttTopicLatencyPong.length() > 0) {
+    return;
+  }
+  String base = "";
+  if (mqttTopicMotion.length() > 0) {
+    const int idx = mqttTopicMotion.lastIndexOf('/');
+    if (idx > 0) {
+      base = mqttTopicMotion.substring(0, idx);
+    }
+  }
+  if (base.length() == 0 && mqttTopicDistance.length() > 0) {
+    const int idx = mqttTopicDistance.lastIndexOf('/');
+    if (idx > 0) {
+      base = mqttTopicDistance.substring(0, idx);
+    }
+  }
+  if (base.length() == 0 && mqttUsername.length() > 0) {
+    base = String("mcc/device/") + mqttUsername;
+  }
+  if (base.length() == 0) {
+    return;
+  }
+  if (mqttTopicLatencyPing.length() == 0) {
+    mqttTopicLatencyPing = base + "/latency/ping";
+  }
+  if (mqttTopicLatencyPong.length() == 0) {
+    mqttTopicLatencyPong = base + "/latency/pong";
+  }
+}
+
 static void mqttSubscribeDownlinkTopics() {
+  ensureLatencyTopics();
   if (mqttTopicDistanceAck.length() > 0) {
     mqttClient.subscribe(mqttTopicDistanceAck.c_str(), 1);
     if (debugEnabled) {
@@ -50,6 +88,54 @@ static void mqttSubscribeDownlinkTopics() {
     if (debugEnabled) {
       Serial.printf("DEBUG: MQTT subscribe velos topic=%s\n", mqttTopicVelos.c_str());
     }
+  }
+  // On-demand Admin RTT probe (idle until server publishes ping).
+  if (mqttTopicLatencyPing.length() > 0) {
+    mqttClient.subscribe(mqttTopicLatencyPing.c_str(), 0);
+    if (debugEnabled) {
+      Serial.printf("DEBUG: MQTT subscribe latency ping topic=%s\n", mqttTopicLatencyPing.c_str());
+    }
+  }
+}
+
+static void queueLatencyPong(const String& message) {
+  ensureLatencyTopics();
+  if (mqttTopicLatencyPong.length() == 0) {
+    return;
+  }
+  StaticJsonDocument<192> doc;
+  DeserializationError err = deserializeJson(doc, message);
+  if (err) {
+    return;
+  }
+  const char* probeId = doc["probe_id"] | "";
+  if (probeId[0] == '\0') {
+    return;
+  }
+  // Echo t0_ms so the server can compute RTT = now - t0 (wall clock).
+  StaticJsonDocument<192> out;
+  out["probe_id"] = probeId;
+  out["t0_ms"] = doc["t0_ms"];
+  latencyPongPayload = "";
+  serializeJson(out, latencyPongPayload);
+  latencyPongPending = true;
+}
+
+static void flushLatencyPong() {
+  if (!latencyPongPending || latencyPongPayload.length() == 0) {
+    return;
+  }
+  ensureLatencyTopics();
+  if (mqttTopicLatencyPong.length() == 0 || !mqttClient.connected()) {
+    return;
+  }
+  const bool ok = mqttClient.publish(
+      mqttTopicLatencyPong.c_str(),
+      latencyPongPayload.c_str(),
+      false);
+  latencyPongPending = false;
+  if (debugEnabled) {
+    Serial.printf("DEBUG: MQTT latency pong %s\n", ok ? "sent" : "FAILED");
   }
 }
 
@@ -78,6 +164,8 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   }
   if (topicStr == mqttTopicDistanceAck || topicStr == mqttTopicVelos) {
     applyDisplayVelosFromResponse(message);
+  } else if (mqttTopicLatencyPing.length() > 0 && topicStr == mqttTopicLatencyPing) {
+    queueLatencyPong(message);
   }
 }
 
@@ -96,8 +184,11 @@ void loadMqttSettingsFromNvs() {
   mqttTopicDistanceAck = preferences.getString("mqtt_t_dack", "");
   mqttTopicVelos = preferences.getString("mqtt_t_velos", "");
   mqttTopicMotion = preferences.getString("mqtt_t_motion", "");
+  mqttTopicLatencyPing = preferences.getString("mqtt_t_lping", "");
+  mqttTopicLatencyPong = preferences.getString("mqtt_t_lpong", "");
   gameSessionId = preferences.getString("game_sess", "");
   preferences.end();
+  ensureLatencyTopics();
 }
 
 void applyMqttConfigFromServer(JsonObject config) {
@@ -112,6 +203,8 @@ void applyMqttConfigFromServer(JsonObject config) {
   const String prevAck = mqttTopicDistanceAck;
   const String prevVelos = mqttTopicVelos;
   const String prevMotion = mqttTopicMotion;
+  const String prevLPing = mqttTopicLatencyPing;
+  const String prevLPong = mqttTopicLatencyPong;
 
   Preferences preferences;
   preferences.begin("config", false);
@@ -164,6 +257,14 @@ void applyMqttConfigFromServer(JsonObject config) {
     mqttTopicMotion = config["mqtt_topic_motion"].as<String>();
     preferences.putString("mqtt_t_motion", mqttTopicMotion);
   }
+  if (config.containsKey("mqtt_topic_latency_ping")) {
+    mqttTopicLatencyPing = config["mqtt_topic_latency_ping"].as<String>();
+    preferences.putString("mqtt_t_lping", mqttTopicLatencyPing);
+  }
+  if (config.containsKey("mqtt_topic_latency_pong")) {
+    mqttTopicLatencyPong = config["mqtt_topic_latency_pong"].as<String>();
+    preferences.putString("mqtt_t_lpong", mqttTopicLatencyPong);
+  }
   if (config.containsKey("game_session_id")) {
     gameSessionId = config["game_session_id"].as<String>();
     preferences.putString("game_sess", gameSessionId);
@@ -181,7 +282,9 @@ void applyMqttConfigFromServer(JsonObject config) {
       || prevDist != mqttTopicDistance
       || prevAck != mqttTopicDistanceAck
       || prevVelos != mqttTopicVelos
-      || prevMotion != mqttTopicMotion;
+      || prevMotion != mqttTopicMotion
+      || prevLPing != mqttTopicLatencyPing
+      || prevLPong != mqttTopicLatencyPong;
   if (mqttChanged) {
     if (debugEnabled) {
       Serial.println("DEBUG: MQTT config changed, reconnecting");
@@ -236,6 +339,7 @@ bool mqttEnsureConnected() {
 void mqttLoop() {
   if (mqttClient.connected()) {
     mqttClient.loop();
+    flushLatencyPong();
   } else if (mqttTransportWanted()) {
     mqttEnsureConnected();
   }

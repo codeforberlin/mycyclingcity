@@ -126,6 +126,31 @@
     </div>
 
     <div class="card">
+        <h2>{% trans "Motion-Latenz (bei Bedarf)" %}</h2>
+        <p>
+            {% trans "Messung nur nach Klick — kein Dauerbetrieb. RTT = Standort/WLAN (ESP↔Server). Host/Luanti = Pipeline auf demselben Server (sollte sehr klein sein). Seiten-Refresh startet keine neue Messung." %}
+        </p>
+        <form method="post" style="display:inline-block; margin-right: 0.5rem;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="measure_rtt_all">
+            <button type="submit" class="button default">{% trans "ESP-RTT alle Geräte" %}</button>
+        </form>
+        <form method="post" style="display:inline-block; margin-right: 0.5rem;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="measure_pipeline_all">
+            <button type="submit" class="button default">{% trans "Pipeline alle Geräte" %}</button>
+        </form>
+        <form method="post" style="display:inline-block;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="measure_all">
+            <button type="submit" class="button default">{% trans "RTT + Pipeline alle" %}</button>
+        </form>
+        <p><small>
+            {% trans "Ampel RTT: grün p95 &lt; 80 ms, gelb &lt; 150 ms, rot ≥ 150 ms (Lenken am Standort). Box muss im Normalbetrieb sein (nicht Config-AP). Pipeline Host/Luanti braucht laufenden Luanti-Server." %}
+        </small></p>
+    </div>
+
+    <div class="card">
         <h2>{% trans "Geräte mit MQTT-Bezug" %}</h2>
         <table>
             <thead>
@@ -138,6 +163,9 @@
                     <th title="{% trans 'Letzter Ingest-Fehler. Wird nach einer späteren OK-Distanz ausgeblendet. transport_http = MQTT empfangen, obwohl Distanz-Uplink in der Konfiguration HTTP war.' %}">{% trans "Fehler" %}</th>
                     <th title="{% trans 'Letzter HTTP-Kontakt der Box: Heartbeat, Konfigurationsabruf (config/fetch) oder Config-Report. Unabhängig vom MQTT-Distanz-Uplink. Anzeige in lokaler Zeit.' %}">{% trans "HB HTTP" %}</th>
                     <th title="{% trans 'Ob in der Mosquitto-ACL ein Eintrag „user Gerätename“ existiert. Bei Abweichungen Broker-ACL oben synchronisieren.' %}">{% trans "ACL" %}</th>
+                    <th title="{% trans 'MQTT-RTT ESP↔Server (on-demand). Grün p95 < 80 ms, gelb < 150 ms, rot ≥ 150 ms.' %}">{% trans "RTT p95" %}</th>
+                    <th title="{% trans 'Host-Enqueue / Luanti-Probe p95 (on-demand, gleicher Server).' %}">{% trans "Host/Luanti" %}</th>
+                    <th title="{% trans 'On-Demand Latenzmessung für dieses Gerät.' %}">{% trans "Messen" %}</th>
                 </tr>
             </thead>
             <tbody>
@@ -159,9 +187,37 @@
                     <td title="{{ row.distance_error_title }}">{{ row.distance_error.reason|default:"—" }}</td>
                     <td title="{{ row.last_heartbeat_http_title }}">{{ row.last_heartbeat_http|default:"—" }}</td>
                     <td title="{{ row.acl_title }}">{% if row.acl_entry %}{% trans "ja" %}{% else %}{% trans "nein" %}{% endif %}</td>
+                    <td title="{{ row.rtt_title }}">
+                        {% if row.rtt %}
+                            <span class="light-{{ row.rtt_light }}">{{ row.rtt_light }}</span>
+                            {% if row.rtt_p95 != None %}
+                                {{ row.rtt_p95 }} ms
+                            {% else %}
+                                {% trans "keine Antwort" %}
+                                ({{ row.rtt.count|default:0 }})
+                            {% endif %}
+                        {% else %}—{% endif %}
+                    </td>
+                    <td title="{{ row.pipeline_title }}">
+                        {% if row.pipeline %}
+                            <span class="light-{{ row.host_light }}">H:{{ row.host_light }}</span>
+                            {% if row.host_p95 != None %}{{ row.host_p95 }}{% else %}—{% endif %}
+                            /
+                            <span class="light-{{ row.luanti_light }}">L:{{ row.luanti_light }}</span>
+                            {% if row.luanti_p95 != None %}{{ row.luanti_p95 }} ms{% else %}{% trans "kein ACK" %}{% endif %}
+                        {% else %}—{% endif %}
+                    </td>
+                    <td>
+                        <form method="post" style="display:inline;">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="measure_all">
+                            <input type="hidden" name="device_name" value="{{ row.device_name }}">
+                            <button type="submit" class="button">{% trans "RTT+Pipe" %}</button>
+                        </form>
+                    </td>
                 </tr>
                 {% empty %}
-                <tr><td colspan="8">{% trans "Keine Geräte mit MQTT-Konfiguration." %}</td></tr>
+                <tr><td colspan="11">{% trans "Keine Geräte mit MQTT-Konfiguration." %}</td></tr>
                 {% endfor %}
             </tbody>
         </table>

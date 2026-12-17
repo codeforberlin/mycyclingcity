@@ -29,12 +29,18 @@ def _broker_kwargs() -> dict:
     return {"hostname": host, "port": port, "auth": auth}
 
 
-def publish_json(topic: str, payload: dict[str, Any], *, retain: bool = False) -> None:
+def publish_json(
+    topic: str,
+    payload: dict[str, Any],
+    *,
+    retain: bool = False,
+    qos: int = 1,
+) -> None:
     try:
         mqtt_publish.single(
             topic,
             payload=json.dumps(payload, cls=DjangoJSONEncoder),
-            qos=1,
+            qos=int(qos),
             retain=retain,
             **_broker_kwargs(),
         )

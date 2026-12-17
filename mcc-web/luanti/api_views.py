@@ -565,6 +565,37 @@ def luanti_arena_state(request):
 
 @csrf_exempt
 @require_POST
+def luanti_motion_latency(request):
+    """mcc_bridge ACK for on-demand MOTION_LATENCY_PROBE (Admin diagnose)."""
+    data = _parse_json(request)
+    data, err = _auth_or_error(data)
+    if err:
+        return err
+    probe_id = str(data.get("probe_id") or "").strip()
+    if not probe_id:
+        return JsonResponse({"ok": False, "error": "missing_probe_id"}, status=400)
+    from iot.mqtt.latency_store import record_pipeline_ack
+
+    enqueue_ts_ms = data.get("enqueue_ts_ms")
+    try:
+        enqueue_ts_ms = int(enqueue_ts_ms) if enqueue_ts_ms is not None else None
+    except (TypeError, ValueError):
+        enqueue_ts_ms = None
+    record_pipeline_ack(
+        probe_id,
+        {
+            "probe_id": probe_id,
+            "device_id": str(data.get("device_id") or ""),
+            "enqueue_ts_ms": enqueue_ts_ms,
+            "bridge_ts_ms": data.get("bridge_ts_ms"),
+            "server_ts_ms": data.get("server_ts_ms"),
+        },
+    )
+    return JsonResponse({"ok": True})
+
+
+@csrf_exempt
+@require_POST
 def luanti_arena_lap(request):
     """Bridge reports a finish-line crossing for lap counting."""
     data = _parse_json(request)

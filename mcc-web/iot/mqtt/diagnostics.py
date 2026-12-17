@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from iot.models import DeviceConfiguration
+from iot.mqtt.latency_store import get_pipeline_summary, get_rtt_summary
 from iot.mqtt.status_store import (
     get_cached_broker_sys,
     get_device_distance_error,
@@ -327,6 +328,8 @@ def build_device_row(config: DeviceConfiguration, acl_text: str) -> dict[str, An
         if ok_at and err_at and float(ok_at) >= float(err_at):
             distance_err = None
     motion = get_device_motion_status(name)
+    rtt = get_rtt_summary(name)
+    pipeline = get_pipeline_summary(name)
 
     health = getattr(device, "health", None)
     last_hb = None
@@ -352,6 +355,27 @@ def build_device_row(config: DeviceConfiguration, acl_text: str) -> dict[str, An
         "distance_status": distance,
         "distance_error": distance_err,
         "motion_status": motion,
+        "rtt": rtt,
+        "pipeline": pipeline,
+        "rtt_light": (rtt or {}).get("light") or "na",
+        "rtt_p95": (rtt or {}).get("p95_ms"),
+        "rtt_p50": (rtt or {}).get("p50_ms"),
+        "host_light": (pipeline or {}).get("host_light") or "na",
+        "host_p95": (pipeline or {}).get("host_total_p95_ms"),
+        "luanti_light": (pipeline or {}).get("luanti_light") or "na",
+        "luanti_p95": (pipeline or {}).get("luanti_rtt_p95_ms"),
+        "rtt_title": str(
+            _(
+                "MQTT-RTT ESP↔Server (on-demand). Grün p95 < 80 ms, gelb < 150 ms, rot ≥ 150 ms. "
+                "Maß für Standort/WLAN-Machbarkeit der Lenkung."
+            )
+        ),
+        "pipeline_title": str(
+            _(
+                "Host-Pipeline inkl. Luanti-Probe (on-demand). "
+                "Enqueue und Luanti-Roundtrip auf demselben Server — sollte sehr klein sein."
+            )
+        ),
         "distance_light": light,
         "distance_light_title": distance_light_tooltip(
             light, threshold_sec=threshold_sec, age_sec=age_sec

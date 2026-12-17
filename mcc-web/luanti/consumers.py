@@ -117,7 +117,8 @@ class LuantiEventConsumer(AsyncJsonWebsocketConsumer):
         from luanti.services.ws_cmd_queue import append_command
 
         msg = message if isinstance(message, dict) else {"raw": message}
-        is_motion = msg.get("type") == "MOTION_TICK"
+        msg_type = msg.get("type")
+        is_motion = msg_type in ("MOTION_TICK", "MOTION_LATENCY_PROBE")
 
         # Low-latency path for motion: shared JSONL file polled by mcc_bridge (~20 Hz).
         # Non-motion stays on DB heartbeat (+ optional live WS) to avoid double dispatch.

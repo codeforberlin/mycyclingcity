@@ -21,6 +21,8 @@ extern String mqttTopicDistance;
 extern String mqttTopicDistanceAck;
 extern String mqttTopicVelos;
 extern String mqttTopicMotion;
+extern String mqttTopicLatencyPing;
+extern String mqttTopicLatencyPong;
 extern String gameSessionId;
 extern uint32_t mqttDistanceSeq;
 

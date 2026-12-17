@@ -15,13 +15,18 @@ from api.services.device_distance_update import (
 from config.logger_utils import get_logger
 from iot.models import Device, DeviceConfiguration, DeviceGameRealtimeBinding
 from iot.mqtt.publisher import publish_distance_ack, publish_json
+from iot.mqtt.latency_store import record_pong_result
 from iot.mqtt.status_store import (
     get_device_distance_status,
     record_distance_error,
     record_distance_ok,
     record_motion_ingest,
 )
-from iot.mqtt.topics import device_from_distance_topic, topic_prefix
+from iot.mqtt.topics import (
+    device_from_distance_topic,
+    device_from_latency_pong_topic,
+    topic_prefix,
+)
 
 logger = get_logger("mqtt_ingest")
 
@@ -40,6 +45,8 @@ class MqttIngestHandler:
             self._handle_distance(topic, payload)
         elif topic.endswith("/motion"):
             self._handle_motion(topic, payload)
+        elif topic.endswith("/latency/pong"):
+            self._handle_latency_pong(topic, payload)
         else:
             logger.debug("[mqtt_ingest] ignored topic %s", topic)
 
@@ -217,3 +224,33 @@ class MqttIngestHandler:
         self._redis.publish(channel, json.dumps(envelope))
         record_motion_ingest(device_name, session_id=session_id)
         logger.debug("[mqtt_ingest] motion device=%s session=%s", device_name, session_id)
+
+    def _handle_latency_pong(self, topic: str, payload: bytes) -> None:
+        device_name = device_from_latency_pong_topic(topic)
+        if not device_name:
+            return
+        try:
+            data = parse_json_payload(payload)
+        except json.JSONDecodeError:
+            return
+        probe_id = str(data.get("probe_id") or "").strip()
+        if not probe_id:
+            return
+        try:
+            t0_ms = int(data.get("t0_ms"))
+        except (TypeError, ValueError):
+            return
+        now_ms = int(time.time() * 1000)
+        rtt_ms = max(0.0, float(now_ms - t0_ms))
+        record_pong_result(
+            probe_id,
+            rtt_ms=rtt_ms,
+            device_name=device_name,
+            t0_ms=t0_ms,
+        )
+        logger.debug(
+            "[mqtt_ingest] latency pong device=%s probe=%s rtt_ms=%.1f",
+            device_name,
+            probe_id,
+            rtt_ms,
+        )
