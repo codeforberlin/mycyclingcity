@@ -43,9 +43,14 @@ from luanti.models import (
     LuantiPlanMaterializeTransaction,
     LuantiShopTransaction,
     LuantiStation,
+    LuantiVehicleTicketCost,
     LuantiWaitingPlayer,
 )
-from luanti.services.permissions import user_can_manage_luanti_game_mods
+from luanti.services.permissions import (
+    user_can_manage_luanti_game_mods,
+    user_can_manage_luanti_vehicle_tickets,
+)
+from luanti.services.vehicle_ticket_costs import push_vehicle_ticket_costs_to_luanti
 from luanti.services.inventory_admin import (
     format_inventory_table_html,
     inventory_item_count,
@@ -60,7 +65,43 @@ class LuantiIntegrationConfigAdmin(admin.ModelAdmin):
         "pk",
         "default_session_minutes",
         "session_end_warning_seconds",
+        "world_ticket_enabled",
+        "world_ticket_velos",
+        "world_ticket_max",
         "updated_at",
+    )
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": (
+                    "session_active_hint",
+                    "default_session_minutes",
+                    "session_add_minutes",
+                    "session_min_minutes",
+                    "session_max_minutes",
+                    "session_end_warning_seconds",
+                    "region_outline_enabled",
+                    "region_outline_enter_hint",
+                    "region_outline_view_distance",
+                    "websocket_listener_enabled",
+                ),
+            },
+        ),
+        (
+            _("MCC-Welt-Tickets"),
+            {
+                "fields": (
+                    "world_ticket_enabled",
+                    "world_ticket_velos",
+                    "world_ticket_max",
+                ),
+                "description": _(
+                    "Ticket-Items (Meta mcc_ticket) beim Session-Start. "
+                    "Bei auflösbarer Session-/Account-Wallet: Anzahl × Ticketpreis vom Guthaben."
+                ),
+            },
+        ),
     )
 
     def has_add_permission(self, request):
@@ -703,6 +744,93 @@ class LuantiPlanMaterializeTransactionAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+@admin.register(LuantiVehicleTicketCost)
+class LuantiVehicleTicketCostAdmin(admin.ModelAdmin):
+    list_display = (
+        "entity_name",
+        "display_name",
+        "ticket_cost",
+        "enabled",
+        "updated_at",
+    )
+    list_editable = ("ticket_cost", "enabled", "display_name")
+    list_filter = ("enabled",)
+    search_fields = ("entity_name", "display_name")
+    ordering = ("entity_name",)
+    actions = ("action_push_to_luanti", "action_seed_defaults")
+
+    def has_module_permission(self, request):
+        return user_can_manage_luanti_vehicle_tickets(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return user_can_manage_luanti_vehicle_tickets(request.user)
+
+    def has_change_permission(self, request, obj=None):
+        return user_can_manage_luanti_vehicle_tickets(request.user)
+
+    def has_add_permission(self, request):
+        return user_can_manage_luanti_vehicle_tickets(request.user)
+
+    def has_delete_permission(self, request, obj=None):
+        return user_can_manage_luanti_vehicle_tickets(request.user)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        ok, detail = push_vehicle_ticket_costs_to_luanti()
+        if ok:
+            messages.info(request, _("Ticketkosten an Luanti gesendet (%(d)s).") % {"d": detail})
+        else:
+            messages.warning(
+                request,
+                _("Gespeichert; Luanti-Push: %(d)s") % {"d": detail},
+            )
+
+    def changelist_view(self, request, extra_context=None):
+        response = super().changelist_view(request, extra_context=extra_context)
+        if request.method == "POST" and "_save" in request.POST:
+            ok, detail = push_vehicle_ticket_costs_to_luanti()
+            if ok:
+                messages.info(
+                    request,
+                    _("Ticketkosten an Luanti gesendet (%(d)s).") % {"d": detail},
+                )
+            else:
+                messages.warning(
+                    request,
+                    _("Gespeichert; Luanti-Push: %(d)s") % {"d": detail},
+                )
+        return response
+
+    @admin.action(description=_("An Luanti-Bridge senden"))
+    def action_push_to_luanti(self, request, queryset):
+        ok, detail = push_vehicle_ticket_costs_to_luanti()
+        if ok:
+            self.message_user(
+                request,
+                _("Gesendet (%(d)s).") % {"d": detail},
+                level=messages.SUCCESS,
+            )
+        else:
+            self.message_user(
+                request,
+                _("Push fehlgeschlagen: %(d)s") % {"d": detail},
+                level=messages.WARNING,
+            )
+
+    @admin.action(description=_("Standard-Fahrzeuge seeden (fehlende)"))
+    def action_seed_defaults(self, request, queryset):
+        from luanti.services.vehicle_ticket_costs import seed_vehicle_ticket_costs
+
+        result = seed_vehicle_ticket_costs(update_existing=False)
+        push_vehicle_ticket_costs_to_luanti()
+        self.message_user(
+            request,
+            _("Seed: +%(c)s neu, gesamt %(t)s.")
+            % {"c": result["created"], "t": result["total"]},
+            level=messages.SUCCESS,
+        )
 
 
 @admin.register(LuantiRegisteredItem)

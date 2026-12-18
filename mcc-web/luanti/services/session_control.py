@@ -319,6 +319,7 @@ def start_session(
     motion_player_drive: bool = False,
     spawn_region=None,
     spawn_region_id: int | str | None = None,
+    ticket_count: int | None = None,
 ) -> LuantiSession:
     if not account.is_active:
         raise SessionError("account_inactive")
@@ -329,6 +330,15 @@ def start_session(
     existing = get_active_session(account.login_name)
     if existing:
         raise SessionError("already_active", str(existing.session_id))
+
+    from luanti.services.world_tickets import (
+        assert_ticket_wallet_balance,
+        debit_tickets_from_wallet,
+        normalize_ticket_count,
+    )
+
+    tickets = normalize_ticket_count(ticket_count)
+    assert_ticket_wallet_balance(account, tickets, wallet_group=wallet_group)
 
     resolved_region = spawn_region
     if resolved_region is None and spawn_region_id not in (None, ""):
@@ -342,23 +352,28 @@ def start_session(
     minutes = resolve_duration_minutes(account, override=duration)
     now = timezone.now()
     ends_at = None if minutes == 0 else now + timedelta(minutes=minutes)
-    session = LuantiSession.objects.create(
-        account=account,
-        login_name=account.login_name,
-        mode=chosen,
-        status=LuantiSession.STATUS_ACTIVE,
-        source=source,
-        timestamp_start=now,
-        duration_minutes=minutes,
-        ends_at=ends_at,
-        station=station,
-        started_by=started_by,
-        wallet_group=wallet_group,
-        teleport_to_spawn=do_teleport,
-        allow_fly=do_allow_fly,
-        motion_player_drive=bool(motion_player_drive),
-        spawn_region=resolved_region,
-    )
+    with transaction.atomic():
+        session = LuantiSession.objects.create(
+            account=account,
+            login_name=account.login_name,
+            mode=chosen,
+            status=LuantiSession.STATUS_ACTIVE,
+            source=source,
+            timestamp_start=now,
+            duration_minutes=minutes,
+            ends_at=ends_at,
+            station=station,
+            started_by=started_by,
+            wallet_group=wallet_group,
+            teleport_to_spawn=do_teleport,
+            allow_fly=do_allow_fly,
+            motion_player_drive=bool(motion_player_drive),
+            spawn_region=resolved_region,
+            world_ticket_count=tickets,
+            world_tickets_granted=False,
+        )
+        if tickets > 0:
+            debit_tickets_from_wallet(account, tickets, wallet_group=wallet_group)
     from luanti.services.presence import clear_waiting
 
     clear_waiting(account.login_name)
@@ -865,9 +880,30 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
         return {"ok": False, "error": "session_expired"}
     clear_waiting(account.login_name)
     inv = get_or_create_inventory(account, session.mode)
+    inv_update_fields: list[str] = []
     if server_id:
         inv.last_server_id = server_id
-        inv.save(update_fields=["last_server_id"])
+        inv_update_fields.append("last_server_id")
+
+    # One-shot MCC-Tickets after freigabe (skip while paused).
+    inventory_payload = inv.payload if isinstance(inv.payload, list) else []
+    if not session.is_paused:
+        from luanti.services.world_tickets import grant_pending_world_tickets
+
+        inventory_payload, tickets_granted = grant_pending_world_tickets(
+            session, inventory_payload
+        )
+        if tickets_granted:
+            inv.payload = inventory_payload
+            inv.revision = int(inv.revision or 0) + 1
+            inv_update_fields.extend(["payload", "revision", "updated_at"])
+            session.refresh_from_db(fields=["world_tickets_granted", "teleport_to_spawn"])
+
+    if inv_update_fields:
+        # updated_at is auto_now — omit from explicit list when saving via model.save
+        fields = [f for f in inv_update_fields if f != "updated_at"]
+        inv.save(update_fields=fields)
+
     from luanti.services.session_device import bound_device_payload_for_session
     from luanti.services.wallet import wallet_payload
 
@@ -904,7 +940,7 @@ def join_payload(login_name: str, server_id: str = "") -> dict:
         "mode": effective_mode,
         "session_mode": session.mode,
         "privs": privs,
-        "inventory": inv.payload,
+        "inventory": inventory_payload,
         "inventory_revision": inv.revision,
         "team_key": wallet["team_key"],
         "velos_spendable": wallet["velos_spendable"],

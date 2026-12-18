@@ -207,6 +207,15 @@ def _sell_refund_velos(
     return refund, None, pool_wallet
 
 
+def _is_mcc_ticket_item(inventory_name: str, stack_meta: dict | None = None) -> bool:
+    from luanti.services.world_tickets import TICKET_ITEM_NAME
+
+    if str(inventory_name or "").strip() == TICKET_ITEM_NAME:
+        return True
+    meta = _normalize_stack_meta(stack_meta)
+    return str(meta.get("mcc_ticket") or "") == "1"
+
+
 def sell_hint_for_inventory_name(
     *,
     login_name: str,
@@ -217,6 +226,12 @@ def sell_hint_for_inventory_name(
 ) -> dict:
     wallet = resolve_group_for_player(login_name)
     base = _wallet_hint_fields(wallet)
+    if _is_mcc_ticket_item(inventory_name, stack_meta):
+        return {
+            "sellable": False,
+            "reason": "mcc_ticket",
+            **base,
+        }
     item = resolve_shop_item_for_inventory_name(inventory_name, group=wallet)
     if item is None:
         return {
@@ -705,6 +720,8 @@ def shop_sell(
     if require_active_build_session:
         session = _active_shop_session(login_name)
         _assert_shop_real_session(session)
+    if _is_mcc_ticket_item(item_name, stack_meta):
+        raise ShopError("mcc_ticket")
     item = None
     if item_id is not None:
         item = (
@@ -724,6 +741,8 @@ def shop_sell(
         item = resolve_shop_item_for_inventory_name(item_name, group=group)
     if not item:
         raise ShopError("item_not_found")
+    if _is_mcc_ticket_item(item.item_name, stack_meta):
+        raise ShopError("mcc_ticket")
     quantity = validate_shop_quantity(quantity, item)
     refund, reason, pool_wallet = _sell_refund_velos(
         wallet=group,
@@ -831,6 +850,11 @@ def shop_sell_batch(
         except (TypeError, ValueError):
             wear = 0
         stack_meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else raw
+        if _is_mcc_ticket_item(item_name, stack_meta):
+            rejected.append(
+                {"item_name": item_name, "quantity": physical_qty, "reason": "mcc_ticket"}
+            )
+            continue
 
         item = resolve_shop_item_for_inventory_name(item_name, group=group)
         if not item:

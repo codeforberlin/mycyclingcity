@@ -325,6 +325,7 @@
                 <option value="{{ g.pk }}">{{ g.name }} ({{ g.velos_spendable }})</option>
                 {% endfor %}
               </select>
+              {% include "admin/luanti/_session_ticket_stepper.html" %}
               <label for="mcc-device-{{ a.pk }}">{% trans "MCC-Box" %}</label>
               <select id="mcc-device-{{ a.pk }}" name="mcc_device_id" class="lt-start-select"
                       title="{% trans 'IoT-Box aus der Heimat-TOP für Motion/Lenker (optional)' %}"

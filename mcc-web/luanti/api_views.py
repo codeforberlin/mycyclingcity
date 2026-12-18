@@ -40,6 +40,7 @@ from luanti.services.shop import (
 from luanti.services.shop_registry import replace_registry_items
 from luanti.services.wallet import WalletError, withdraw_velos, wallet_payload
 from luanti.services.city import build_regions_payload
+from luanti.services.vehicle_ticket_costs import build_vehicle_ticket_costs_payload
 from luanti.services.arena import build_arena_state
 from luanti.services.stations import authenticate_station, station_desired_payload, touch_station
 from luanti.models import LuantiSession
@@ -528,6 +529,17 @@ def luanti_regions(request):
     if err:
         return err
     return JsonResponse(build_regions_payload())
+
+
+@csrf_exempt
+@require_POST
+def luanti_vehicle_ticket_costs(request):
+    """Bridge fetches per-entity MCC-Ticket mount costs."""
+    data = _parse_json(request)
+    data, err = _auth_or_error(data)
+    if err:
+        return err
+    return JsonResponse(build_vehicle_ticket_costs_payload())
 
 
 @csrf_exempt

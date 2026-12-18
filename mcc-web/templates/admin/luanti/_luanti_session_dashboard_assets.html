@@ -275,6 +275,58 @@
     -webkit-appearance: none;
     margin: 0;
   }
+  .lt-ticket-stepper {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #334155;
+  }
+  .lt-ticket-label { white-space: nowrap; }
+  .lt-ticket-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+  }
+  .lt-ticket-btn {
+    width: 2.1rem;
+    height: 2.1rem;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    background: #fff;
+    color: #0f172a;
+    font-size: 1.2rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+  }
+  .lt-ticket-btn:hover:not(:disabled) { background: #f1f5f9; }
+  .lt-ticket-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .lt-ticket-input {
+    width: 2.75rem;
+    height: 2.1rem;
+    text-align: center;
+    font-size: 1rem;
+    font-weight: 700;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    padding: 0;
+    -moz-appearance: textfield;
+  }
+  .lt-ticket-input::-webkit-outer-spin-button,
+  .lt-ticket-input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .lt-ticket-cost {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #0f766e;
+    min-height: 1.1em;
+  }
   .lt-btn {
     display: block;
     width: 100%;
@@ -460,6 +512,7 @@
     var motionDrive = form.querySelector('[name="motion_player_drive"]');
     var mccDevice = form.querySelector('[name="mcc_device_id"]');
     var mode = form.querySelector('[name="mode"]');
+    var ticket = form.querySelector('[name="ticket_count"]');
     return {
       wallet_group: wallet ? wallet.value : '',
       duration_minutes: duration ? duration.value : '',
@@ -470,6 +523,7 @@
       motion_player_drive: !!(motionDrive && motionDrive.checked),
       mcc_device_id: mccDevice ? mccDevice.value : '',
       mode: mode ? mode.value : '',
+      ticket_count: ticket ? ticket.value : '0',
     };
   }
 
@@ -494,6 +548,7 @@
     var motionDrive = form.querySelector('[name="motion_player_drive"]');
     var mccDevice = form.querySelector('[name="mcc_device_id"]');
     var mode = form.querySelector('[name="mode"]');
+    var ticket = form.querySelector('[name="ticket_count"]');
     applySelectValue(wallet, draft.wallet_group);
     if (unlimited) {
       unlimited.checked = !!draft.session_unlimited;
@@ -517,6 +572,10 @@
     applySelectValue(mccDevice, draft.mcc_device_id);
     if (mode && draft.mode) {
       mode.value = String(draft.mode);
+    }
+    if (ticket && draft.ticket_count != null && draft.ticket_count !== '') {
+      ticket.value = String(draft.ticket_count);
+      updateTicketCost(ticket.closest('[data-ticket-stepper]'));
     }
     updateWalletPreview(form);
   }
@@ -556,7 +615,8 @@
       form.querySelectorAll(
         '[name="wallet_group"], [name="duration_minutes"], [name="session_unlimited"], ' +
         '[name="teleport_to_spawn"], [name="spawn_region_id"], [name="allow_fly"], ' +
-        '[name="motion_player_drive"], [name="mcc_device_id"], [name="mode"]'
+        '[name="motion_player_drive"], [name="mcc_device_id"], [name="mode"], ' +
+        '[name="ticket_count"]'
       ).forEach(function (el) {
         el.addEventListener('change', persist);
         el.addEventListener('input', persist);
@@ -576,6 +636,59 @@
     } catch (e) { /* ignore */ }
   }
 
+  function updateTicketCost(wrap) {
+    if (!wrap) return;
+    var input = wrap.querySelector('[data-ticket-input]');
+    var dec = wrap.querySelector('[data-ticket-dec]');
+    var inc = wrap.querySelector('[data-ticket-inc]');
+    var costEl = wrap.querySelector('[data-ticket-cost]');
+    if (!input) return;
+    var max = parseInt(wrap.getAttribute('data-ticket-max') || '10', 10);
+    var velos = parseInt(wrap.getAttribute('data-ticket-velos') || '100', 10);
+    if (!isFinite(max) || max < 1) max = 10;
+    if (!isFinite(velos) || velos < 1) velos = 100;
+    var n = parseInt(input.value, 10);
+    if (!isFinite(n) || n < 0) n = 0;
+    n = Math.min(max, Math.floor(n));
+    input.value = String(n);
+    if (costEl) {
+      costEl.textContent = n > 0 ? (n + ' × ' + velos + ' = ' + (n * velos) + ' Velos') : '';
+    }
+    var disabled = !!input.disabled;
+    if (dec) dec.disabled = disabled || n <= 0;
+    if (inc) inc.disabled = disabled || n >= max;
+  }
+
+  function bindTicketSteppers() {
+    document.querySelectorAll('[data-ticket-stepper]').forEach(function (wrap) {
+      var input = wrap.querySelector('[data-ticket-input]');
+      var dec = wrap.querySelector('[data-ticket-dec]');
+      var inc = wrap.querySelector('[data-ticket-inc]');
+      if (!input) return;
+      var max = parseInt(wrap.getAttribute('data-ticket-max') || '10', 10);
+      if (!isFinite(max) || max < 1) max = 10;
+      function bump(delta) {
+        if (input.disabled) return;
+        var n = parseInt(input.value, 10);
+        if (!isFinite(n)) n = 0;
+        input.value = String(clamp(n + delta, 0, max));
+        updateTicketCost(wrap);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (dec) dec.addEventListener('click', function (e) {
+        e.preventDefault();
+        bump(-1);
+      });
+      if (inc) inc.addEventListener('click', function (e) {
+        e.preventDefault();
+        bump(1);
+      });
+      input.addEventListener('change', function () { updateTicketCost(wrap); });
+      input.addEventListener('input', function () { updateTicketCost(wrap); });
+      updateTicketCost(wrap);
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     document.querySelectorAll('.lt-session-card[data-remaining]').forEach(function (card) {
       var countdown = card.querySelector('[data-countdown]');
@@ -586,6 +699,7 @@
         countdown.textContent = formatMmSs(parseInt(card.getAttribute('data-remaining') || '0', 10));
       }
     });
+    bindTicketSteppers();
     bindWaitStartForms();
     setInterval(tickLocal, 1000);
     // Full reload as fallback if meta-refresh is blocked; primary refresh is meta every 8s.

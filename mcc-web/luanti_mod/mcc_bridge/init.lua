@@ -190,6 +190,8 @@ local function mcc_plan_api()
 end
 
 dofile(modpath .. "/purchase_meta.lua")
+dofile(modpath .. "/world_tickets.lua")
+dofile(modpath .. "/vehicle_tickets.lua")
 
 dofile(modpath .. "/shop_gui.lua")
 mcc_bridge.init_shop_gui(api_post)
@@ -556,6 +558,16 @@ local function refresh_regions_from_api()
     end)
 end
 
+local function refresh_vehicle_ticket_costs_from_api()
+    api_post("/api/luanti/vehicle-ticket-costs/", {}, function(ok, data)
+        if ok and data and mcc_bridge.apply_vehicle_ticket_costs then
+            mcc_bridge.apply_vehicle_ticket_costs(data)
+        end
+    end)
+end
+
+mcc_bridge.refresh_vehicle_ticket_costs = refresh_vehicle_ticket_costs_from_api
+
 local apply_join_result -- forward decl (defined below)
 local handle_join_response -- forward decl (defined below)
 local request_session_join -- forward decl (defined below)
@@ -720,6 +732,12 @@ local function stack_to_inventory_entry(stack, slot_index)
             mcc_target_name = im:get_string("mcc_target_name"),
             mcc_shop_display_name = im:get_string("mcc_shop_display_name"),
         }
+    elseif im and im:get_string("mcc_ticket") == "1" then
+        entry.meta = {
+            mcc_ticket = "1",
+            description = im:get_string("description"),
+            short_description = im:get_string("short_description"),
+        }
     elseif im and im:get_string("mcc_purchased") == "1" then
         entry.meta = {
             mcc_purchased = "1",
@@ -774,6 +792,11 @@ local function apply_inventory_list(player, stacks)
             if type(stack.meta) == "table" and mp_inv and mp_inv.apply_meta_to_stack then
                 if tostring(stack.meta.mcc_plan or "") == "1" then
                     item = mp_inv.apply_meta_to_stack(item, stack.meta)
+                end
+            end
+            if type(stack.meta) == "table" and tostring(stack.meta.mcc_ticket or "") == "1" then
+                if mcc_bridge and mcc_bridge.apply_ticket_meta then
+                    item = mcc_bridge.apply_ticket_meta(item, stack.meta)
                 end
             end
             if type(stack.meta) == "table" and tostring(stack.meta.mcc_purchased or "") == "1" then
@@ -1287,6 +1310,10 @@ local function apply_bridge_commands(commands)
                 regions_fetch_seq = regions_fetch_seq + 1
                 apply_regions_catalog(cmd)
                 refresh_regions_from_api()
+            elseif t == "VEHICLE_TICKET_COSTS" then
+                if mcc_bridge.apply_vehicle_ticket_costs then
+                    mcc_bridge.apply_vehicle_ticket_costs(cmd)
+                end
             elseif t == "SAVE_LEAVE_ALL" then
                 -- Safe server stop: kick everyone so on_leaveplayer saves inventory.
                 local reason = tostring(cmd.reason or "server_shutdown")
@@ -2343,6 +2370,7 @@ core.register_on_mods_loaded(function()
     core.after(1, function()
         heartbeat()
         refresh_regions_from_api()
+        refresh_vehicle_ticket_costs_from_api()
         local function loop()
             heartbeat()
             core.after(interval, loop)
@@ -2354,6 +2382,11 @@ core.register_on_mods_loaded(function()
             core.after(20, regions_loop)
         end
         core.after(20, regions_loop)
+        local function vehicle_costs_loop()
+            refresh_vehicle_ticket_costs_from_api()
+            core.after(60, vehicle_costs_loop)
+        end
+        core.after(60, vehicle_costs_loop)
         local backup_secs = CFG.inventory_backup_sync_seconds
         if backup_secs and backup_secs > 0 then
             local backup_interval = math.max(15, backup_secs)

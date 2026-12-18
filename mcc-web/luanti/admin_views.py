@@ -1183,6 +1183,11 @@ def luanti_sessions(request):
                             duration_override = max(0, int(raw_dur))
                         except ValueError:
                             raise SessionError("invalid_duration")
+                from luanti.services.world_tickets import normalize_ticket_count
+
+                ticket_count = normalize_ticket_count(
+                    request.POST.get("ticket_count")
+                )
                 session = start_session(
                     account=account,
                     mode=mode,
@@ -1195,6 +1200,7 @@ def luanti_sessions(request):
                     motion_player_drive=bool(request.POST.get("motion_player_drive")),
                     spawn_region_id=(request.POST.get("spawn_region_id") or "").strip()
                     or None,
+                    ticket_count=ticket_count,
                 )
                 from luanti.services.session_device import (
                     bind_device_to_luanti_session,
@@ -1245,6 +1251,12 @@ def luanti_sessions(request):
                     )
                 else:
                     messages.success(request, _("Session gestartet."))
+                if session.world_ticket_count:
+                    messages.success(
+                        request,
+                        _("%(n)s MCC-Ticket(s) werden beim Join vergeben.")
+                        % {"n": session.world_ticket_count},
+                    )
             elif action == "set_default_mode" and account_id:
                 account = get_object_or_404(LuantiAccount, pk=account_id)
                 if not account_in_operator_session_scope(request.user, account):
@@ -1453,7 +1465,15 @@ def luanti_sessions(request):
                         _("Flug-Flag gespeichert; Bridge offline — Privs beim nächsten Join."),
                     )
         except SessionError as exc:
-            messages.error(request, _("Fehler: %(code)s") % {"code": exc.code})
+            detail = str(exc).strip()
+            if detail and detail != exc.code:
+                messages.error(
+                    request,
+                    _("Fehler: %(code)s — %(detail)s")
+                    % {"code": exc.code, "detail": detail},
+                )
+            else:
+                messages.error(request, _("Fehler: %(code)s") % {"code": exc.code})
         return _sessions_redirect()
 
     purge_stale_waiting()
@@ -1561,6 +1581,9 @@ def luanti_sessions(request):
             "hint": cfg.session_active_hint,
             "adjust_step_default": cfg.session_add_minutes,
             "refresh_url": refresh_url,
+            "world_ticket_enabled": bool(getattr(cfg, "world_ticket_enabled", True)),
+            "world_ticket_velos": int(getattr(cfg, "world_ticket_velos", 100) or 100),
+            "world_ticket_max": int(getattr(cfg, "world_ticket_max", 10) or 10),
         },
     )
 

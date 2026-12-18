@@ -173,6 +173,16 @@ def user_can_manage_luanti_regions(user: UserLike) -> bool:
     )
 
 
+def user_can_manage_luanti_vehicle_tickets(user: UserLike) -> bool:
+    if not _ok(user):
+        return False
+    if user.is_superuser:
+        return True
+    return user.has_perm("luanti.manage_luanti_vehicle_tickets") or user.has_perm(
+        "luanti.access_luanti_shop"
+    )
+
+
 def can_access_luanti_control(user) -> bool:
     if isinstance(user, AnonymousUser) or user is None:
         return False

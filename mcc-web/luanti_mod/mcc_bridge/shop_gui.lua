@@ -114,6 +114,7 @@ local UI = {
     sell_tip_wrong_wallet = "Nicht verkaufbar: Kauf gehört zu Gruppe %s — aktuelle Wallet: %s",
     sell_tip_not_shop = "Nicht verkaufbar: kein Shop-Artikel",
     sell_tip_tool_worn = "Nicht verkaufbar: benutztes Werkzeug (Verschleiß wear > 0)",
+    sell_tip_mcc_ticket = "Nicht verkaufbar: MCC-Ticket (nur Einlösen am Schalter)",
     sell_tip_refund_total = "Gesamtsumme: %d Velos",
     sell_tip_refund_detail = "(%d × %d Velos pro Stück)",
     sell_tip_refund_capped = "Hinweis: nur %d von %d Stück verkaufbar",
@@ -1318,6 +1319,9 @@ local function sell_hint_tooltip_line(hint, stack_count)
     if hint.reason == "tool_worn" then
         return UI.sell_tip_tool_worn
     end
+    if hint.reason == "mcc_ticket" then
+        return UI.sell_tip_mcc_ticket
+    end
     if hint.reason == "wrong_top" then
         return UI.sell_tip_no_credit
     end
@@ -1327,6 +1331,9 @@ end
 local function sell_reject_reason_chat(reason)
     if reason == "tool_worn" then
         return UI.sell_tip_tool_worn
+    end
+    if reason == "mcc_ticket" then
+        return UI.sell_tip_mcc_ticket
     end
     if reason == "needs_meta" or reason == "not_purchased" then
         return UI.sell_tip_needs_meta

@@ -75,6 +75,29 @@ class LuantiIntegrationConfig(models.Model):
             "(zusätzlich zu MCC_LUANTI_WS_ENABLED). Über Luanti Control schaltbar."
         ),
     )
+    world_ticket_enabled = models.BooleanField(
+        default=True,
+        verbose_name=_("MCC-Welt-Tickets aktiv"),
+        help_text=_(
+            "Zeigt den Ticket-Zähler auf den Session-Kacheln und vergibt "
+            "MCC-Ticket-Items beim Freischalten (Meta mcc_ticket)."
+        ),
+    )
+    world_ticket_velos = models.PositiveIntegerField(
+        default=100,
+        validators=[MinValueValidator(1)],
+        verbose_name=_("Velos pro MCC-Ticket"),
+        help_text=_(
+            "Preis eines Tickets. Wenn eine Session-Wallet auflösbar ist, "
+            "wird Anzahl × dieser Betrag vom Wallet abgezogen."
+        ),
+    )
+    world_ticket_max = models.PositiveIntegerField(
+        default=10,
+        validators=[MinValueValidator(1)],
+        verbose_name=_("Max. Tickets pro Freigabe"),
+        help_text=_("Obergrenze für den Ticket-Zähler auf den Session-Kacheln."),
+    )
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(
         django_settings.AUTH_USER_MODEL,
@@ -463,6 +486,21 @@ class LuantiSession(models.Model):
             "(statt Welt-Spawn)."
         ),
     )
+    world_ticket_count = models.PositiveSmallIntegerField(
+        default=0,
+        db_default=0,
+        verbose_name=_("MCC-Welt-Tickets"),
+        help_text=_(
+            "Anzahl MCC-Tickets (Meta mcc_ticket), die beim ersten Join "
+            "nach Freigabe ins Inventar gelegt werden."
+        ),
+    )
+    world_tickets_granted = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("MCC-Tickets vergeben"),
+        help_text=_("True, sobald die Tickets einmal ins Inventar gemergt wurden."),
+    )
     note = models.CharField(max_length=255, blank=True)
 
     class Meta:
@@ -694,6 +732,53 @@ class LuantiShopTransaction(models.Model):
         ordering = ["-created_at"]
         verbose_name = _("Shop-Transaktion")
         verbose_name_plural = _("Shop-Transaktionen")
+
+
+class LuantiVehicleTicketCost(models.Model):
+    """Per-entity MCC-Ticket cost to mount (bike / vehicles / carts)."""
+
+    entity_name = models.CharField(
+        max_length=128,
+        primary_key=True,
+        verbose_name=_("Entity-Name"),
+        help_text=_("Luanti entitystring, z. B. bike:bike oder vehicles:geep"),
+    )
+    display_name = models.CharField(
+        max_length=128,
+        blank=True,
+        verbose_name=_("Anzeigename"),
+    )
+    ticket_cost = models.PositiveSmallIntegerField(
+        default=1,
+        verbose_name=_("Tickets zum Freischalten"),
+        help_text=_("0 = kostenlos (kein Ticket nötig)."),
+    )
+    enabled = models.BooleanField(
+        default=True,
+        verbose_name=_("Aktiv"),
+        help_text=_("Wenn aus: Mount ohne Ticketverbrauch (wie Kosten 0)."),
+    )
+    updated_at = models.DateTimeField(auto_now=True, verbose_name=_("Aktualisiert"))
+
+    class Meta:
+        ordering = ["entity_name"]
+        verbose_name = _("Fahrzeug-Ticketkosten")
+        verbose_name_plural = _("Fahrzeug-Ticketkosten")
+        permissions = [
+            (
+                "manage_luanti_vehicle_tickets",
+                _("Fahrzeug-Ticketkosten verwalten"),
+            ),
+        ]
+
+    def __str__(self):
+        label = self.display_name or self.entity_name
+        return f"{label}: {self.ticket_cost}"
+
+    def effective_cost(self) -> int:
+        if not self.enabled:
+            return 0
+        return max(0, int(self.ticket_cost or 0))
 
 
 class LuantiRegisteredItem(models.Model):
