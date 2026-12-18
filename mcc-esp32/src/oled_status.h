@@ -9,7 +9,7 @@
 
 #include <Arduino.h>
 
-/** Pulse / speed source (FTMS reserved for future BLE trainer). */
+/** Pulse / speed source. */
 enum class PulseSource : uint8_t {
   Tacho = 0,
   Ftms = 1,
@@ -19,6 +19,18 @@ enum class PulseSource : uint8_t {
 enum class OledDisplayMode : uint8_t {
   Live = 0,
   RoundFrozen = 1,
+};
+
+enum class OledFtmsControlMode : uint8_t {
+  Power = 0,
+  Grade = 1,
+};
+
+enum class OledFtmsLinkState : uint8_t {
+  Off = 0,
+  Scanning = 1,
+  Connected = 2,
+  Lost = 3,
 };
 
 extern PulseSource oledPulseSource;
@@ -36,6 +48,13 @@ struct OledStatusSnapshot {
   bool hasGameSession = false;
   PulseSource pulseSource = PulseSource::Tacho;
   OledDisplayMode displayMode = OledDisplayMode::Live;
+
+  bool ftmsRuntimeEnabled = false;
+  OledFtmsLinkState ftmsLink = OledFtmsLinkState::Off;
+  OledFtmsControlMode ftmsMode = OledFtmsControlMode::Power;
+  float ftmsTargetPowerW = 0.0f;
+  float ftmsTargetGradePct = 0.0f;
+  bool ftmsModeSupported = true;
 
   float speedKmh = 0.0f;
   float steeringDeg = 0.0f;

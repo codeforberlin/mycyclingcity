@@ -7,6 +7,7 @@
  */
 
 #include "device_management.h"
+#include "ftms_client.h"
 #include "mqtt_transport.h"
 #include "oled_status.h"
 #include <WiFi.h>
@@ -137,8 +138,8 @@ String getAPPasswordFromNVS() {
 /**
  * @brief Creates a JSON document with current device configuration.
  */
-StaticJsonDocument<512> createConfigJson() {
-    StaticJsonDocument<512> config;
+StaticJsonDocument<768> createConfigJson() {
+    StaticJsonDocument<768> config;
     
     String finalDeviceId = deviceName;
     if (finalDeviceId.length() > 0) {
@@ -166,6 +167,23 @@ StaticJsonDocument<512> createConfigJson() {
     // Add ap_password (read from NVS)
     String apPassword = getAPPasswordFromNVS();
     config["ap_password"] = apPassword;
+
+    config["ftms_enabled"] = ftmsRuntimeEnabled();
+    config["ftms_bound_ble_mac"] = ftmsBoundMac();
+    config["ftms_bound_ble_name"] = ftmsBoundName();
+    {
+        const FtmsCapabilities caps = ftmsCapabilities();
+        JsonObject disc = config.createNestedObject("ftms_discovered");
+        disc["valid"] = caps.valid;
+        disc["ble_name"] = caps.bleName;
+        disc["ble_mac"] = caps.bleMac;
+        disc["machine_features"] = caps.machineFeatures;
+        disc["target_features"] = caps.targetFeatures;
+        disc["has_cadence"] = caps.hasCadence;
+        disc["has_power"] = caps.hasPower;
+        disc["target_power"] = caps.targetPower;
+        disc["target_inclination"] = caps.targetInclination;
+    }
     
     return config;
 }
@@ -190,7 +208,7 @@ bool reportDeviceConfig() {
     #endif
 
     HTTPClient http;
-    StaticJsonDocument<600> doc;
+    DynamicJsonDocument doc(1536);
     
     String finalDeviceId = deviceName;
     if (finalDeviceId.length() > 0) {
@@ -679,6 +697,61 @@ bool fetchDeviceConfig() {
                     
                     // Handle config_fetch_interval_seconds from server
                     applyMqttConfigFromServer(config);
+
+                    if (config.containsKey("ftms_enabled")) {
+                        const bool newFtms = config["ftms_enabled"].as<bool>();
+                        const bool curFtms = preferences.getBool("ftms_en", false);
+                        if (newFtms != curFtms) {
+                            preferences.putBool("ftms_en", newFtms);
+                            ftmsSetRuntimeEnabled(newFtms);
+                            configChanged = true;
+                            if (debugEnabled) {
+                                Serial.printf("DEBUG: [Config Update] ftms_enabled -> %s (reboot recommended if switching tacho/FTMS pins)\n",
+                                    newFtms ? "true" : "false");
+                            }
+                        }
+                    }
+                    if (config.containsKey("ftms_ble_name_filter")) {
+                        String filt = config["ftms_ble_name_filter"].as<String>();
+                        preferences.putString("ftms_filt", filt);
+                        ftmsSetBleNameFilter(filt.c_str());
+                    }
+                    if (config.containsKey("ftms_default_target_power_w")) {
+                        int pwr = config["ftms_default_target_power_w"].as<int>();
+                        if (pwr < 0) {
+                            pwr = 0;
+                        }
+                        if (pwr > 2000) {
+                            pwr = 2000;
+                        }
+                        preferences.putUInt("ftms_pwr", static_cast<unsigned int>(pwr));
+                        ftmsSetTargetPowerW(static_cast<float>(pwr));
+                        configChanged = true;
+                        if (debugEnabled) {
+                            Serial.printf("DEBUG: [Config Update] ftms_default_target_power_w -> %d\n", pwr);
+                        }
+                    }
+                    // Non-empty server MAC re-provisions binding; empty does not clear local pair.
+                    if (config.containsKey("ftms_ble_mac")) {
+                        String mac = config["ftms_ble_mac"].as<String>();
+                        mac.trim();
+                        if (mac.length() > 0) {
+                            String bname = "";
+                            if (config.containsKey("ftms_bound_ble_name")) {
+                                bname = config["ftms_bound_ble_name"].as<String>();
+                            } else if (config.containsKey("ftms_ble_name")) {
+                                bname = config["ftms_ble_name"].as<String>();
+                            }
+                            bname.trim();
+                            preferences.putString("ftms_mac", mac);
+                            preferences.putString("ftms_bname", bname);
+                            ftmsSetBoundPeer(mac.c_str(), bname.c_str());
+                            configChanged = true;
+                            if (debugEnabled) {
+                                Serial.printf("DEBUG: [Config Update] ftms_ble_mac -> %s\n", mac.c_str());
+                            }
+                        }
+                    }
 
                     if (config.containsKey("config_fetch_interval_seconds")) {
                         unsigned int newInterval = config["config_fetch_interval_seconds"].as<unsigned int>();

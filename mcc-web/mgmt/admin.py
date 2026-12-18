@@ -24,6 +24,7 @@ from iot.models import (
     Device, DeviceConfiguration, DeviceConfigurationReport, DeviceConfigurationDiff,
     FirmwareImage, DeviceManagementSettings, DeviceHealth, ConfigTemplate,
     DeviceAuditLog, WebhookConfiguration, DeviceGameRealtimeBinding,
+    FtmsCapabilityProfile,
 )
 from kiosk.models import KioskDevice, KioskPlaylistEntry
 from django.urls import reverse
@@ -1880,6 +1881,24 @@ class DeviceConfigurationInline(admin.StackedInline):
                 "Spiel-Echtzeit (Motion) ist unabhängig."
             ),
         }),
+        (_("FTMS (Smart-Trainer)"), {
+            'fields': (
+                'ftms_enabled',
+                'ftms_profile',
+                'ftms_default_target_power_w',
+                'ftms_bound_ble_mac',
+                'ftms_bound_ble_name',
+                'ftms_ble_name_filter',
+                'last_ftms_discovery',
+                'save_ftms_profile_button',
+            ),
+            'description': _(
+                "Kopplung erfolgt im Box-Konfigmenü (AP http://192.168.4.1 → FTMS scannen/koppeln). "
+                "Gebundene MAC/Name kommen per Config-Report von der Box. "
+                "Start-Leistung (W) gilt nach Boot/Config-Fetch. "
+                "Deckel-Tasten L=GPIO27 / R=GPIO32."
+            ),
+        }),
         (_("WLAN-Einstellungen"), {
             'fields': ('wifi_ssid', 'wifi_password'),
             'classes': ('collapse',)
@@ -1899,7 +1918,21 @@ class DeviceConfigurationInline(admin.StackedInline):
             'fields': ('assigned_firmware', 'last_synced_at')
         }),
     )
-    readonly_fields = ('last_synced_at', 'api_key_status_display', 'api_key_last_rotated', 'generate_api_key_button', 'test_rotation_button', 'force_rotation_button', 'reported_device_name_display', 'fkm_factor_preview', 'mqtt_status_display')
+    readonly_fields = (
+        'last_synced_at',
+        'api_key_status_display',
+        'api_key_last_rotated',
+        'generate_api_key_button',
+        'test_rotation_button',
+        'force_rotation_button',
+        'reported_device_name_display',
+        'fkm_factor_preview',
+        'mqtt_status_display',
+        'ftms_bound_ble_mac',
+        'ftms_bound_ble_name',
+        'last_ftms_discovery',
+        'save_ftms_profile_button',
+    )
     
     def fkm_factor_preview(self, obj):
         if obj and obj.wheel_size:
@@ -2020,6 +2053,21 @@ class DeviceConfigurationInline(admin.StackedInline):
         return render_mqtt_status_display(obj)
 
     mqtt_status_display.short_description = _("MQTT-Diagnose")
+
+    def save_ftms_profile_button(self, obj):
+        """Link to create/assign FtmsCapabilityProfile from last discovery."""
+        if not obj or not obj.pk:
+            return _("Zuerst speichern")
+        if not obj.last_ftms_discovery:
+            return _("Noch keine Discovery vom Gerät")
+        url = reverse("admin:iot_deviceconfiguration_save_ftms_profile", args=[obj.pk])
+        return format_html(
+            '<a class="button" href="{}">{}</a>',
+            url,
+            _("Aus Discovery als Profil speichern"),
+        )
+
+    save_ftms_profile_button.short_description = _("FTMS-Profil")
 
     def get_fieldsets(self, request, obj=None):
         fieldsets = super().get_fieldsets(request, obj)
@@ -6599,6 +6647,18 @@ class DeviceConfigurationReportAdmin(admin.ModelAdmin):
     diff_count.short_description = _("Offene Unterschiede")
 
 
+@admin.register(FtmsCapabilityProfile)
+class FtmsCapabilityProfileAdmin(admin.ModelAdmin):
+    list_display = ("name", "source", "updated_at")
+    list_filter = ("source",)
+    search_fields = ("name", "notes")
+    readonly_fields = ("created_at", "updated_at")
+    fieldsets = (
+        (None, {"fields": ("name", "source", "features", "notes")}),
+        (_("Zeitstempel"), {"fields": ("created_at", "updated_at")}),
+    )
+
+
 @admin.register(DeviceGameRealtimeBinding)
 class DeviceGameRealtimeBindingAdmin(admin.ModelAdmin):
     list_display = (
@@ -7182,6 +7242,10 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
         'force_rotation_button',
         'fkm_factor_preview',
         'mqtt_status_display',
+        'ftms_bound_ble_mac',
+        'ftms_bound_ble_name',
+        'last_ftms_discovery',
+        'save_ftms_profile_button',
     )
     exclude = (
         'apache_base64_auth_key',
@@ -7215,6 +7279,23 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
                 "HTTP bleibt Standard für Config, Firmware und Heartbeat. "
                 "MQTT Distanz-Uplink nutzt denselben Kanal für Ack und Velos. "
                 "Spiel-Echtzeit (Motion) ist unabhängig."
+            ),
+        }),
+        (_("FTMS (Smart-Trainer)"), {
+            'fields': (
+                'ftms_enabled',
+                'ftms_profile',
+                'ftms_default_target_power_w',
+                'ftms_bound_ble_mac',
+                'ftms_bound_ble_name',
+                'ftms_ble_name_filter',
+                'last_ftms_discovery',
+                'save_ftms_profile_button',
+            ),
+            'description': _(
+                "Kopplung im Box-Konfigmenü (AP http://192.168.4.1). "
+                "Start-Leistung (W) nach Boot/Config-Fetch. "
+                "Gebundene MAC/Name werden von der Box gemeldet."
             ),
         }),
         (_("WLAN-Einstellungen"), {
@@ -7253,6 +7334,70 @@ class DeviceConfigurationAdmin(admin.ModelAdmin):
         return render_mqtt_status_display(obj)
 
     mqtt_status_display.short_description = _("MQTT-Diagnose")
+
+    def save_ftms_profile_button(self, obj):
+        if not obj or not obj.pk:
+            return _("Zuerst speichern")
+        if not obj.last_ftms_discovery:
+            return _("Noch keine Discovery vom Gerät")
+        url = reverse("admin:iot_deviceconfiguration_save_ftms_profile", args=[obj.pk])
+        return format_html(
+            '<a class="button" href="{}">{}</a>',
+            url,
+            _("Aus Discovery als Profil speichern"),
+        )
+
+    save_ftms_profile_button.short_description = _("FTMS-Profil")
+
+    def get_urls(self):
+        from django.urls import path
+
+        urls = super().get_urls()
+        custom = [
+            path(
+                "<path:object_id>/save-ftms-profile/",
+                self.admin_site.admin_view(self.save_ftms_profile_view),
+                name="iot_deviceconfiguration_save_ftms_profile",
+            ),
+        ]
+        return custom + urls
+
+    def save_ftms_profile_view(self, request, object_id):
+        from django.contrib import messages
+        from django.shortcuts import get_object_or_404, redirect
+
+        config = get_object_or_404(DeviceConfiguration, pk=object_id)
+        if not request.user.has_perm("iot.change_deviceconfiguration"):
+            messages.error(request, _("Keine Berechtigung."))
+            return redirect("admin:iot_deviceconfiguration_change", object_id)
+
+        discovery = config.last_ftms_discovery or {}
+        if not discovery:
+            messages.error(request, _("Keine FTMS-Discovery vorhanden."))
+            return redirect("admin:iot_deviceconfiguration_change", object_id)
+
+        ble_name = (discovery.get("ble_name") or "trainer").strip() or "trainer"
+        base_name = f"FTMS {ble_name}"
+        name = base_name
+        n = 2
+        while FtmsCapabilityProfile.objects.filter(name=name).exists():
+            name = f"{base_name} ({n})"
+            n += 1
+
+        profile = FtmsCapabilityProfile.objects.create(
+            name=name,
+            features=FtmsCapabilityProfile.features_from_discovery(discovery),
+            source=FtmsCapabilityProfile.Source.DISCOVERED,
+            notes=_("Erzeugt aus Discovery von Gerät %(device)s")
+            % {"device": config.device.name},
+        )
+        config.ftms_profile = profile
+        config.save(update_fields=["ftms_profile"])
+        messages.success(
+            request,
+            _("FTMS-Profil „%(name)s“ gespeichert und zugewiesen.") % {"name": profile.name},
+        )
+        return redirect("admin:iot_deviceconfiguration_change", object_id)
 
     def get_fieldsets(self, request, obj=None):
         fieldsets = super().get_fieldsets(request, obj)

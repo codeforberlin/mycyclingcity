@@ -204,7 +204,7 @@ During normal riding (`display_Data`), four text lines use font `u8g2_font_7x14_
 | Test + HTTP | `TEST HTTP` |
 | Normal + MQTT | `TACHO MQTT` |
 | Normal + HTTP (default) | `TACHO HTTP` |
-| Future FTMS trainer (reserved) | `FTMS HTTP` / `FTMS MQTT` via `oledPulseSource`; later also compact extras e.g. `FTMS: %`, `FTMS: Watt` (BLE not implemented yet) |
+| FTMS trainer (`ftms_enabled` + build `ENABLE_FTMS`) | Line 1: `FTMS W:150` / `FTMS %:3,5` / `FTMS …` / `FTMS ?` (mode + setpoint; lid buttons L=GPIO27 R=GPIO32; GPIO4 = tacho). Deep sleep wake: lid L (GPIO27). Pair trainer in SoftAP config UI (`/ftms/scan` + pair → NVS `ftms_mac`). Envs: `wemos_d1_mini32_ftms`, `wemos_d1_mini32_hil_ftms`. Simulator: `ftms_simulator/` |
 | Round frozen Velos | `… *` suffix on line 1; `Velos: … *` on line 4 |
 | Game realtime bound | `… GAME` appended when motion uplink is active |
 | Wi‑Fi down (riding UI still shown) | `WLAN: offline` |

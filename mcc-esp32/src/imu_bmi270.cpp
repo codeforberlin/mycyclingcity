@@ -273,6 +273,8 @@ bool imuBegin(int sdaPin, int sclPin) {
     if (debugEnabled) {
       Serial.println("WARN: BMI270 not found on I2C (0x68/0x69)");
     }
+    // Failed ACK clocks can leave SDA stuck; recover so shared OLED stays usable.
+    i2cBusRecover(sdaPin, sclPin, 100000);
     return false;
   }
 

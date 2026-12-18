@@ -15,9 +15,11 @@
 #include <ArduinoJson.h>
 #include <Update.h>
 #include "driver/pcnt.h"
+#include "driver/rtc_io.h"
 #include "configserver.h"
 #include "esp_system.h" // unique chip ID
 #include "esp_mac.h"    // esp_read_mac() — required since Arduino-ESP32 3.x
+#include "esp_sleep.h"
 #include "led_control.h" // Header for LED control
 #include "device_management.h" // Device management APIs
 #include "mqtt_transport.h"
@@ -26,6 +28,7 @@
 #include "i2c_bus.h"
 #include "shared_state.h"
 #include "ftms_client.h"
+#include "ftms_buttons.h"
 #include "tacho_sensor.h"
 // getFirmwareVersion() is declared in device_management.h
 
@@ -206,6 +209,9 @@ String deviceIdSuffix;
 
 unsigned long lastPulseTime = 0; // Timestamp of last pulse
 float currentSpeed_kmh = 0.0; // Current speed calculated from time between pulses (averaged)
+/** FTMS: accumulated mm since last successful distance uplink (reset on send). */
+static float gFtmsIntervalDistanceMm = 0.0f;
+static uint32_t gFtmsLastDistMs = 0;
 unsigned long previousPulseTime = 0; // Timestamp of previous pulse for speed calculation
 const unsigned long SPEED_TIMEOUT_MS = 5000; // Hard stop if still moving after this without pulses
 const unsigned long SPEED_COAST_AFTER_MS = 350; // Start decaying speed after this gap between pulses
@@ -267,14 +273,28 @@ void displayNVSConfig();
 
 /**
  * @brief Configures ESP32 deep sleep wakeup trigger.
- * 
- * Sets up the sensor pin (SENSOR_PIN) as wakeup source for deep sleep mode.
- * The device will wake up when the pin goes LOW.
- * 
- * @note Hardware interaction: SENSOR_PIN (GPIO configuration for wakeup)
- * @note Side effects: Configures ESP32 sleep wakeup source
+ *
+ * Tacho mode: SENSOR_PIN (GPIO4). FTMS mode: lid button L (FTMS_BTN_L_PIN).
+ * Active LOW with RTC pull-up.
  */
 void setupDeepSleep();
+
+/** GPIO used for ext0 deep-sleep wake (LOW). */
+static gpio_num_t deepSleepWakeGpio() {
+    if (ftmsRuntimeEnabled()) {
+        return static_cast<gpio_num_t>(FTMS_BTN_L_PIN);
+    }
+    return static_cast<gpio_num_t>(SENSOR_PIN);
+}
+
+/** Enable ext0 wake on active-LOW pin and keep RTC pull-up during sleep. */
+static void enableDeepSleepWakePin(gpio_num_t wakePin) {
+    if (rtc_gpio_is_valid_gpio(wakePin)) {
+        rtc_gpio_pullup_en(wakePin);
+        rtc_gpio_pulldown_dis(wakePin);
+    }
+    esp_sleep_enable_ext0_wakeup(wakePin, 0);  // wake on LOW
+}
 
 /**
  * @brief Loads all configuration values from NVS (Non-Volatile Storage) into global variables.
@@ -290,8 +310,124 @@ void getPreferences();
 static void reloadPreferencesAfterConfigExit() {
     preferences.begin("bike-tacho", false);
     getPreferences();
+    {
+      const bool ftmsEn = preferences.getBool("ftms_en", false);
+      ftmsSetRuntimeEnabled(ftmsEn);
+      ftmsSetBleNameFilter(preferences.getString("ftms_filt", "").c_str());
+      ftmsSetBoundPeer(
+          preferences.getString("ftms_mac", "").c_str(),
+          preferences.getString("ftms_bname", "").c_str());
+      ftmsSetBoundAddrType(preferences.getUChar("ftms_atype", 0));
+      ftmsSetTargetPowerW(static_cast<float>(preferences.getUInt("ftms_pwr", 150)));
+      if (ftmsEn) {
+        ftmsButtonsBegin();
+      }
+    }
     preferences.end();
     loadMqttSettingsFromNvs();
+}
+
+/**
+ * Leave SoftAP config mode and start STA normal operation.
+ * oledLine1/oledLine2 are German UI strings for the transition screen.
+ */
+/** After SoftAP config: show FTMS binding + BMI270 status (~2.5 s each). */
+static void showPostConfigHardwareSplash() {
+#ifdef ENABLE_OLED
+    display.setFont(u8g2_font_7x14_tf);
+
+    display.clearBuffer();
+    if (ftmsRuntimeEnabled()) {
+        const char* mac = ftmsBoundMac();
+        const char* bname = ftmsBoundName();
+        if (mac != nullptr && mac[0] != '\0') {
+            oledDrawCenteredLine(display, "FTMS gebunden", 16);
+            if (bname != nullptr && bname[0] != '\0') {
+                oledDrawCenteredLine(display, bname, 36);
+            } else {
+                oledDrawCenteredLine(display, "(ohne Name)", 36);
+            }
+            oledDrawCenteredLine(display, mac, 56);
+            if (debugEnabled) {
+                Serial.printf("DEBUG: FTMS bound peer %s (%s)\n", mac, bname ? bname : "");
+            }
+        } else {
+            oledDrawCenteredLine(display, "FTMS aktiv", 24);
+            oledDrawCenteredLine(display, "nicht gekoppelt", 48);
+            if (debugEnabled) {
+                Serial.println("DEBUG: FTMS enabled but no bound peer");
+            }
+        }
+    } else {
+        oledDrawCenteredLine(display, "FTMS", 24);
+        oledDrawCenteredLine(display, "aus", 48);
+    }
+    if (i2cBusLock(pdMS_TO_TICKS(40))) {
+        display.sendBuffer();
+        i2cBusUnlock();
+    }
+    delay(2500);
+
+#ifdef ENABLE_BMI270
+    display.clearBuffer();
+    if (imuOk()) {
+        oledDrawCenteredLine(display, "BMI270", 20);
+        oledDrawCenteredLine(display, "Lenker-IMU OK", 44);
+        if (debugEnabled) {
+            Serial.println("DEBUG: BMI270 OK (post-config splash)");
+        }
+    } else {
+        oledDrawCenteredLine(display, "BMI270", 16);
+        oledDrawCenteredLine(display, "FEHLER", 36);
+        oledDrawCenteredLine(display, "Winkel=0", 56);
+        if (debugEnabled) {
+            Serial.println("DEBUG: BMI270 missing (post-config splash)");
+        }
+    }
+    if (i2cBusLock(pdMS_TO_TICKS(40))) {
+        display.sendBuffer();
+        i2cBusUnlock();
+    }
+    delay(2500);
+#endif
+#endif
+}
+
+static void leaveConfigMode(const char* reasonLog, const char* oledLine1, const char* oledLine2) {
+    idTagAtConfigStartInitialized = false;
+    if (debugEnabled && reasonLog != nullptr) {
+        Serial.printf("\nINFO: %s Ending configuration mode.\n", reasonLog);
+    }
+
+#ifdef ENABLE_OLED
+    if (oledLine1 != nullptr) {
+        display.clearBuffer();
+        display.setFont(u8g2_font_7x14_tf);
+        oledDrawCenteredLine(display, oledLine1, 20);
+        if (oledLine2 != nullptr) {
+            oledDrawCenteredLine(display, oledLine2, 40);
+        }
+        oledDrawCenteredLine(display, "Normalbetrieb", 60);
+        display.sendBuffer();
+        delay(1500);
+    }
+#else
+    (void)oledLine1;
+    (void)oledLine2;
+#endif
+
+    server.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    configMode = false;
+    ftmsSetAutoConnectPaused(false);
+    reloadPreferencesAfterConfigExit();
+    showPostConfigHardwareSplash();
+    if (debugEnabled) {
+        Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
+    }
+    connectToWiFi();
+    lastSentIdTag = idTag;
 }
 
 /**
@@ -431,7 +567,6 @@ void setup() {
         (unsigned)ESP.getFreeHeap());
 
     sharedStateBegin();
-    ftmsClientBegin();
 
     if (debugEnabled) { Serial.printf("Setup: debugEnabled= %d\n", debugEnabled); }
 
@@ -447,6 +582,49 @@ void setup() {
     delay(1000);
     preferences.begin("bike-tacho", false);
     getPreferences();
+
+    // FTMS after NVS: runtime flag, bound peer MAC, optional name filter, then stack.
+    {
+      const bool ftmsEn = preferences.getBool("ftms_en", false);
+      ftmsSetRuntimeEnabled(ftmsEn);
+      {
+        const String boundMac = preferences.getString("ftms_mac", "");
+        const String boundName = preferences.getString("ftms_bname", "");
+        const uint8_t boundAddrType = preferences.getUChar("ftms_atype", 0);
+        ftmsSetBoundPeer(boundMac.c_str(), boundName.c_str());
+        ftmsSetBoundAddrType(boundAddrType);
+        if (debugEnabled && (boundMac.length() > 0 || boundName.length() > 0)) {
+          Serial.printf("DEBUG: FTMS bound peer %s (%s) type=%u\n",
+                        boundMac.c_str(), boundName.c_str(),
+                        static_cast<unsigned>(boundAddrType));
+        }
+        String filt = preferences.getString("ftms_filt", "");
+#ifdef FTMS_DEFAULT_NAME_FILTER
+        // HIL default filter only when nothing is paired yet (pairing scan aid).
+        if (filt.length() == 0 && boundMac.length() == 0) {
+          filt = String(FTMS_DEFAULT_NAME_FILTER);
+        }
+#endif
+        ftmsSetBleNameFilter(filt.c_str());
+        if (debugEnabled && filt.length() > 0) {
+          Serial.printf("DEBUG: FTMS name filter \"%s\"\n", filt.c_str());
+        }
+      }
+      {
+        const unsigned int pwr = preferences.getUInt("ftms_pwr", 150);
+        ftmsSetTargetPowerW(static_cast<float>(pwr));
+        if (debugEnabled) {
+          Serial.printf("DEBUG: FTMS default target power %u W\n", pwr);
+        }
+      }
+      ftmsClientBegin();
+      if (ftmsRuntimeEnabled()) {
+        ftmsButtonsBegin();
+        if (debugEnabled) {
+          Serial.println("DEBUG: FTMS runtime enabled — lid buttons on GPIO27/32, PCNT skipped");
+        }
+      }
+    }
     
     // Initialize device management (loads timestamps, firmware version)
     initDeviceManagement();
@@ -614,12 +792,18 @@ void setup() {
 
     // Shared I2C (SDA/SCL): BMI270 must claim Wire *before* U8G2 begin.
     // Calling Wire.begin() after display.begin() leaves the SSD1306 blank.
+    bool imuOkBeforeOled = false;
 #ifdef ENABLE_BMI270
     {
       const int sda = OLED_SDA_PIN;
       const int scl = OLED_SCL_PIN;
       if (!imuBegin(sda, scl) && debugEnabled) {
         Serial.println("DEBUG: BMI270 init failed (steering stays 0)");
+      }
+      imuOkBeforeOled = imuOk();
+      // Failed BMI270 probes can leave SDA stuck — recover before OLED or stripes appear.
+      if (!imuOkBeforeOled) {
+        i2cBusRecover(OLED_SDA_PIN, OLED_SCL_PIN, 100000);
       }
     }
 #elif defined(ENABLE_OLED)
@@ -631,6 +815,13 @@ void setup() {
     display.begin();
     display.setBusClock(100000);
     display.setPowerSave(0);
+    // Deactivate any SSD1306 hardware scroll (garbage I2C can enable it → stripes).
+    {
+      u8x8_t* u8x8 = display.getU8x8();
+      u8x8_cad_StartTransfer(u8x8);
+      u8x8_cad_SendCmd(u8x8, 0x2e);
+      u8x8_cad_EndTransfer(u8x8);
+    }
     display.clearBuffer();
     display.sendBuffer();
     if (debugEnabled) {
@@ -639,36 +830,18 @@ void setup() {
     #endif
 
 #ifdef ENABLE_BMI270
-    // U8G2 begin() reconfigures Wire — re-probe BMI270 if the first claim failed
-    // or the chip NACKed after the OLED took the bus.
-    if (!imuOk()) {
-      delay(50);
+    // U8G2 begin() reconfigures Wire — only re-probe if IMU was OK before OLED.
+    // Retrying when the chip is absent trashes the OLED bus (scrolling stripes).
+    if (imuOkBeforeOled) {
+      delay(20);
       if (!imuBegin(OLED_SDA_PIN, OLED_SCL_PIN) && debugEnabled) {
-        Serial.println("DEBUG: BMI270 retry after OLED begin failed");
+        Serial.println("DEBUG: BMI270 re-claim after OLED begin failed");
       }
     }
     if (imuOk()) {
       imuTaskStart();
     }
-#ifdef ENABLE_OLED
-    // Always show IMU status briefly (debug_mode may be off — otherwise silent fail).
-    {
-      display.clearBuffer();
-      display.setFont(u8g2_font_7x14_tf);
-      if (imuOk()) {
-        oledDrawCenteredLine(display, "Lenker-IMU OK", 28);
-      } else {
-        oledDrawCenteredLine(display, "Lenker-IMU", 20);
-        oledDrawCenteredLine(display, "FEHLER", 40);
-        oledDrawCenteredLine(display, "Winkel=0", 56);
-      }
-      if (i2cBusLock(pdMS_TO_TICKS(40))) {
-        display.sendBuffer();
-        i2cBusUnlock();
-      }
-      delay(1500);
-    }
-#endif
+    // Boot OLED IMU splash removed — status appears later (post-config / Lenker-Null).
 #endif
  
     // RFID reader
@@ -756,7 +929,16 @@ void setup() {
         
         play_startup_tone(); // <-- CALL: 3x short
 
+        // Pause wild FTMS first-match during SoftAP; if already paired, allow
+        // connect so pedaling can end config mode (same role as tacho pulses).
+        ftmsSetAutoConnectPaused(true);
         setupConfigServer();
+        if (ftmsRuntimeEnabled()) {
+          ftmsButtonsBegin();
+          if (ftmsBoundMac()[0] != '\0') {
+            ftmsSetAutoConnectPaused(false);
+          }
+        }
         // Timeout starts after firmware splash + config OLED (not during the 5s version screen).
         configModeStartTime = millis();
 
@@ -809,7 +991,8 @@ void setup() {
         // ... (OLED code for deep sleep wakeup remains) ...
     }
         
-    // Configure PCNT unit
+    // Configure PCNT unit (skipped in FTMS mode — distance from BLE Instant Speed)
+    if (!ftmsRuntimeEnabled()) {
     if (debugEnabled) { Serial.println("Setup: Configuring ESP32 PCNT counter"); }
     pcnt_config_t pcnt_config = {};
     pcnt_config.pulse_gpio_num = SENSOR_PIN;
@@ -829,6 +1012,9 @@ void setup() {
     pcnt_filter_enable(PCNT_UNIT);
     // Start the PCNT counter so it can detect pulses
     pcnt_counter_resume(PCNT_UNIT);
+    } else if (debugEnabled) {
+        Serial.println("Setup: PCNT skipped (FTMS mode)");
+    }
     
     // Set initial send time
     lastDataSendTime = millis();
@@ -902,73 +1088,32 @@ void loop() {
             }
         }
         if (!pulseBaselineAtConfigReady) {
-            pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
-            pulseCountAtConfigStart = currentPulseCount;
-            pulseBaselineAtConfigReady = true;
-            if (debugEnabled) {
-                Serial.printf("DEBUG: Config pulse baseline: %d\n", pulseCountAtConfigStart);
+            // FTMS mode: PCNT is not started (distance from BLE Instant Speed) — skip pulse baseline.
+            if (!ftmsRuntimeEnabled()) {
+                pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
+                pulseCountAtConfigStart = currentPulseCount;
+                if (debugEnabled) {
+                    Serial.printf("DEBUG: Config pulse baseline: %d\n", pulseCountAtConfigStart);
+                }
+            } else {
+                pulseCountAtConfigStart = 0;
+                if (debugEnabled) {
+                    Serial.println("DEBUG: Config pulse baseline skipped (FTMS mode)");
+                }
             }
+            pulseBaselineAtConfigReady = true;
         }
         
         // Only end config mode if:
         // 1. idTag has a value
         // 2. idTag is different from what it was when config mode started (means new RFID tag detected)
         if (idTag.length() > 0 && idTag != idTagAtConfigStart) {
-            idTagAtConfigStartInitialized = false; // Reset for next config mode entry
-            pulseBaselineAtConfigReady = false;
-            if (debugEnabled) { Serial.println("\nINFO: RFID tag detected. Ending configuration mode and switching to normal operation."); }
-            
-            // Note: Tag detected tone is already played in RFID_MFRC522_loop_handler() for every tag detection
-            
-            // NOTE: Do NOT save the detected RFID tag to NVS - it should only be used temporarily
-            // The default_id_tag from Config-GUI or Server config should remain unchanged
-            // The RFID tag will be used temporarily in RAM to start counting pulses immediately
-            
+            // Temporary RFID tag in RAM only — default_id_tag in NVS unchanged.
             if (debugEnabled) {
                 Serial.printf("DEBUG: Using RFID tag temporarily (not saving to NVS): %s\n", idTag.c_str());
-                Serial.println("DEBUG: Default-ID-Tag remains unchanged in NVS");
             }
-
-            #ifdef ENABLE_OLED
-            display.clearBuffer();
-            display.setFont(u8g2_font_7x14_tf);
-            display.drawStr(20, 12, "ID Tag erkannt!");
-            display.drawStr(20, 28, idTag.c_str());
-            oledDrawCenteredLine(display, "Wechsel zu", 44);
-            oledDrawCenteredLine(display, "Normalbetrieb", 60);
-            display.sendBuffer();
-            delay(2000);
-            #endif
-            
-            // Stop config server
-            server.stop();
-            if (debugEnabled) {
-                Serial.println("DEBUG: Config server stopped");
-            }
-            
-            // Disconnect WiFi AP
-            WiFi.softAPdisconnect(true);
-            if (debugEnabled) {
-                Serial.println("DEBUG: WiFi AP disconnected");
-            }
-            
-            // Switch WiFi mode to Station only
-            WiFi.mode(WIFI_STA);
-            
-            // End configuration mode
-            configMode = false;
-            
-            // Connect to WiFi and start normal operation
-            if (debugEnabled) {
-                Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
-            }
-            reloadPreferencesAfterConfigExit();
-            connectToWiFi();
-            lastSentIdTag = idTag;
-            
-            // Continue with normal operation (no restart needed)
-            // The RFID tag in idTag will be used immediately for pulse counting
-            return; // Exit config mode handling, continue with normal mode in next loop iteration
+            leaveConfigMode("RFID tag detected.", "ID Tag erkannt!", idTag.c_str());
+            return;
         }
 
         // --- End configuration mode on timeout ---
@@ -1020,104 +1165,40 @@ void loop() {
             }
             
             // All critical configs are present - switch to normal operation
-            // Reset static variables for next config mode entry
-            idTagAtConfigStartInitialized = false;
-            pulseBaselineAtConfigReady = false;
-            
-            if (debugEnabled) { Serial.println("\nINFO: Configuration mode timeout reached. All critical configurations present. Switching to normal operation and connecting to server."); }
-            
-            #ifdef ENABLE_OLED
-            display.clearBuffer();
-            display.setFont(u8g2_font_7x14_tf);
-            display.drawStr(20, 12, "Config Timeout");
-            oledDrawCenteredLine(display, "Wechsel zu", 28);
-            oledDrawCenteredLine(display, "Normalbetrieb", 44);
-            display.sendBuffer();
-            delay(2000);
-            #endif
-            
-            // Stop config server
-            server.stop();
-            if (debugEnabled) {
-                Serial.println("DEBUG: Config server stopped");
-            }
-            
-            // Disconnect WiFi AP
-            WiFi.softAPdisconnect(true);
-            if (debugEnabled) {
-                Serial.println("DEBUG: WiFi AP disconnected");
-            }
-            
-            // Switch WiFi mode to Station only
-            WiFi.mode(WIFI_STA);
-            
-            // End configuration mode
-            configMode = false;
-            
-            reloadPreferencesAfterConfigExit();
-            
-            // Connect to WiFi and start normal operation (this will also connect to server)
-            if (debugEnabled) {
-                Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
-            }
-            connectToWiFi();
-            lastSentIdTag = idTag;
-            
-            // Continue with normal operation (no restart needed)
-            return; // Exit config mode handling, continue with normal mode in next loop iteration
+            leaveConfigMode(
+                "Configuration mode timeout.",
+                "Config Timeout",
+                "Wechsel zu");
+            return;
         }
 
         // Optional: Pulse detection in config mode for quick switch to normal mode
-        pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
-        if (currentPulseCount > pulseCountAtConfigStart) {
-            // Reset static variables for next config mode entry
-            idTagAtConfigStartInitialized = false;
+        // (disabled in FTMS mode — PCNT not configured; lid buttons are GPIO27/32)
+        if (!ftmsRuntimeEnabled()
+            && (pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount) == ESP_OK)
+            && currentPulseCount > pulseCountAtConfigStart) {
             pulseBaselineAtConfigReady = false;
-            
-            if (debugEnabled) { Serial.println("\nINFO: Pulse detected. Ending configuration mode and switching to normal operation."); }
-            
-            if (debugEnabled) {
-                Serial.println("DEBUG: Pulse detected, switching to normal operation without restart");
-            }
+            leaveConfigMode("Pulse detected.", "Puls erkannt!", "Wechsel zu");
+            return;
+        }
 
-            #ifdef ENABLE_OLED
-            display.clearBuffer();
-            display.setFont(u8g2_font_7x14_tf);
-            display.drawStr(20, 12, "Puls erkannt!");
-            oledDrawCenteredLine(display, "Wechsel zu", 44);
-            oledDrawCenteredLine(display, "Normalbetrieb", 60);
-            display.sendBuffer();
-            delay(2000);
-            #endif
-            
-            // Stop config server
-            server.stop();
-            if (debugEnabled) {
-                Serial.println("DEBUG: Config server stopped");
+        // FTMS: lid button short press or Instant Speed from pedaling ends config
+        // (same UX role as tacho pulses when GPIO4 is the FTMS lid button).
+        if (ftmsRuntimeEnabled()) {
+            if (ftmsBoundMac()[0] != '\0' && ftmsAutoConnectPaused()) {
+                ftmsSetAutoConnectPaused(false);
             }
-            
-            // Disconnect WiFi AP
-            WiFi.softAPdisconnect(true);
-            if (debugEnabled) {
-                Serial.println("DEBUG: WiFi AP disconnected");
+            ftmsClientLoop();
+            const bool buttonExit = ftmsButtonsShortPressEdge();
+            const FtmsSample fs = ftmsClientLastSample();
+            const bool pedalExit = fs.valid && fs.speedKmh >= 1.0f;
+            if (buttonExit || pedalExit) {
+                leaveConfigMode(
+                    buttonExit ? "FTMS lid button." : "FTMS pedaling.",
+                    buttonExit ? "Taste erkannt!" : "FTMS Bewegung!",
+                    "Wechsel zu");
+                return;
             }
-            
-            // Switch WiFi mode to Station only
-            WiFi.mode(WIFI_STA);
-            
-            // End configuration mode
-            configMode = false;
-            
-            reloadPreferencesAfterConfigExit();
-            if (debugEnabled) {
-                Serial.println("DEBUG: Connecting to WiFi and starting normal operation...");
-            }
-            connectToWiFi();
-            lastSentIdTag = idTag;
-            
-            // Continue with normal operation (no restart needed)
-            // Pulse counting will start immediately
-            return; // Exit config mode handling, continue with normal mode in next loop iteration
         }
     } else {
 
@@ -1241,9 +1322,15 @@ void loop() {
             }
         }
 
+        // FTMS lid buttons (when enabled) + BLE client loop pacing via shared-state block below.
+        if (ftmsRuntimeEnabled()) {
+            ftmsButtonsLoop();
+        }
+
         // Only count pulses if data can be sent (valid username and no API key error)
         // Block pulse counting if errors are active, as it makes no sense to count pulses that cannot be sent
-        if (hasValidUsername) {
+        // FTMS mode: no PCNT — distance from Instant Speed integration further below.
+        if (hasValidUsername && !ftmsRuntimeEnabled()) {
         // Query counter value and output in log, but only on change
         pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
         //if (debugEnabled) {
@@ -1311,7 +1398,7 @@ void loop() {
                 ledOnTime = millis();
             }
             }
-        } else {
+        } else if (!ftmsRuntimeEnabled()) {
             // Block pulse counting when errors are active
             // Don't read counter value to prevent counting pulses that cannot be sent
             if (debugEnabled && (millis() % 10000 < 100)) { // Log every ~10 seconds
@@ -1372,23 +1459,62 @@ void loop() {
 
         // BMI270: FreeRTOS task @ ~200 Hz (Core 0). Loop only retries begin + mirrors speed.
         // Deep Sleep stays pulse-based only (IMU must not refresh lastPulseTime).
+        // Never re-probe if the chip was never found — failed probes trash shared OLED I2C
+        // (SSD1306 hardware scroll / stripe garbage). Retry only after a previous success.
         {
             const unsigned long imuNow = millis();
             static unsigned long lastImuRetryMs = 0;
-            if (!imuOk() && (lastImuRetryMs == 0 || (imuNow - lastImuRetryMs) >= 10000)) {
+            static bool imuEverOk = false;
+            if (imuOk()) {
+                imuEverOk = true;
+            } else if (imuEverOk &&
+                       (lastImuRetryMs == 0 || (imuNow - lastImuRetryMs) >= 10000)) {
                 lastImuRetryMs = imuNow;
                 if (imuBegin(OLED_SDA_PIN, OLED_SCL_PIN)) {
                     imuTaskStart();
+                } else {
+                    i2cBusRecover(OLED_SDA_PIN, OLED_SCL_PIN, 100000);
+#ifdef ENABLE_OLED
+                    {
+                      u8x8_t* u8x8 = display.getU8x8();
+                      u8x8_cad_StartTransfer(u8x8);
+                      u8x8_cad_SendCmd(u8x8, 0x2e);
+                      u8x8_cad_EndTransfer(u8x8);
+                    }
+#endif
                 }
             }
             SharedTelemetry st = sharedStateRead();
             st.speedKmh = currentSpeed_kmh;
-            if (ftmsClientActive()) {
-                const FtmsSample fs = ftmsClientLastSample();
-                st.ftmsActive = true;
-                st.ftmsSpeedKmh = fs.speedKmh;
-                st.speedKmh = fs.speedKmh;
-                oledPulseSource = PulseSource::Ftms;
+            if (ftmsRuntimeEnabled()) {
+                if (ftmsClientActive()) {
+                    const FtmsSample fs = ftmsClientLastSample();
+                    st.ftmsActive = true;
+                    st.ftmsSpeedKmh = fs.speedKmh;
+                    st.ftmsPowerW = fs.powerW;
+                    st.ftmsCadenceRpm = fs.cadenceRpm;
+                    st.speedKmh = fs.speedKmh;
+                    currentSpeed_kmh = fs.speedKmh;
+                    oledPulseSource = PulseSource::Ftms;
+                    if (gFtmsLastDistMs == 0) {
+                        gFtmsLastDistMs = imuNow;
+                    } else {
+                        const uint32_t dt = imuNow - gFtmsLastDistMs;
+                        gFtmsLastDistMs = imuNow;
+                        const float dMm = ftmsIntegrateDistanceMm(fs.speedKmh, dt);
+                        gFtmsIntervalDistanceMm += dMm;
+                        totalDistance_mm += dMm;
+                        if (fs.speedKmh >= 1.0f) {
+                            lastPulseTime = imuNow;  // activity for deep-sleep timeout
+                        }
+                    }
+                } else {
+                    st.ftmsActive = false;
+                    currentSpeed_kmh = 0.0f;
+                    st.speedKmh = 0.0f;
+                    gFtmsLastDistMs = imuNow;
+                    oledPulseSource = PulseSource::Ftms;
+                }
             } else {
                 st.ftmsActive = false;
                 oledPulseSource = PulseSource::Tacho;
@@ -1396,6 +1522,18 @@ void loop() {
             st.updatedMs = imuNow;
             sharedStateWrite(st);
             ftmsClientLoop();
+            if (ftmsTakeBoundPeerDirty()) {
+                preferences.begin("bike-tacho", false);
+                preferences.putString("ftms_mac", ftmsBoundMac());
+                preferences.putString("ftms_bname", ftmsBoundName());
+                preferences.putUChar("ftms_atype", ftmsBoundAddrType());
+                preferences.end();
+                if (debugEnabled) {
+                    Serial.printf("DEBUG: FTMS bound peer persisted mac=%s type=%u\n",
+                                  ftmsBoundMac(),
+                                  static_cast<unsigned>(ftmsBoundAddrType()));
+                }
+            }
         }
 
 #ifdef ENABLE_OLED
@@ -1487,11 +1625,16 @@ void loop() {
            if (debugEnabled) {
               Serial.println("DEBUG: Sending data");
             }
-            // Calculate distance traveled and speed in last interval
-            //pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
-            int16_t pulsesInInterval = currentPulseCount - pulsesAtLastSend;
-            // wheel_size is in mm, so result is in mm
-            distanceInInterval_mm = (float)pulsesInInterval * wheel_size;
+            int16_t pulsesInInterval = 0;
+            if (ftmsRuntimeEnabled()) {
+              distanceInInterval_mm = gFtmsIntervalDistanceMm;
+              pulsesInInterval = 0;
+            } else {
+              // Calculate distance traveled and speed in last interval (tacho)
+              pulsesInInterval = currentPulseCount - pulsesAtLastSend;
+              // wheel_size is in mm, so result is in mm
+              distanceInInterval_mm = (float)pulsesInInterval * wheel_size;
+            }
             if (debugEnabled) {
               Serial.printf("DEBUG: pulsesInInterval: %d | distanceInInterval_mm: %.1f mm\n", pulsesInInterval, distanceInInterval_mm);
             }
@@ -1510,6 +1653,9 @@ void loop() {
               if (responseCode > 0 && responseCode < 300) { // HTTP status codes 2xx are usually successful
                     lastDataSendTime = millis();
                     pulsesAtLastSend = currentPulseCount;
+                    if (ftmsRuntimeEnabled()) {
+                      gFtmsIntervalDistanceMm = 0.0f;
+                    }
                     // Update lastSentIdTag here since data was sent successfully
                     lastSentIdTag = idTag;
                     // Clear server error backoff on success
@@ -1667,10 +1813,14 @@ void loop() {
               }
           }
           
-          // Deep Sleep is pulse-timeout based only (classic). OLED stays on until sleepOn().
-          if (digitalRead(SENSOR_PIN) == HIGH) {
+          // Deep Sleep after inactivity. Wake: tacho GPIO4, or FTMS lid button L.
+          // OLED stays on until sleepOn(). Require wake pin HIGH (not pressed) before sleep.
+          const gpio_num_t wakePin = deepSleepWakeGpio();
+          pinMode(static_cast<uint8_t>(wakePin), INPUT_PULLUP);
+          if (digitalRead(static_cast<uint8_t>(wakePin)) == HIGH) {
             if (debugEnabled) {
-              Serial.println("DEBUG: Pin is HIGH. Switching to deep sleep mode.");
+              Serial.printf("DEBUG: Wake pin GPIO%d HIGH. Switching to deep sleep mode.\n",
+                            static_cast<int>(wakePin));
             }
 
             // --- OLED control: Turn off display ---
@@ -1683,8 +1833,13 @@ void loop() {
             display.setFont(u8g2_font_7x14_tf);
             display.drawStr(0, 12, "Keine Impulse mehr!");
             display.drawStr(5, 28, "Ich geh schlafen!");
-            display.drawStr(30, 44, "Strampeln");  // 
-            display.drawStr(10, 60, "weckt mich auf" );  // 
+            if (ftmsRuntimeEnabled()) {
+                display.drawStr(20, 44, "Deckel-Taste");
+                display.drawStr(10, 60, "weckt mich auf");
+            } else {
+                display.drawStr(30, 44, "Strampeln");
+                display.drawStr(10, 60, "weckt mich auf");
+            }
             display.sendBuffer();
             delay(10000);
 
@@ -1703,11 +1858,12 @@ void loop() {
             digitalWrite(VEXT_PIN, HIGH);
             #endif
 
-            esp_sleep_enable_ext0_wakeup((gpio_num_t)SENSOR_PIN, LOW);
+            enableDeepSleepWakePin(wakePin);
             esp_deep_sleep_start();
           } else {
              if (debugEnabled) {
-                Serial.println("DEBUG: Pin is already LOW. Deep sleep will be delayed until pin goes HIGH.");
+                Serial.printf("DEBUG: Wake pin GPIO%d already LOW. Deep sleep delayed.\n",
+                              static_cast<int>(wakePin));
              }
             // Stay in loop and wait until pin goes HIGH again.
             lastPulseTime = millis();
@@ -1791,6 +1947,12 @@ void connectToWiFi() {
           Serial.printf("DEBUG: free_heap=%u WiFi_sleep=%s\n",
                         (unsigned)ESP.getFreeHeap(),
                         gameRealtimeEnabled ? "off(game_rt)" : "policy");
+        }
+
+        // SoftAP pairing / WIFI_AP_STA leaves NimBLE able to scan but unable to
+        // complete GATT connect until a full stack restart (deep-sleep also fixes).
+        if (ftmsRuntimeEnabled()) {
+            ftmsRestartBleStack("wifi_sta_up");
         }
         
         // Update display if WiFi error was just resolved
@@ -2555,21 +2717,18 @@ void displayNVSConfig() {
 
 
 /**
- * @brief Configures ESP32 deep sleep wakeup trigger.
- * 
- * Sets up the sensor pin (SENSOR_PIN) as wakeup source for deep sleep mode.
- * The device will wake up when the pin goes LOW.
- * 
- * @note Hardware interaction: SENSOR_PIN (GPIO configuration for wakeup)
- * @note Side effects: Configures ESP32 sleep wakeup source
+ * @brief Configures ESP32 deep sleep wakeup trigger (ext0, active LOW).
+ *
+ * Tacho: SENSOR_PIN. FTMS: lid button L (FTMS_BTN_L_PIN / GPIO27).
  */
 void setupDeepSleep() {
-    // Enable wakeup from deep sleep only via sensor pin
-    // Configures ESP32 to wake up on LOW signal on sensor pin
+    const gpio_num_t wakePin = deepSleepWakeGpio();
     if (debugEnabled) {
-      Serial.println("Setting up deep sleep wakeup.");
+      Serial.printf("Setting up deep sleep wakeup on GPIO%d (%s).\n",
+                    static_cast<int>(wakePin),
+                    ftmsRuntimeEnabled() ? "FTMS lid L" : "tacho");
     }
-    esp_sleep_enable_ext0_wakeup((gpio_num_t)SENSOR_PIN, LOW); 
+    enableDeepSleepWakePin(wakePin);
 }
 
 
@@ -2797,7 +2956,9 @@ void resetDistanceCounters() {
     pulsesAtLastSend = 0;
     lastPulseCount = 0;
     currentPulseCount = 0; // Also reset current counter value
-    pcnt_counter_clear(PCNT_UNIT); // Reset hardware counter
+    if (!ftmsRuntimeEnabled()) {
+        pcnt_counter_clear(PCNT_UNIT); // Reset hardware counter (tacho only)
+    }
     
     // Reset speed calculation variables
     currentSpeed_kmh = 0.0;
@@ -3231,46 +3392,77 @@ void maybeConfirmSteeringZero() {
     display_SteeringZeroHint();
 #endif
 
-    int16_t baseline = 0;
-    pcnt_get_counter_value(PCNT_UNIT, &baseline);
     unsigned long lastImuMs = millis();
     unsigned long lastRedrawMs = lastImuMs;
 
-    while (true) {
-        int16_t nowCount = 0;
-        pcnt_get_counter_value(PCNT_UNIT, &nowCount);
-        const int16_t delta = static_cast<int16_t>(nowCount - baseline);
-        if (delta >= kConfirmPulses) {
-            break;
+    if (ftmsRuntimeEnabled()) {
+        // No PCNT in FTMS mode — confirm when Instant Speed shows motion (or timeout).
+        // Must drive ftmsClientLoop here: this wait runs inside connectToWiFi before
+        // the main loop, otherwise BLE never connects and OLED stays on FTMS ?.
+        const unsigned long startMs = millis();
+        while (true) {
+            ftmsClientLoop();
+            const unsigned long nowMs = millis();
+            const FtmsSample fs = ftmsClientLastSample();
+            if ((fs.valid && fs.speedKmh >= 1.0f) || (nowMs - startMs) >= 15000) {
+                break;
+            }
+            float dt = 0.02f;
+            if (lastImuMs > 0) {
+                dt = (nowMs - lastImuMs) / 1000.0f;
+            }
+            lastImuMs = nowMs;
+            imuUpdate(dt);
+#ifdef ENABLE_OLED
+            if (nowMs - lastRedrawMs >= 80) {
+                display_SteeringZeroHint();
+                lastRedrawMs = nowMs;
+            }
+#endif
+            delay(15);
+            yield();
         }
+    } else {
+        int16_t baseline = 0;
+        pcnt_get_counter_value(PCNT_UNIT, &baseline);
 
-        const unsigned long nowMs = millis();
-        float dt = 0.02f;
-        if (lastImuMs > 0) {
-            dt = (nowMs - lastImuMs) / 1000.0f;
-        }
-        lastImuMs = nowMs;
-        imuUpdate(dt);
+        while (true) {
+            int16_t nowCount = 0;
+            pcnt_get_counter_value(PCNT_UNIT, &nowCount);
+            const int16_t delta = static_cast<int16_t>(nowCount - baseline);
+            if (delta >= kConfirmPulses) {
+                break;
+            }
+
+            const unsigned long nowMs = millis();
+            float dt = 0.02f;
+            if (lastImuMs > 0) {
+                dt = (nowMs - lastImuMs) / 1000.0f;
+            }
+            lastImuMs = nowMs;
+            imuUpdate(dt);
 
 #ifdef ENABLE_OLED
-        if (nowMs - lastRedrawMs >= 80) {
-            display_SteeringZeroHint();
-            lastRedrawMs = nowMs;
-        }
+            if (nowMs - lastRedrawMs >= 80) {
+                display_SteeringZeroHint();
+                lastRedrawMs = nowMs;
+            }
 #endif
-        delay(15);
-        yield();
+            delay(15);
+            yield();
+        }
+
+        // Sync pulse bookkeeping so confirm pedaling does not spike speed on next tick.
+        pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
+        lastPulseCount = currentPulseCount;
+        totalDistance_mm = (float)currentPulseCount * wheel_size;
     }
 
     imuZeroSteering();
     steeringZeroDoneForTag = idTag;
 
-    // Sync pulse bookkeeping so confirm pedaling does not spike speed on next tick.
-    pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount);
-    lastPulseCount = currentPulseCount;
     previousPulseTime = millis();
     lastPulseTime = previousPulseTime;
-    totalDistance_mm = (float)currentPulseCount * wheel_size;
     currentSpeed_kmh = 0.0f;
     speedHistoryIndex = 0;
     speedHistoryCount = 0;

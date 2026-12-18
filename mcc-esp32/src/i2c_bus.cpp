@@ -21,6 +21,30 @@ void i2cBusBegin(int sdaPin, int sclPin, uint32_t hz) {
   }
   Wire.begin(sdaPin, sclPin);
   Wire.setClock(hz);
+  Wire.setTimeOut(50);
+  gBegun = true;
+}
+
+void i2cBusRecover(int sdaPin, int sclPin, uint32_t hz) {
+  if (gI2cMutex == nullptr) {
+    gI2cMutex = xSemaphoreCreateMutex();
+  }
+  Wire.end();
+  delay(5);
+  // Release stuck slaves: brief clock pulses with SDA free.
+  pinMode(sdaPin, INPUT_PULLUP);
+  pinMode(sclPin, OUTPUT);
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(sclPin, LOW);
+    delayMicroseconds(5);
+    digitalWrite(sclPin, HIGH);
+    delayMicroseconds(5);
+  }
+  pinMode(sclPin, INPUT_PULLUP);
+  delay(2);
+  Wire.begin(sdaPin, sclPin);
+  Wire.setClock(hz);
+  Wire.setTimeOut(50);
   gBegun = true;
 }
 

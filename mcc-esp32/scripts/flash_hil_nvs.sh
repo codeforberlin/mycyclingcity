@@ -91,7 +91,13 @@ rows = [
     ("default_id_tag", "data", "string", cfg["default_id_tag"]),
     ("idTag", "data", "string", cfg["default_id_tag"]),
     ("sendInterval", "data", "u32", "30"),
+    # Skip SoftAP config on next boot (cleared by firmware after read).
     ("configExit", "data", "u8", "1"),
+    # Firmware getFloat("wheel_size", 2075) default is enough after erase; blob float
+    # encoding is awkward in nvs_partition_gen — omit unless needed.
+    ("debugEnabled", "data", "u8", "1"),
+    # FTMS off after restore (GPIO4 = tacho again).
+    ("ftms_en", "data", "u8", "0"),
 ]
 csv_path = "$WORKDIR/nvs.csv"
 bin_path = "$WORKDIR/nvs.bin"

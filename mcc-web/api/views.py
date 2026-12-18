@@ -2327,6 +2327,32 @@ def device_config_report(request: HttpRequest) -> JsonResponse:
         
         # Refresh from database to ensure we have the latest request_config_comparison value
         config.refresh_from_db()
+
+        # Persist FTMS discovery + local pairing from device when present.
+        update_fields = []
+        discovery = reported_config.get("ftms_discovered")
+        if isinstance(discovery, dict) and discovery.get("valid"):
+            config.last_ftms_discovery = discovery
+            update_fields.append("last_ftms_discovery")
+        bound_mac = reported_config.get("ftms_bound_ble_mac")
+        if isinstance(bound_mac, str):
+            mac = bound_mac.strip()[:18]
+            if mac != (config.ftms_bound_ble_mac or ""):
+                config.ftms_bound_ble_mac = mac
+                update_fields.append("ftms_bound_ble_mac")
+        bound_name = reported_config.get("ftms_bound_ble_name")
+        if isinstance(bound_name, str):
+            name = bound_name.strip()[:64]
+            if name != (config.ftms_bound_ble_name or ""):
+                config.ftms_bound_ble_name = name
+                update_fields.append("ftms_bound_ble_name")
+        if "ftms_enabled" in reported_config:
+            enabled = bool(reported_config.get("ftms_enabled"))
+            if enabled != config.ftms_enabled:
+                config.ftms_enabled = enabled
+                update_fields.append("ftms_enabled")
+        if update_fields:
+            config.save(update_fields=update_fields)
         
         logger.info(f"[device_config_report] Device {device_id}: request_config_comparison={config.request_config_comparison}, created={created}")
         
@@ -2345,7 +2371,11 @@ def device_config_report(request: HttpRequest) -> JsonResponse:
             server_config_dict = config.to_dict()
             
             # Fields that should be excluded from comparison (security or device-only)
-            excluded_fields = {'device_api_key', 'wifi_password'}  # device_api_key is not sent for security, wifi_password is never sent
+            excluded_fields = {
+                'device_api_key',
+                'wifi_password',
+                'ftms_profile',  # nested dict; compare via dedicated admin discovery
+            }
             
             for key, server_value in server_config_dict.items():
                 # Skip excluded fields

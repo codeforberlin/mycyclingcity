@@ -234,6 +234,66 @@ class DeviceConfiguration(models.Model):
         ),
     )
 
+    ftms_enabled = models.BooleanField(
+        default=False,
+        verbose_name=_("FTMS aktiv"),
+        help_text=_(
+            "Wenn aktiv, nutzt die MCC-Box einen BLE-FTMS-Trainer statt Tacho/PCNT "
+            "(Deckel-Tasten L=GPIO27 / R=GPIO32). Distanz aus Instant Speed."
+        ),
+    )
+    ftms_profile = models.ForeignKey(
+        "FtmsCapabilityProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="device_configurations",
+        verbose_name=_("FTMS-Fähigkeitsprofil"),
+        help_text=_("Benanntes Profil der vom Trainer unterstützten FTMS-Parameter."),
+    )
+    ftms_ble_name_filter = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        verbose_name=_("FTMS BLE-Name-Filter"),
+        help_text=_(
+            "Optional: nur Trainer mit diesem Namensanteil verbinden "
+            "(HIL-Simulator: MCC-FTMS-SIM). Primäre Zuordnung: gebundene BLE-MAC "
+            "aus dem Box-Konfigmenü."
+        ),
+    )
+    ftms_bound_ble_mac = models.CharField(
+        max_length=18,
+        blank=True,
+        default="",
+        verbose_name=_("FTMS gebundene BLE-MAC"),
+        help_text=_(
+            "Vom Gerät gemeldete Kopplung (Box-Konfigmenü unter 192.168.4.1). "
+            "Die Box verbindet nur diesen Trainer."
+        ),
+    )
+    ftms_bound_ble_name = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        verbose_name=_("FTMS gebundener BLE-Name"),
+        help_text=_("Anzeigename des gekoppelten FTMS-Trainers (von der Box gemeldet)."),
+    )
+    ftms_default_target_power_w = models.PositiveIntegerField(
+        default=150,
+        verbose_name=_("FTMS Start-Leistung (W)"),
+        help_text=_(
+            "Sollleistung in Watt nach Einschalten / Config-Fetch (Watt-Modus). "
+            "Am Gerät mit Deckel-Tasten weiter verstellbar (0–2000 W)."
+        ),
+    )
+    last_ftms_discovery = models.JSONField(
+        null=True,
+        blank=True,
+        verbose_name=_("Letzte FTMS-Discovery"),
+        help_text=_("Vom Gerät gemeldete FTMS-Features (0x2ACC) nach BLE-Connect."),
+    )
+
     request_config_comparison = models.BooleanField(
         default=False,
         verbose_name=_("Konfigurationsvergleich anfordern"),
@@ -509,7 +569,17 @@ class DeviceConfiguration(models.Model):
             'paedagogischer_bonus': self.paedagogischer_bonus,
             'device_api_key': self.device_specific_api_key or '',
             'config_fetch_interval_seconds': self.config_fetch_interval_seconds,
+            'ftms_enabled': self.ftms_enabled,
+            'ftms_ble_name_filter': self.ftms_ble_name_filter or '',
+            'ftms_ble_mac': self.ftms_bound_ble_mac or '',
+            'ftms_bound_ble_name': self.ftms_bound_ble_name or '',
+            'ftms_default_target_power_w': int(self.ftms_default_target_power_w or 150),
         }
+        if self.ftms_profile_id and self.ftms_profile is not None:
+            payload['ftms_profile'] = {
+                'name': self.ftms_profile.name,
+                'features': self.ftms_profile.features or {},
+            }
         payload.update(self.mqtt_client_config_block())
         return payload
     
@@ -621,6 +691,64 @@ class DeviceGameRealtimeBinding(models.Model):
 
     def __str__(self) -> str:
         return f"{self.device.name} → {self.game_session_id}"
+
+
+class FtmsCapabilityProfile(models.Model):
+    """Named FTMS trainer capability set (from discovery or manual)."""
+
+    class Source(models.TextChoices):
+        MANUAL = "manual", _("Manuell")
+        DISCOVERED = "discovered", _("Vom Gerät erkannt")
+
+    name = models.CharField(
+        max_length=120,
+        unique=True,
+        verbose_name=_("Name"),
+        help_text=_("Dedizierter Anzeigename für dieses FTMS-Profil."),
+    )
+    features = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name=_("Features"),
+        help_text=_(
+            "Unterstützte Parameter, z. B. speed, cadence, power, "
+            "target_power, target_inclination."
+        ),
+    )
+    source = models.CharField(
+        max_length=16,
+        choices=Source.choices,
+        default=Source.MANUAL,
+        verbose_name=_("Quelle"),
+    )
+    notes = models.TextField(blank=True, default="", verbose_name=_("Notizen"))
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_("Erstellt am"))
+    updated_at = models.DateTimeField(auto_now=True, verbose_name=_("Aktualisiert am"))
+
+    class Meta:
+        verbose_name = _("FTMS-Fähigkeitsprofil")
+        verbose_name_plural = _("FTMS-Fähigkeitsprofile")
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+    @classmethod
+    def features_from_discovery(cls, discovery: dict) -> dict:
+        """Normalize device report ftms_discovered into a features dict."""
+        if not isinstance(discovery, dict):
+            return {}
+        return {
+            "speed": bool(discovery.get("has_speed", True)),
+            "cadence": bool(discovery.get("has_cadence", False)),
+            "power": bool(discovery.get("has_power", False)),
+            "target_power": bool(discovery.get("target_power", False)),
+            "target_inclination": bool(discovery.get("target_inclination", False)),
+            "machine_features": discovery.get("machine_features", 0),
+            "target_features": discovery.get("target_features", 0),
+            "ble_name": discovery.get("ble_name") or "",
+            "ble_mac": discovery.get("ble_mac") or "",
+        }
 
 
 class DeviceConfigurationReport(models.Model):

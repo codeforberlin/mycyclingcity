@@ -37,12 +37,13 @@ Das OLED zeigt kurz **„WLAN verbunden“**, danach oft **„keine Verbindung�
 | Schritt | Prüfen / starten |
 |--------|-------------------|
 | 1 | Hotspot: `nmcli device status` → `wlp9s0` **MCC-DEV-LAB**, IP **10.42.0.1** (Connection autoconnect ist ok) |
-| 2 | **`route_localnet`** (einmal pro Boot, sonst AP-Clients erreichen Docker nicht): `sudo sysctl -w net.ipv4.conf.wlp9s0.route_localnet=1` (auch in `setup_hil_host.sh` beim Hotspot-Start) |
-| 3 | **Docker-Stack** inkl. `mosquitto` + `mqtt_ingest` (wird nach manuellem `docker compose stop` **nicht** von `restart: unless-stopped` wieder hochgefahren): `cd /data/appl/mcc/mcc-web && MCC_DOCKER_HIL_OVERRIDE=1 ./scripts/mcc-docker.sh start` — MQTTS auf `10.42.0.1:8883` (DEV-Zertifikate unter `/data/var/mcc/mosquitto/certs/`); bei leerem/veraltetem Broker-ACL einmal Admin **MQTT-Diagnose → ACL synchronisieren** oder `./scripts/mcc-docker.sh manage sync_mqtt_broker_acl` |
-| 4 | API: `curl -s -o /dev/null -w '%{http_code}\n' http://10.42.0.1:8001/admin/login/` → **302** |
-| 5 | **Erst dann** ESP32 resetten (oder ~10 s Config-Timeout abwarten), damit er nicht gegen einen noch gestoppten Gunicorn sendet |
+| 2 | **`route_localnet`** (einmal pro Boot): `sudo sysctl -w net.ipv4.conf.wlp9s0.route_localnet=1` (auch in `setup_hil_host.sh` beim Hotspot-Start) |
+| 3 | **`ip_forward=1` + nft `mcc_hil`**: Docker published `10.42.0.1:8001` per DNAT → Compose-Bridge braucht FORWARD. Isolation: AP→Docker-Ports erlaubt, AP→`eno1` drop. Prüfen: `cat /proc/sys/net/ipv4/ip_forward` → **1**; bei Bedarf `sudo ./scripts/setup_hil_host.sh install` |
+| 4 | **Docker-Stack** inkl. `mosquitto` + `mqtt_ingest` (wird nach manuellem `docker compose stop` **nicht** von `restart: unless-stopped` wieder hochgefahren): `cd /data/appl/mcc/mcc-web && MCC_DOCKER_HIL_OVERRIDE=1 ./scripts/mcc-docker.sh start` — MQTTS auf `10.42.0.1:8883` (DEV-Zertifikate unter `/data/var/mcc/mosquitto/certs/`); bei leerem/veraltetem Broker-ACL einmal Admin **MQTT-Diagnose → ACL synchronisieren** oder `./scripts/mcc-docker.sh manage sync_mqtt_broker_acl` |
+| 5 | API: `curl -s -o /dev/null -w '%{http_code}\n' http://10.42.0.1:8001/admin/login/` → **302** |
+| 6 | **Erst dann** ESP32 resetten (oder Config-Timeout abwarten), damit er nicht gegen einen noch gestoppten Gunicorn sendet |
 
-Ohne Schritt 2–3: Serial **`connection refused`** auf `http://10.42.0.1:8001/...`, obwohl `WiFi.localIP()` z. B. `10.42.0.204` ist.
+Ohne Schritt 2–4: Serial **`connection refused`** auf `http://10.42.0.1:8001/...`, obwohl `WiFi.localIP()` z. B. `10.42.0.204` ist und `curl` vom Host auf `10.42.0.1:8001` funktioniert (Host nutzt docker-proxy/INPUT, ESP den DNAT/FORWARD-Pfad).
 
 ## IoT-Gerät
 
@@ -55,6 +56,24 @@ Ohne Schritt 2–3: Serial **`connection refused`** auf `http://10.42.0.1:8001/.
   ./scripts/flash_hil_nvs.sh mccentw01_6C90   # optional: WLAN/Keys in NVS
   ```
   Nach NVS-Flash einmalig `configExit` im Skript: nächster Kaltstart überspringt den Config-AP komplett; ohne `configExit` gilt nur der verkürzte Timeout.
+
+### FTMS-Simulator (zweiter Wemos D1 Mini32)
+
+Zweiter ESP32 als BLE-Peripheral (kein WLAN). Quellbaum: `mcc-esp32/ftms_simulator/`.
+
+| Thema | Details |
+|--------|---------|
+| Flash | `cd mcc-esp32/ftms_simulator && pio run -e ftms_simulator -t upload --upload-port /dev/ttyFTMS_SIM` |
+| Serial | `115200`, Prefix `[FTMS-SIM]`, CLI: `SET SPEED=…`, `DEBUG ON\|OFF`, `GET STATUS`, `HELP` |
+| OLED | I2C SSD1306 128×64 an **SDA=21 / SCL=22** (wie MCC-Box): Link, Ist-Telemetrie, Control-Point-Sollwerte |
+| MCC-Box FTMS | Env `wemos_d1_mini32_hil_ftms` (NimBLE). **Kopplung:** Config-AP `MCC_…` → `http://192.168.4.1` → Abschnitt FTMS → scannen → **Koppeln** (MAC landet in NVS und per Config-Report im Admin). Zwei Trainer im Raum = zwei Boxen, jeweils eigene MAC. |
+| udev | Beide Boards gleichzeitig: Symlinks nach **USB-Port** (`KERNELS==1-2` → `/dev/ttyMCC_BOX`, `1-3` → `/dev/ttyFTMS_SIM`). Einmalig: `sudo mcc-web/scripts/setup_hil_host.sh install`. Kabel fest in denselben Buchsen lassen. |
+
+Deckel-Tasten an der Box (nur bei FTMS): L=GPIO27, R=GPIO32 — kurz ±, beide lang Modus W/%, beide >20 s Neustart. (GPIO4 bleibt Tacho/PCNT.) Deep Sleep: Aufwachen per **Deckel-Taste L** (GPIO27); Tacho-Betrieb weiter per Puls auf GPIO4.
+
+**FTMS koppeln (mehrere D100):** Beim Start der Box SoftAP verbinden, Konfigseite öffnen, **FTMS scannen**, den gewünschten Trainer wählen und koppeln, speichern. Ohne gebundene MAC verbindet die Box keinen Trainer (kein first-match). Die gebundene MAC/Name erscheinen in Admin → Gerätekonfiguration (readonly, Quelle Box).
+
+**Config-Mode verlassen (FTMS):** Kurz **Deckel-Taste L oder R**, oder **strampeln** (Instant Speed ≥ 1 km/h am gekoppelten Trainer) — analog zum Tacho-Puls. Weiterhin: RFID, Timeout, Neustart-Button.
 
 ## Tablet
 

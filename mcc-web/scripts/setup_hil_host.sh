@@ -54,13 +54,21 @@ require_root() {
 
 install_udev() {
   local rules="/etc/udev/rules.d/99-mcc-esp32.rules"
+  # Both cheap CP2102 clones often share ATTRS{serial}=="0001" — distinguish by USB hub port
+  # (KERNELS). Host inventory 2025-12 / 2026-03: root-hub port 1-2 = MCC-Box, 1-3 = FTMS-Sim.
+  # Keep cables in the same physical sockets. Re-check with:
+  #   udevadm info -a -n /dev/ttyUSB0 | grep KERNELS
   cat >"$rules" <<'EOF'
-# MCC HIL: stable serial symlinks (adjust KERNELS or serial when a second CP2102 is added)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="0001", SYMLINK+="ttyMCC_BOX", GROUP="dialout", MODE="0666"
+# MCC HIL: stable serial symlinks by USB port (both CP2102 may report serial 0001)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", KERNELS=="1-2", SYMLINK+="ttyMCC_BOX", GROUP="dialout", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", KERNELS=="1-3", SYMLINK+="ttyFTMS_SIM", GROUP="dialout", MODE="0666"
 EOF
   udevadm control --reload-rules
   udevadm trigger
   echo "Installed $rules"
+  echo "  /dev/ttyMCC_BOX  ← USB hub port 1-2"
+  echo "  /dev/ttyFTMS_SIM  ← USB hub port 1-3"
+  ls -la /dev/ttyMCC_BOX /dev/ttyFTMS_SIM 2>/dev/null || echo "  (re-plug boards or: sudo udevadm trigger)"
 }
 
 setup_hotspot_nmcli() {
@@ -98,9 +106,12 @@ setup_hotspot_nmcli() {
 }
 
 setup_firewall_isolation() {
-  # Allow clients to reach this host only; do not forward DEV-WLAN into internal LAN or internet.
-  sysctl -w net.ipv4.ip_forward=0
+  # Docker publishes 10.42.0.1:8001 via iptables DNAT into the compose bridge.
+  # That path is FORWARD (not INPUT), so ip_forward must be on. Isolation means:
+  # allow AP → Docker MCC ports, never AP → corporate uplink.
+  sysctl -w net.ipv4.ip_forward=1
   local hil_if="$HIL_WIFI_IF"
+  local uplink_if="$HIL_UPLINK_IF"
   if ! ip link show "$hil_if" >/dev/null 2>&1; then
     hil_if="$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2=="wifi" && $1!~/^p2p/{print $1; exit}')"
   fi
@@ -110,6 +121,9 @@ setup_firewall_isolation() {
 table inet mcc_hil {
   chain forward {
     type filter hook forward priority 0; policy drop;
+    ct state established,related accept
+    iifname "$hil_if" oifname "$uplink_if" drop
+    iifname "$hil_if" tcp dport { 8001, 8002, 1883, 8883 } accept
   }
   chain input {
     type filter hook input priority 0; policy accept;
@@ -119,12 +133,18 @@ table inet mcc_hil {
   }
 }
 EOF
-    echo "nftables mcc_hil isolation applied (forward drop; input on $hil_if for MCC ports)."
+    echo "nftables mcc_hil isolation applied (ip_forward=1; AP→Docker MCC ports; no AP→$uplink_if)."
   else
     iptables -P FORWARD DROP
+    iptables -C FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
+      || iptables -I FORWARD 1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    iptables -C FORWARD -i "$hil_if" -o "$uplink_if" -j DROP 2>/dev/null \
+      || iptables -I FORWARD 2 -i "$hil_if" -o "$uplink_if" -j DROP
+    iptables -C FORWARD -i "$hil_if" -p tcp -m multiport --dports 8001,8002,1883,8883 -j ACCEPT 2>/dev/null \
+      || iptables -I FORWARD 3 -i "$hil_if" -p tcp -m multiport --dports 8001,8002,1883,8883 -j ACCEPT
     iptables -A INPUT -i "$hil_if" -s "$HIL_IPV4_CIDR" -p tcp -m multiport --dports 8001,8002,1883,8883 -j ACCEPT
     iptables -A INPUT -i "$hil_if" -s "$HIL_IPV4_CIDR" -p udp --dport 123 -j ACCEPT
-    echo "iptables FORWARD DROP; INPUT rules on $hil_if"
+    echo "iptables: ip_forward=1; AP→Docker MCC ports; DROP AP→$uplink_if"
   fi
 }
 
@@ -146,6 +166,10 @@ cmd_status() {
   nmcli -f DEVICE,TYPE,STATE,CONNECTION device
   echo "=== $HIL_WIFI_IF addresses ==="
   ip -4 addr show "$HIL_WIFI_IF" 2>/dev/null || true
+  echo "=== ip_forward (must be 1 for Docker publish on ${HIL_HOST_IP}) ==="
+  cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+  echo "=== nft mcc_hil (forward) ==="
+  nft list chain inet mcc_hil forward 2>/dev/null || echo "(no mcc_hil table — run: sudo $0 install)"
   echo "=== Listening 8001 ==="
   ss -tlnp | grep 8001 || true
 }

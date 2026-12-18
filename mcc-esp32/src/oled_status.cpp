@@ -5,6 +5,7 @@
 #include "oled_status.h"
 
 #include "configserver.h"
+#include "ftms_client.h"
 #include "i2c_bus.h"
 #include "imu_bmi270.h"
 #include "mqtt_transport.h"
@@ -47,6 +48,27 @@ void fillOledStatusSnapshot(OledStatusSnapshot* out) {
   s.hasGameSession = gameSessionId.length() > 0;
   s.pulseSource = oledPulseSource;
   s.displayMode = oledServerDisplayMode;
+  s.ftmsRuntimeEnabled = ftmsRuntimeEnabled();
+  switch (ftmsLinkState()) {
+    case FtmsLinkState::Scanning:
+      s.ftmsLink = OledFtmsLinkState::Scanning;
+      break;
+    case FtmsLinkState::Connected:
+      s.ftmsLink = OledFtmsLinkState::Connected;
+      break;
+    case FtmsLinkState::Lost:
+      s.ftmsLink = OledFtmsLinkState::Lost;
+      break;
+    default:
+      s.ftmsLink = OledFtmsLinkState::Off;
+      break;
+  }
+  s.ftmsMode = (ftmsControlMode() == FtmsControlMode::Grade)
+      ? OledFtmsControlMode::Grade
+      : OledFtmsControlMode::Power;
+  s.ftmsTargetPowerW = ftmsTargetPowerW();
+  s.ftmsTargetGradePct = ftmsTargetGradePct();
+  s.ftmsModeSupported = ftmsCurrentModeSupported();
   s.speedKmh = currentSpeed_kmh;
   s.steeringValid = imuOk();
   s.steeringDeg = imuSteeringDeg();
@@ -73,6 +95,37 @@ String formatStatusLine1(const OledStatusSnapshot& s) {
   }
   if (s.configMode) {
     return "CONFIG";
+  }
+
+  // FTMS runtime: mode + setpoint take precedence (width budget ~18 chars @ 7x14).
+  if (s.ftmsRuntimeEnabled && !s.testActive) {
+    if (s.ftmsLink == OledFtmsLinkState::Scanning) {
+      return "FTMS …";
+    }
+    if (s.ftmsLink == OledFtmsLinkState::Lost || s.ftmsLink == OledFtmsLinkState::Off) {
+      return "FTMS ?";
+    }
+    char buf[24];
+    if (s.ftmsMode == OledFtmsControlMode::Power) {
+      if (!s.ftmsModeSupported) {
+        return "FTMS W:--";
+      }
+      snprintf(buf, sizeof(buf), "FTMS W:%.0f", s.ftmsTargetPowerW);
+    } else {
+      if (!s.ftmsModeSupported) {
+        return "FTMS %:--";
+      }
+      char grade[12];
+      snprintf(grade, sizeof(grade), "%.1f", s.ftmsTargetGradePct);
+      for (char* p = grade; *p; ++p) {
+        if (*p == '.') {
+          *p = ',';
+          break;
+        }
+      }
+      snprintf(buf, sizeof(buf), "FTMS %%:%s", grade);
+    }
+    return String(buf);
   }
 
   String base;
@@ -217,21 +270,19 @@ void drawUserIntroScreen(
     const char* primaryLine,
     const char* secondaryLine,
     bool twoLineIntro) {
+  (void)s; // Intro screen: no FTMS/WLAN status line (shown later on cycling UI).
   display.clearBuffer();
   display.setFont(u8g2_font_7x14_tf);
 
-  String status = formatStatusLine1(s);
-  oledDrawTruncatedCentered(display, status.c_str(), 12, 126);
-
   if (twoLineIntro && primaryLine != nullptr && primaryLine[0] != '\0') {
-    oledDrawCenteredLine(display, primaryLine, 28);
+    oledDrawCenteredLine(display, primaryLine, 22);
     if (secondaryLine != nullptr) {
-      oledDrawTruncatedCentered(display, secondaryLine, 50, 126);
+      oledDrawTruncatedCentered(display, secondaryLine, 48, 126);
     }
   } else if (primaryLine != nullptr && strcmp(primaryLine, "Benutzer:") == 0) {
-    oledDrawCenteredLine(display, "Benutzer:", 28);
+    oledDrawCenteredLine(display, "Benutzer:", 22);
     if (secondaryLine != nullptr) {
-      oledDrawTruncatedCentered(display, secondaryLine, 50, 126);
+      oledDrawTruncatedCentered(display, secondaryLine, 48, 126);
     }
   } else if (secondaryLine != nullptr) {
     oledDrawTruncatedCentered(display, secondaryLine, 36, 126);

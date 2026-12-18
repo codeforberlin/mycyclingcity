@@ -38,6 +38,7 @@ extern bool DeepSleep;
 extern unsigned long deepSleepTimeout_sec;
 
 extern const unsigned long CONFIG_TIMEOUT_SEC; // NEU: Timeout-Konstante
+extern unsigned long configModeStartTime;      // Reset on FTMS scan/pair interaction
 
 /**
  * @brief Initializes and starts the configuration web server.

@@ -7,12 +7,18 @@
  */
 
 #include "configserver.h"
+#include "ftms_client.h"
+#include "ftms_buttons.h"
 #include <WiFi.h>
 #include <Update.h>
 
 #ifdef ENABLE_OLED
 extern void display_FirmwareUpdate();
 #endif
+
+static void bumpConfigTimeout() {
+  configModeStartTime = millis();
+}
 
 // --- Configuration ---
 // SSID and password for configuration access point
@@ -159,6 +165,7 @@ const char* HTML_FORM = R"rawliteral(
   <small>Zeit in Sekunden ohne Impulse bis zum Deep-Sleep (0 = Deep-Sleep deaktiviert)</small>
   
   %TESTMODE_SECTION%
+  %FTMS_SECTION%
   <input type="submit" id="saveButton" value="Speichern" style="display:none;">
 </form>
 <hr>
@@ -249,6 +256,85 @@ void handleRoot() {
     testModeSection.replace("%TESTMODECHECKED%", preferences.getBool("testModeEnabled", false) ? "checked" : "");
   }
   html.replace("%TESTMODE_SECTION%", testModeSection);
+
+  String ftmsSection = "";
+#ifdef ENABLE_FTMS
+  {
+    const bool ftmsOn = preferences.getBool("ftms_en", false);
+    const String boundMac = preferences.getString("ftms_mac", "");
+    const String boundName = preferences.getString("ftms_bname", "");
+    String boundLabel = "(keine Kopplung)";
+    if (boundMac.length() > 0) {
+      boundLabel = boundName.length() > 0
+          ? (boundName + " — " + boundMac)
+          : boundMac;
+    }
+    ftmsSection = R"ftms(
+  <hr>
+  <h2>FTMS / Rollentrainer</h2>
+  <p><small>Kopplung lokal auf der Box. Bei mehreren Trainern im Raum den richtigen per Scan auswählen.</small></p>
+  <label for="ftmsEnabled">FTMS aktiv (statt Tacho)</label>
+  <input type="checkbox" id="ftmsEnabled" name="ftmsEnabled" value="1" )ftms";
+    ftmsSection += ftmsOn ? "checked" : "";
+    ftmsSection += R"ftms(>
+  <br><br>
+  <p><strong>Gebunden:</strong> <span id="ftmsBound">)ftms";
+    ftmsSection += boundLabel;
+    ftmsSection += R"ftms(</span></p>
+  <button type="button" onclick="ftmsScan()" style="width:100%;padding:10px;background:#28a745;color:white;border:none;border-radius:5px;cursor:pointer;margin-bottom:8px;">FTMS scannen</button>
+  <button type="button" onclick="ftmsUnpair()" style="width:100%;padding:10px;background:#dc3545;color:white;border:none;border-radius:5px;cursor:pointer;margin-bottom:8px;">Kopplung löschen</button>
+  <div id="ftmsStatus" style="margin:8px 0;color:#333;"></div>
+  <ul id="ftmsList" style="list-style:none;padding:0;"></ul>
+  <script>
+  function ftmsScan() {
+    var st = document.getElementById('ftmsStatus');
+    var list = document.getElementById('ftmsList');
+    st.textContent = 'Scanne FTMS-Geräte (ca. 4 s)…';
+    list.innerHTML = '';
+    fetch('/ftms/scan').then(function(r){ return r.json(); }).then(function(data) {
+      st.textContent = (data.count || 0) + ' Gerät(e) gefunden';
+      list.innerHTML = '';
+      (data.devices || []).forEach(function(d) {
+        var li = document.createElement('li');
+        li.style.cssText = 'background:#fff;margin:6px 0;padding:10px;border-radius:5px;border:1px solid #ccc;';
+        var label = (d.name || '(ohne Name)') + ' — ' + d.mac + ' (' + d.rssi + ' dBm)';
+        li.innerHTML = label + '<br><button type="button" style="margin-top:6px;width:100%;padding:8px;background:#007bff;color:white;border:none;border-radius:5px;">Koppeln</button>';
+        li.querySelector('button').onclick = function() { ftmsPair(d.mac, d.name || '', d.addrType || 0); };
+        list.appendChild(li);
+      });
+    }).catch(function(e) {
+      st.textContent = 'Scan fehlgeschlagen: ' + e;
+    });
+  }
+  function ftmsPair(mac, name, addrType) {
+    var st = document.getElementById('ftmsStatus');
+    st.textContent = 'Koppeln…';
+    var body = 'mac=' + encodeURIComponent(mac)
+      + '&name=' + encodeURIComponent(name || '')
+      + '&addrType=' + encodeURIComponent(String(addrType || 0));
+    fetch('/ftms/pair', { method: 'POST', headers: {'Content-Type':'application/x-www-form-urlencoded'}, body: body })
+      .then(function(r){ return r.json(); }).then(function(data) {
+        if (data.ok) {
+          document.getElementById('ftmsBound').textContent = (data.name || '') + (data.name ? ' — ' : '') + data.mac;
+          document.getElementById('ftmsEnabled').checked = true;
+          st.textContent = 'Gekoppelt. Bitte Speichern und ggf. Neustart.';
+        } else {
+          st.textContent = data.error || 'Kopplung fehlgeschlagen';
+        }
+      }).catch(function(e) { st.textContent = 'Fehler: ' + e; });
+  }
+  function ftmsUnpair() {
+    fetch('/ftms/unpair', { method: 'POST' }).then(function(r){ return r.json(); }).then(function(data) {
+      document.getElementById('ftmsBound').textContent = '(keine Kopplung)';
+      document.getElementById('ftmsStatus').textContent = 'Kopplung gelöscht';
+      document.getElementById('ftmsList').innerHTML = '';
+    });
+  }
+  </script>
+)ftms";
+  }
+#endif
+  html.replace("%FTMS_SECTION%", ftmsSection);
   
   html.replace("%SERVERURL%", preferences.getString("serverUrl", serverUrl));
   html.replace("%APIKEY%", preferences.getString("apiKey", apiKey));
@@ -409,6 +495,14 @@ void handleSave() {
       preferences.putUInt("testInterval", server.arg("testInterval").toInt());
   }
 
+#ifdef ENABLE_FTMS
+  {
+    const bool ftmsOn = server.hasArg("ftmsEnabled");
+    preferences.putBool("ftms_en", ftmsOn);
+    ftmsSetRuntimeEnabled(ftmsOn);
+  }
+#endif
+
 
   // NEW: Debug output of saved data
   if (debugEnabled) {
@@ -511,6 +605,85 @@ void handleUpdate() {
   }
 }
 
+#ifdef ENABLE_FTMS
+static void handleFtmsScan() {
+  bumpConfigTimeout();
+  ftmsSetAutoConnectPaused(true);
+  ftmsScanStart(4000);
+  const uint32_t deadline = millis() + 5500;
+  while (ftmsScanBusy() && millis() < deadline) {
+    delay(40);
+  }
+  String json = "{\"count\":";
+  json += String(static_cast<unsigned>(ftmsScanHitCount()));
+  json += ",\"devices\":[";
+  for (size_t i = 0; i < ftmsScanHitCount(); i++) {
+    const FtmsScanHit hit = ftmsScanHitAt(i);
+    if (i > 0) {
+      json += ",";
+    }
+    json += "{\"name\":\"";
+    // Minimal JSON escape for quotes/backslashes in BLE names.
+    for (const char* p = hit.name; *p; ++p) {
+      if (*p == '"' || *p == '\\') {
+        json += '\\';
+      }
+      json += *p;
+    }
+    json += "\",\"mac\":\"";
+    json += hit.mac;
+    json += "\",\"rssi\":";
+    json += String(hit.rssi);
+    json += ",\"addrType\":";
+    json += String(static_cast<unsigned>(hit.addrType));
+    json += "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+static void handleFtmsPair() {
+  bumpConfigTimeout();
+  if (!server.hasArg("mac") || server.arg("mac").length() < 11) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"mac required\"}");
+    return;
+  }
+  String mac = server.arg("mac");
+  mac.trim();
+  String name = server.hasArg("name") ? server.arg("name") : "";
+  name.trim();
+  uint8_t addrType = 0;
+  if (server.hasArg("addrType")) {
+    addrType = static_cast<uint8_t>(server.arg("addrType").toInt());
+  }
+  preferences.putString("ftms_mac", mac);
+  preferences.putString("ftms_bname", name);
+  preferences.putUChar("ftms_atype", addrType);
+  preferences.putBool("ftms_en", true);
+  ftmsSetBoundPeer(mac.c_str(), name.c_str());
+  ftmsSetBoundAddrType(addrType);
+  ftmsSetRuntimeEnabled(true);
+  ftmsButtonsBegin();
+  // Allow BLE connect to bound trainer so pedaling can leave config mode.
+  ftmsSetAutoConnectPaused(false);
+  String json = "{\"ok\":true,\"mac\":\"";
+  json += mac;
+  json += "\",\"name\":\"";
+  json += name;
+  json += "\"}";
+  server.send(200, "application/json", json);
+}
+
+static void handleFtmsUnpair() {
+  bumpConfigTimeout();
+  preferences.remove("ftms_mac");
+  preferences.remove("ftms_bname");
+  preferences.remove("ftms_atype");
+  ftmsClearBoundPeer();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+#endif
+
 /**
  * @brief Initializes and starts the configuration web server.
  * 
@@ -551,6 +724,11 @@ void setupConfigServer() {
     server.on("/update", HTTP_POST, [](){
       // Do nothing here - handleUpdate() will process the upload
     }, handleUpdate);
+#ifdef ENABLE_FTMS
+    server.on("/ftms/scan", HTTP_GET, handleFtmsScan);
+    server.on("/ftms/pair", HTTP_POST, handleFtmsPair);
+    server.on("/ftms/unpair", HTTP_POST, handleFtmsUnpair);
+#endif
     server.begin();
     Serial.println("HTTP server started");
 }
