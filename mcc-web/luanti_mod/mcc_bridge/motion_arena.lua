@@ -798,13 +798,26 @@ function M.set_motion_player_drive(player_name, enabled)
     if not name or name == "" then
         return
     end
+    -- Clear raw + resolved keys so a case/alias mismatch cannot leave drive stuck on.
+    local raw = tostring(player_name or "")
     if enabled then
         motion_player_drive[name] = true
+        if raw ~= "" and raw ~= name then
+            motion_player_drive[raw] = nil
+        end
     else
         motion_player_drive[name] = nil
+        if raw ~= "" then
+            motion_player_drive[raw] = nil
+        end
         last_player_cmd[name] = nil
         steer_filt[name] = nil
         player_applied_speed[name] = nil
+        if raw ~= "" and raw ~= name then
+            last_player_cmd[raw] = nil
+            steer_filt[raw] = nil
+            player_applied_speed[raw] = nil
+        end
     end
 end
 
@@ -1068,7 +1081,9 @@ local function apply_player_motion_step(name, dt)
 
     local yaw = player.get_look_horizontal and player:get_look_horizontal() or 0
     -- Look-yaw from bike kinematics while telemetry is fresh (stale → coast, omega=0).
-    if cmd then
+    -- On foot / cars: IMU adjusts look (vehicles-mod cars follow look, not A/D).
+    -- Bikes (A/D yaw): do not fight keyboard — yaw applied on entity below only for bike+MQTT.
+    if cmd and mode ~= "bike" then
         local theta = ema_steering_deg(name, cmd.steering_deg)
         local u = shaped_steer_u(theta)
         local omega = bike_omega_rad_s(u, speed)
@@ -1092,8 +1107,16 @@ local function apply_player_motion_step(name, dt)
 
     local target = drive_target_for_player(player)
     apply_horizontal_velocity(target, vx, vz)
-    if target ~= player and target.set_yaw then
-        target:set_yaw(yaw)
+    -- Never set_yaw on look-steered cars (vehicles mod): that blocked mouse/A-D feel.
+    -- Bike mod uses A/D for yaw — only override when MQTT bike-drive is active.
+    if target ~= player and mode == "bike" and target.set_yaw and cmd then
+        local theta = ema_steering_deg(name, cmd.steering_deg)
+        local u = shaped_steer_u(theta)
+        local omega = bike_omega_rad_s(u, speed)
+        if omega ~= 0 then
+            local eyaw = target.get_yaw and target:get_yaw() or yaw
+            target:set_yaw(wrap_pi(eyaw + omega * dt))
+        end
     end
 end
 

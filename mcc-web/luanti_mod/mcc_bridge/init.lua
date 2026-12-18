@@ -1010,6 +1010,7 @@ local function apply_bridge_commands(commands)
                     local drive_on = cmd.motion_player_drive == true
                         or cmd.motion_player_drive == "true"
                         or cmd.motion_player_drive == 1
+                    -- Always apply explicit on/off (clears stuck drive when Fahrrad unchecked).
                     motion_arena.set_motion_player_drive(pname, drive_on)
                     if drive_on and motion_arena.ensure_steering_hud then
                         motion_arena.ensure_steering_hud(pname, 0)
@@ -1026,8 +1027,8 @@ local function apply_bridge_commands(commands)
                     if drive_on and motion_arena.ensure_steering_hud then
                         motion_arena.ensure_steering_hud(pname, 0)
                     elseif not drive_on and motion_arena.clear_steering_hud then
-                        -- Keep box HUD; only drop angle line when drive is off and no box.
-                        -- (Box assignment re-creates steering via update_mcc_box_hud.)
+                        -- Drop angle HUD when bike drive is turned off (box line stays).
+                        motion_arena.clear_steering_hud(pname)
                     end
                     core.chat_send_player(
                         pname,
@@ -2772,6 +2773,10 @@ core.register_on_mods_loaded(function()
         if not motion_arena.is_motion_player_drive(name) then
             return false
         end
+        -- Never hijack attach/anim while seated (cars/bikes need free controls).
+        if player.get_attach and player:get_attach() then
+            return false
+        end
         if player_api.player_attached and player_api.player_attached[name] then
             return false
         end
@@ -2803,19 +2808,25 @@ core.register_on_mods_loaded(function()
         old_globalstep(dtime)
 
         for name, player in pairs(skipped) do
-            player_api.player_attached[name] = false
-            local anim_speed = model_anim_speed(player) -- fixed 30 for character.b3d; no per-tick restart
-            if not drive_anim_active[name] then
-                suspend_local_animation(player)
+            -- If the player mounted a vehicle during this step, keep vehicle attach flag.
+            if player.get_attach and player:get_attach() then
+                player_api.player_attached[name] = true
+                drive_anim_active[name] = nil
+                restore_local_animation(player)
+            else
+                player_api.player_attached[name] = false
+                local anim_speed = model_anim_speed(player)
+                if not drive_anim_active[name] then
+                    suspend_local_animation(player)
+                end
+                if player_api.set_animation then
+                    player_api.set_animation(player, "walk", anim_speed)
+                end
+                if not drive_anim_active[name] then
+                    suspend_local_animation(player)
+                end
+                drive_anim_active[name] = true
             end
-            if player_api.set_animation then
-                player_api.set_animation(player, "walk", anim_speed)
-            end
-            if not drive_anim_active[name] then
-                -- walk has no override_local; keep local WASD mapping suspended.
-                suspend_local_animation(player)
-            end
-            drive_anim_active[name] = true
         end
 
         for name, _ in pairs(drive_anim_active) do

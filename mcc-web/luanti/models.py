@@ -470,8 +470,9 @@ class LuantiSession(models.Model):
         db_default=False,
         verbose_name=_("Fahrrad-Steuerung"),
         help_text=_(
-            "Wenn gesetzt: Vorwärts/Lenken der Figur (oder angehängtes Fahrzeug) "
-            "aus MQTT-Motion der zugewiesenen MCC-Box. Tastatur bleibt nutzbar."
+            "Wenn gesetzt: Vorwärts/Lenken der Figur (zu Fuß) bzw. MQTT-Antrieb "
+            "aus der zugewiesenen MCC-Box. Ohne Haken: normale Tastatur/Maus "
+            "(Autos im vehicles-Mod: Lenken per Blickrichtung, nicht A/D)."
         ),
     )
     spawn_region = models.ForeignKey(
