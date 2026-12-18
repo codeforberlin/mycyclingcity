@@ -343,7 +343,8 @@ bool fetchDeviceConfig() {
                 Serial.println(response);
             }
             
-            StaticJsonDocument<2000> responseDoc;  // Increased size for large config responses
+            // MQTTS may include mqtt_ca_pem (~1–2 KiB); keep on heap to avoid stack overflow.
+            DynamicJsonDocument responseDoc(12288);
             DeserializationError error = deserializeJson(responseDoc, response);
             
             if (error && debugEnabled) {

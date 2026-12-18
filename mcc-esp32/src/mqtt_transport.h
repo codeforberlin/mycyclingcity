@@ -15,6 +15,8 @@ extern bool gameRealtimeEnabled;
 extern bool oledSteeringChevronsEnabled;
 extern String mqttBrokerHost;
 extern uint16_t mqttBrokerPort;
+/** When true, connect with WiFiClientSecure (MQTTS). */
+extern bool mqttUseTls;
 extern String mqttUsername;
 extern String mqttPassword;
 extern String mqttTopicDistance;

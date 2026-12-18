@@ -16,12 +16,15 @@ Pro **Device Configuration**:
 - **Spiel-Echtzeit (Motion)** + Profil (unabhängig)
 - **Spiel-Echtzeit-Bindung** (separates Modell): `game_session_id`, aktiv bis …
 
-MQTT-Zugangsdaten erscheinen nur in **`config/fetch`** (HTTPS), wenn ein MQTT-Modus aktiv ist und ein **gerätespezifischer API-Key** gesetzt ist.
+MQTT-Zugangsdaten erscheinen nur in **`config/fetch`** (HTTPS), wenn ein MQTT-Modus aktiv ist und ein **gerätespezifischer API-Key** gesetzt ist. Geräte nutzen **MQTTS** (`mqtt_use_tls`, Port **8883**); optional `mqtt_ca_pem` (DEV Self-Signed).
 
 ## Docker
 
-- **`mosquitto`**: Port `1883` (HIL: zusätzlich `10.42.0.1:1883`)
-- **`mqtt_ingest`**: `python manage.py run_mqtt_ingest`
+- **`mosquitto`**: Klartext **1883** nur Docker-intern / localhost; **MQTTS 8883** für Geräte (HIL: `10.42.0.1:8883`)
+- **`mqtt_ingest`**: `python manage.py run_mqtt_ingest` (verbindet intern auf **1883**, ohne TLS)
+- Zertifikate: `/data/var/mcc/mosquitto/certs/{fullchain.pem,privkey.pem}` (+ `ca.pem` auf DEV)
+
+`mcc-docker.sh start|restart` erzeugt fehlende DEV-Zertifikate per `scripts/generate_mqtt_dev_certs.sh` (SANs u. a. `localhost`, `10.42.0.1`). Vorhandene Dateien werden nicht überschrieben (`FORCE=1` zum Neuzeugen).
 
 Nach Key-Änderung oder neuem MQTT-Gerät: die ACL wird **automatisch** nachgezogen (API-Key generieren/rotieren/speichern) und lässt sich in **IoT → MQTT-Diagnose** mit **„ACL jetzt synchronisieren“** manuell anstoßen (Berechtigung `iot.sync_mqtt_broker_acl`). Sync schreibt als Web-App-User (kein Host-Root); Mosquitto bekommt optional SIGHUP über `docker.sock`.
 
@@ -31,9 +34,27 @@ CLI-Fallback:
 ./scripts/mcc-docker.sh manage sync_mqtt_broker_acl
 ```
 
-Voraussetzung: `/data/var/mcc/mosquitto` ist für den Web-Container-User beschreibbar.
+Voraussetzung: `/data/var/mcc/mosquitto` ist für den Web-Container-User beschreibbar (nicht rekursiv `certs/`).
 
 `.env` (Secret): `MQTT_INGEST_PASSWORD=…` für Benutzer `mcc_ingest` (Publisher/Ingest).
+
+Geräte-Broker (Compose/`settings`): `MQTT_CLIENT_HOST`, `MQTT_CLIENT_PORT=8883`, `MQTT_CLIENT_TLS=true`, optional `MQTT_CLIENT_CA_FILE` (DEV: `…/certs/ca.pem`).
+
+### MQTTS / Zertifikate
+
+| Umgebung | Zertifikat | ESP-CA |
+|----------|------------|--------|
+| **DEV / HIL** | Self-Signed Mini-CA → `generate_mqtt_dev_certs.sh` | `mqtt_ca_pem` aus `ca.pem` |
+| **PROD** | Kopie Let's Encrypt (`mycyclingcity.net`) | System-Trust (kein `mqtt_ca_pem`) |
+
+PROD-Sync (gleiche Dateipfade, später nur Dateitausch):
+
+```bash
+# einmalig / als Certbot deploy-hook auf cbm-srv1:
+/data/appl/mcc/mcc-web/scripts/sync_mqtt_tls_certs.sh
+```
+
+Hook-Beispiel: `/etc/letsencrypt/renewal-hooks/deploy/mcc-mqtt-certs.sh` ruft das Sync-Skript auf (kopiert `fullchain.pem`/`privkey.pem`, entfernt DEV-`ca.pem`, sendet SIGHUP an Mosquitto). Firewall: **8883/tcp** öffentlich; **1883** bleibt localhost.
 
 ## Topics (Default-Präfix `mcc/device`)
 
@@ -70,7 +91,7 @@ Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passend
 
 ## HIL
 
-`MCC_DOCKER_HIL_OVERRIDE=1` setzt `MQTT_CLIENT_HOST=10.42.0.1` für `config/fetch`. ESP32 nutzt `wemos_d1_mini32_hil` wie bisher; MQTT schaltet per Admin um.
+`MCC_DOCKER_HIL_OVERRIDE=1` setzt `MQTT_CLIENT_HOST=10.42.0.1`, Port **8883**, TLS an und publish’t Mosquitto auf `10.42.0.1:8883`. ESP32 nutzt `wemos_d1_mini32_hil` wie bisher; MQTT schaltet per Admin um (Firmware mit MQTTS/`mqtt_ca_pem` erforderlich).
 
 **OLED:** Bei aktivem MQTT-Distanz-Uplink zeigt Zeile 1 `TACHO MQTT` (bzw. `TEST MQTT` im Testmodus); HTTP bleibt `TACHO HTTP`. Details: `mcc-esp32/README.md` (OLED layout).
 

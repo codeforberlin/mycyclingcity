@@ -101,10 +101,17 @@ def test_acl_includes_latency_topics(settings):
 
 
 @pytest.mark.django_db
-def test_mqtt_config_block_has_latency_topics(settings):
+def test_mqtt_config_block_has_latency_topics(settings, tmp_path):
     settings.MQTT_TOPIC_PREFIX = "mcc/device"
     settings.MQTT_CLIENT_HOST = "127.0.0.1"
-    settings.MQTT_CLIENT_PORT = 1883
+    settings.MQTT_CLIENT_PORT = 8883
+    settings.MQTT_CLIENT_TLS = True
+    ca = tmp_path / "ca.pem"
+    ca.write_text(
+        "-----BEGIN CERTIFICATE-----\nMIIBDEVONLY\n-----END CERTIFICATE-----\n",
+        encoding="utf-8",
+    )
+    settings.MQTT_CLIENT_CA_FILE = ca
     device = Device.objects.create(name="boxcfg")
     config = DeviceConfiguration.objects.create(
         device=device,
@@ -114,6 +121,27 @@ def test_mqtt_config_block_has_latency_topics(settings):
     block = config.mqtt_client_config_block()
     assert block["mqtt_topic_latency_ping"].endswith("/latency/ping")
     assert block["mqtt_topic_latency_pong"].endswith("/latency/pong")
+    assert block["mqtt_use_tls"] is True
+    assert block["mqtt_broker_port"] == 8883
+    assert "BEGIN CERTIFICATE" in block["mqtt_ca_pem"]
+
+
+@pytest.mark.django_db
+def test_mqtt_config_block_omits_ca_when_file_missing(settings):
+    settings.MQTT_TOPIC_PREFIX = "mcc/device"
+    settings.MQTT_CLIENT_HOST = "mycyclingcity.net"
+    settings.MQTT_CLIENT_PORT = 8883
+    settings.MQTT_CLIENT_TLS = True
+    settings.MQTT_CLIENT_CA_FILE = "/nonexistent/ca.pem"
+    device = Device.objects.create(name="boxprod")
+    config = DeviceConfiguration.objects.create(
+        device=device,
+        device_specific_api_key="mqtttestkeymqtttestkeymqtttest",
+        distance_uplink_transport=DeviceConfiguration.TransportProtocol.MQTT,
+    )
+    block = config.mqtt_client_config_block()
+    assert block["mqtt_use_tls"] is True
+    assert "mqtt_ca_pem" not in block
 
 
 @pytest.mark.django_db

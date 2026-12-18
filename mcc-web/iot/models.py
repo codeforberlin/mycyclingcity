@@ -455,6 +455,7 @@ class DeviceConfiguration(models.Model):
         device_name = self.device.name
         prefix = getattr(settings, "MQTT_TOPIC_PREFIX", "mcc/device")
         base = f"{prefix}/{device_name}"
+        use_tls = bool(getattr(settings, "MQTT_CLIENT_TLS", True))
         block = {
             "distance_uplink_transport": self.distance_uplink_transport,
             "velos_downlink_transport": self.distance_uplink_transport,
@@ -464,6 +465,7 @@ class DeviceConfiguration(models.Model):
             "oled_steering_chevrons_enabled": self.oled_steering_chevrons_enabled,
             "mqtt_broker_host": settings.MQTT_CLIENT_HOST,
             "mqtt_broker_port": settings.MQTT_CLIENT_PORT,
+            "mqtt_use_tls": use_tls,
             "mqtt_username": device_name,
             "mqtt_password": self.device_specific_api_key,
             "mqtt_topic_distance": f"{base}/distance",
@@ -474,6 +476,12 @@ class DeviceConfiguration(models.Model):
             "mqtt_topic_latency_pong": f"{base}/latency/pong",
             "motion_schema_version": 2,
         }
+        if use_tls:
+            from iot.mqtt.ca_pem import load_mqtt_client_ca_pem
+
+            ca_pem = load_mqtt_client_ca_pem()
+            if ca_pem:
+                block["mqtt_ca_pem"] = ca_pem
         binding = DeviceGameRealtimeBinding.objects.filter(
             device=self.device, is_active=True
         ).first()

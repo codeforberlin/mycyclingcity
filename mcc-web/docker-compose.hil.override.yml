@@ -9,6 +9,9 @@ services:
       - "10.42.0.1:8001:8001"
     environment:
       MQTT_CLIENT_HOST: "10.42.0.1"
+      MQTT_CLIENT_PORT: "8883"
+      MQTT_CLIENT_TLS: "true"
+      MQTT_CLIENT_CA_FILE: /data/var/mcc/mosquitto/certs/ca.pem
   asgi:
     ports:
       - "10.42.0.1:8002:8002"
@@ -16,6 +19,10 @@ services:
     ports:
       - "10.42.0.1:1883:1883"
       - "127.0.0.1:1883:1883"
+      - "10.42.0.1:8883:8883"
+      - "127.0.0.1:8883:8883"
   mqtt_ingest:
     environment:
       MQTT_CLIENT_HOST: "10.42.0.1"
+      MQTT_CLIENT_PORT: "8883"
+      MQTT_CLIENT_TLS: "true"

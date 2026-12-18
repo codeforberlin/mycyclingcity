@@ -18,7 +18,9 @@ from iot.mqtt.topics import distance_topic
 @pytest.mark.django_db
 def test_config_to_dict_includes_mqtt_when_enabled(settings):
     settings.MQTT_CLIENT_HOST = "10.42.0.1"
-    settings.MQTT_CLIENT_PORT = 1883
+    settings.MQTT_CLIENT_PORT = 8883
+    settings.MQTT_CLIENT_TLS = True
+    settings.MQTT_CLIENT_CA_FILE = "/nonexistent/ca.pem"
     device = Device.objects.create(name="box01")
     config = DeviceConfiguration.objects.create(
         device=device,
@@ -29,6 +31,8 @@ def test_config_to_dict_includes_mqtt_when_enabled(settings):
     assert data["distance_uplink_transport"] == "mqtt"
     assert data["velos_downlink_transport"] == "mqtt"
     assert data["mqtt_broker_host"] == "10.42.0.1"
+    assert data["mqtt_broker_port"] == 8883
+    assert data["mqtt_use_tls"] is True
     assert data["mqtt_topic_distance"] == "mcc/device/box01/distance"
 
 

@@ -136,9 +136,7 @@ def motion_tooltip(enabled: bool) -> str:
     return str(_("Spiel-Echtzeit (Motion) ist aus — keine MQTT-Motion-Telemetrie."))
 
 
-def probe_broker_tcp(timeout_sec: float = 2.0) -> dict[str, Any]:
-    host = settings.MQTT_BROKER_HOST
-    port = int(settings.MQTT_BROKER_PORT)
+def _probe_tcp(host: str, port: int, timeout_sec: float = 2.0) -> dict[str, Any]:
     started = time.time()
     try:
         with socket.create_connection((host, port), timeout=timeout_sec):
@@ -155,6 +153,30 @@ def probe_broker_tcp(timeout_sec: float = 2.0) -> dict[str, Any]:
             "port": port,
             "error": str(exc),
         }
+
+
+def probe_broker_tcp(timeout_sec: float = 2.0) -> dict[str, Any]:
+    """Plain MQTT listener used by mqtt_ingest (Docker network)."""
+    return _probe_tcp(
+        settings.MQTT_BROKER_HOST,
+        int(settings.MQTT_BROKER_PORT),
+        timeout_sec=timeout_sec,
+    )
+
+
+def probe_broker_mqtts_tcp(timeout_sec: float = 2.0) -> dict[str, Any]:
+    """Device MQTTS listener (TLS handshake not required for reachability)."""
+    host = settings.MQTT_BROKER_HOST
+    # Inside Compose, MQTTS listens on the same container as plain MQTT.
+    port = 8883
+    result = _probe_tcp(host, port, timeout_sec=timeout_sec)
+    result["tls"] = True
+    result["client_tls"] = bool(getattr(settings, "MQTT_CLIENT_TLS", False))
+    result["client_host"] = getattr(settings, "MQTT_CLIENT_HOST", "")
+    result["client_port"] = int(getattr(settings, "MQTT_CLIENT_PORT", port))
+    ca_file = getattr(settings, "MQTT_CLIENT_CA_FILE", None)
+    result["ca_file_present"] = bool(ca_file and Path(ca_file).is_file())
+    return result
 
 
 def acl_files_status() -> dict[str, Any]:
@@ -429,6 +451,7 @@ def build_global_diagnostics(*, refresh_sys: bool = False) -> dict[str, Any]:
     acl_sync = broker_acl_status()
     return {
         "broker_tcp": probe_broker_tcp(),
+        "broker_mqtts_tcp": probe_broker_mqtts_tcp(),
         "ingest": ingest_heartbeat_status(),
         "acl_files": {k: v for k, v in acl.items() if k != "acl_text"},
         "acl_sync": acl_sync,

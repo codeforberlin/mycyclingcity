@@ -45,6 +45,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       MQTT_BROKER_HOST: mosquitto
       MQTT_BROKER_PORT: "1883"
+      MQTT_CLIENT_PORT: "8883"
+      MQTT_CLIENT_TLS: "true"
+      MQTT_CLIENT_CA_FILE: /data/var/mcc/mosquitto/certs/ca.pem
       DB_CONN_MAX_AGE: "60"
       # Same data tree as host (staticfiles, media, logs) — see volume below
       MCC_DATA_DIR: /data/var/mcc
@@ -91,8 +94,10 @@ services:
     volumes:
       - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - /data/var/mcc/mosquitto:/mosquitto/config/credentials
+      - /data/var/mcc/mosquitto/certs:/mosquitto/certs:ro
     ports:
       - "127.0.0.1:1883:1883"
+      - "127.0.0.1:8883:8883"
     restart: unless-stopped
 
   mqtt_ingest:

@@ -82,13 +82,33 @@
         <h2>{% trans "Infrastruktur" %}</h2>
         <ul>
             <li>
-                {% trans "Broker TCP" %}:
+                {% trans "Broker TCP" %} (1883):
                 {% if global_diag.broker_tcp.ok %}
                     <span class="light-green">{% trans "OK" %}</span>
                     ({{ global_diag.broker_tcp.host }}:{{ global_diag.broker_tcp.port }},
                     {{ global_diag.broker_tcp.latency_ms }} ms)
                 {% else %}
                     <span class="light-red">{% trans "Fehler" %}</span> — {{ global_diag.broker_tcp.error }}
+                {% endif %}
+            </li>
+            <li>
+                {% trans "Broker MQTTS" %} (8883):
+                {% if global_diag.broker_mqtts_tcp.ok %}
+                    <span class="light-green">{% trans "OK" %}</span>
+                    ({{ global_diag.broker_mqtts_tcp.host }}:{{ global_diag.broker_mqtts_tcp.port }},
+                    {{ global_diag.broker_mqtts_tcp.latency_ms }} ms)
+                {% else %}
+                    <span class="light-red">{% trans "Fehler" %}</span>
+                    {% if global_diag.broker_mqtts_tcp.error %} — {{ global_diag.broker_mqtts_tcp.error }}{% endif %}
+                {% endif %}
+                {% if global_diag.broker_mqtts_tcp.client_tls %}
+                    — {% trans "Geräte" %}:
+                    {{ global_diag.broker_mqtts_tcp.client_host }}:{{ global_diag.broker_mqtts_tcp.client_port }} TLS
+                    {% if global_diag.broker_mqtts_tcp.ca_file_present %}
+                        ({% trans "DEV-CA vorhanden" %})
+                    {% else %}
+                        ({% trans "System-CA / LE" %})
+                    {% endif %}
                 {% endif %}
             </li>
             <li>

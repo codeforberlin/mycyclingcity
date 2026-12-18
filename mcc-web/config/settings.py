@@ -360,10 +360,16 @@ else:
     }
 
 # MQTT (Phase 5) — broker hostname for ESP32 clients (HIL: 10.42.0.1 via compose env)
+# Internal ingest/publisher stay on plain 1883; devices use MQTTS 8883.
 MQTT_BROKER_HOST = config('MQTT_BROKER_HOST', default='mosquitto')
 MQTT_BROKER_PORT = config('MQTT_BROKER_PORT', default=1883, cast=int)
 MQTT_CLIENT_HOST = config('MQTT_CLIENT_HOST', default='127.0.0.1')
-MQTT_CLIENT_PORT = config('MQTT_CLIENT_PORT', default=MQTT_BROKER_PORT, cast=int)
+MQTT_CLIENT_TLS = config('MQTT_CLIENT_TLS', default=True, cast=bool)
+MQTT_CLIENT_PORT = config(
+    'MQTT_CLIENT_PORT',
+    default=8883 if MQTT_CLIENT_TLS else 1883,
+    cast=int,
+)
 MQTT_TOPIC_PREFIX = config('MQTT_TOPIC_PREFIX', default='mcc/device')
 MQTT_INGEST_USERNAME = config('MQTT_INGEST_USERNAME', default='mcc_ingest')
 MQTT_INGEST_PASSWORD = config('MQTT_INGEST_PASSWORD', default='')
@@ -378,6 +384,15 @@ MQTT_DIAGNOSTICS_DEVICE_TTL_SEC = 7 * 24 * 3600
 MQTT_SYS_CACHE_TTL_SEC = 15
 MQTT_CREDENTIALS_DIR = Path(
     config('MQTT_CREDENTIALS_DIR', default=str(DATA_DIR / 'mosquitto'))
+)
+# DEV: ca.pem from generate_mqtt_dev_certs.sh → config/fetch mqtt_ca_pem.
+# PROD after LE sync: file absent → ESP uses system trust store.
+# Loader: iot.mqtt.ca_pem.load_mqtt_client_ca_pem()
+MQTT_CLIENT_CA_FILE = Path(
+    config(
+        'MQTT_CLIENT_CA_FILE',
+        default=str(MQTT_CREDENTIALS_DIR / 'certs' / 'ca.pem'),
+    )
 )
 
 

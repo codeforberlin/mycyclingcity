@@ -187,6 +187,7 @@ ensure_mcc_data_log_ownership() {
 }
 
 # Mosquitto passwd/acl must be writable by web (sync_mqtt_broker_acl); docker helpers often leave root ownership.
+# Do not recursively chown certs/ (Mosquitto UID 1883); only passwd/acl + parent dir.
 ensure_mqtt_credentials_ownership() {
   local uid gid dir owner need_fix=0
   uid="${MCC_CONTAINER_UID:-$(id -u)}"
@@ -196,27 +197,57 @@ ensure_mqtt_credentials_ownership() {
   owner="$(stat -c '%u' "$dir" 2>/dev/null || echo "")"
   [[ "$owner" == "$uid" ]] || need_fix=1
   local f
-  for f in "$dir/passwd" "$dir/acl"; do
+  for f in "$dir/passwd" "$dir/acl" "$dir/.acl_manifest"; do
     [[ -e "$f" ]] || continue
     owner="$(stat -c '%u' "$f" 2>/dev/null || echo "")"
     [[ "$owner" == "$uid" ]] || need_fix=1
   done
   [[ "$need_fix" == "1" ]] || return 0
-  if chown -R "$uid:$gid" "$dir" 2>/dev/null; then
-    log_line "INFO" "chown $dir -> $uid:$gid"
-  elif command -v sudo >/dev/null 2>&1 && sudo -n chown -R "$uid:$gid" "$dir" 2>/dev/null; then
-    log_line "INFO" "sudo chown $dir -> $uid:$gid"
-  elif command -v docker >/dev/null 2>&1; then
-    if docker run --rm -v "$dir:/cred" alpine:3.20 chown -R "$uid:$gid" /cred 2>/dev/null; then
-      log_line "INFO" "docker chown $dir -> $uid:$gid"
-    else
-      echo -e "${YELLOW}Warning: $dir not writable as $uid — sync_mqtt_broker_acl may fail. Fix: sudo chown -R $uid:$gid $dir${NC}" >&2
-      log_line "WARN" "cannot fix ownership for $dir (want=$uid)"
+  local chown_ok=0
+  if chown "$uid:$gid" "$dir" 2>/dev/null; then
+    chown_ok=1
+  elif command -v sudo >/dev/null 2>&1 && sudo -n chown "$uid:$gid" "$dir" 2>/dev/null; then
+    chown_ok=1
+  fi
+  for f in "$dir/passwd" "$dir/acl" "$dir/.acl_manifest"; do
+    [[ -e "$f" ]] || continue
+    if chown "$uid:$gid" "$f" 2>/dev/null; then
+      :
+    elif command -v sudo >/dev/null 2>&1 && sudo -n chown "$uid:$gid" "$f" 2>/dev/null; then
+      :
+    elif command -v docker >/dev/null 2>&1; then
+      docker run --rm -v "$dir:/cred" alpine:3.20 chown "$uid:$gid" "/cred/$(basename "$f")" 2>/dev/null || true
     fi
+  done
+  if [[ "$chown_ok" == "1" ]]; then
+    log_line "INFO" "chown mqtt credentials -> $uid:$gid"
   else
     echo -e "${YELLOW}Warning: $dir not writable as $uid — sync_mqtt_broker_acl may fail. Fix: sudo chown -R $uid:$gid $dir${NC}" >&2
     log_line "WARN" "cannot fix ownership for $dir (want=$uid)"
   fi
+}
+
+# MQTTS certs (DEV self-signed / later LE copies). Required before mosquitto starts.
+ensure_mqtt_tls_certs() {
+  local script gen
+  script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/generate_mqtt_dev_certs.sh"
+  if [[ ! -x "$script" ]]; then
+    chmod +x "$script" 2>/dev/null || true
+  fi
+  if [[ ! -f "$script" ]]; then
+    echo -e "${YELLOW}Warning: missing $script — Mosquitto MQTTS may fail to start${NC}" >&2
+    log_line "WARN" "generate_mqtt_dev_certs.sh missing"
+    return 0
+  fi
+  MCC_DATA_DIR="${MCC_DATA_DIR:-/data/var/mcc}" \
+  MCC_CONTAINER_UID="${MCC_CONTAINER_UID:-$(id -u)}" \
+  MCC_CONTAINER_GID="${MCC_CONTAINER_GID:-$(id -g)}" \
+    "$script" || {
+      echo -e "${YELLOW}Warning: MQTT DEV cert generation failed — check openssl / permissions${NC}" >&2
+      log_line "WARN" "generate_mqtt_dev_certs failed"
+      return 0
+    }
+  log_line "INFO" "MQTT TLS certs ensured under ${MCC_DATA_DIR:-/data/var/mcc}/mosquitto/certs"
 }
 
 # Compose always reads COMPOSE_DIR/.env for interpolation — must not point at full app secrets.
@@ -287,6 +318,13 @@ compose_args() {
         COMPOSE_ARGS+=(-f "$COMPOSE_DIR/docker-compose.prod.yml")
     fi
     # Isolated DEV-WLAN (10.42.0.1): ESP32/tablet — see scripts/setup_hil_host.sh
+    # Auto-enable when AP address is present unless explicitly disabled (MCC_DOCKER_HIL_OVERRIDE=0).
+    if [[ -z "${MCC_DOCKER_HIL_OVERRIDE:-}" ]] \
+        && command -v ip >/dev/null 2>&1 \
+        && ip -4 addr show 2>/dev/null | grep -q 'inet 10\.42\.0\.1/'; then
+      export MCC_DOCKER_HIL_OVERRIDE=1
+      log_line "INFO" "Auto-enabled MCC_DOCKER_HIL_OVERRIDE=1 (host has 10.42.0.1)"
+    fi
     if [[ "${MCC_DOCKER_HIL_OVERRIDE:-0}" == "1" ]] && [[ -f "$COMPOSE_DIR/docker-compose.hil.override.yml" ]]; then
         COMPOSE_ARGS+=(-f "$COMPOSE_DIR/docker-compose.hil.override.yml")
     fi
@@ -458,6 +496,7 @@ start() {
     log_line "INFO" "start stack: $STACK_SERVICES"
     ensure_mcc_data_log_ownership
     ensure_mqtt_credentials_ownership
+    ensure_mqtt_tls_certs
     # shellcheck disable=SC2086
     compose up -d $STACK_SERVICES
     echo -e "${GREEN}✓ Stack started${NC}"
@@ -519,6 +558,9 @@ restart() {
     log_line "INFO" "restart: $APP_SERVICES"
     ensure_mcc_data_log_ownership
     ensure_mqtt_credentials_ownership
+    ensure_mqtt_tls_certs
+    # Recreate mosquitto so MQTTS cert/conf mounts apply; then restart app services.
+    compose up -d mosquitto
     # shellcheck disable=SC2086
     compose restart $APP_SERVICES
     # Redeploy companion code only when Luanti is active (or containers already up).

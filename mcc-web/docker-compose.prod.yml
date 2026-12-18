@@ -22,6 +22,11 @@ services:
     restart: unless-stopped
     environment:
       DB_CONN_MAX_AGE: "60"
+      MQTT_CLIENT_HOST: ${MQTT_CLIENT_HOST:-mycyclingcity.net}
+      MQTT_CLIENT_PORT: "8883"
+      MQTT_CLIENT_TLS: "true"
+      # Missing ca.pem after LE sync → ESP uses system trust store
+      MQTT_CLIENT_CA_FILE: /data/var/mcc/mosquitto/certs/ca.pem
 
   asgi:
     volumes: !override
@@ -30,3 +35,9 @@ services:
     restart: unless-stopped
     environment:
       DB_CONN_MAX_AGE: "0"
+
+  # MQTTS publicly on 8883; plain 1883 stays localhost-only.
+  mosquitto:
+    ports: !override
+      - "127.0.0.1:1883:1883"
+      - "8883:8883"

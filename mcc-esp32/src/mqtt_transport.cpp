@@ -6,6 +6,7 @@
 #include "device_management.h"
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <math.h>
@@ -15,7 +16,8 @@ String velosDownlinkTransport = "http";
 bool gameRealtimeEnabled = false;
 bool oledSteeringChevronsEnabled = false; // OLED angle chevrons removed (perf); flag ignored for draw
 String mqttBrokerHost = "";
-uint16_t mqttBrokerPort = 1883;
+uint16_t mqttBrokerPort = 8883;
+bool mqttUseTls = true;
 String mqttUsername = "";
 String mqttPassword = "";
 String mqttTopicDistance = "";
@@ -29,8 +31,44 @@ uint32_t mqttDistanceSeq = 0;
 static uint32_t mqttMotionSeq = 0;
 static uint32_t mqttBootId = 0;
 
+/** DEV custom CA from config/fetch (RAM only — PEM too large for NVS). */
+static String mqttCaPem = "";
+static bool mqttSecureClientConfigured = false;
+
 static WiFiClient mqttWifiClient;
+static WiFiClientSecure mqttWifiClientSecure;
 static PubSubClient mqttClient(mqttWifiClient);
+
+extern bool debugEnabled;
+
+static void mqttApplyTlsClient() {
+  if (mqttUseTls) {
+    mqttClient.setClient(mqttWifiClientSecure);
+  } else {
+    mqttClient.setClient(mqttWifiClient);
+  }
+}
+
+static void mqttConfigureSecureClient() {
+  if (!mqttUseTls) {
+    mqttSecureClientConfigured = false;
+    return;
+  }
+  if (mqttCaPem.length() > 0) {
+    mqttWifiClientSecure.setCACert(mqttCaPem.c_str());
+    mqttSecureClientConfigured = true;
+    if (debugEnabled) {
+      Serial.println("DEBUG: MQTT TLS using custom CA from config/fetch");
+    }
+    return;
+  }
+  // PROD / Let's Encrypt: Arduino-ESP32 built-in Mozilla CA bundle.
+  mqttWifiClientSecure.useBuiltinCACertBundle();
+  mqttSecureClientConfigured = true;
+  if (debugEnabled) {
+    Serial.println("DEBUG: MQTT TLS using builtin CA bundle");
+  }
+}
 static unsigned long lastSteerPublishMs = 0;
 static unsigned long lastTelePublishMs = 0;
 static float lastPublishedSteerDeg = 0.0f;
@@ -47,8 +85,6 @@ static const float SPEED_CHANGE_MPS = 0.04f;
 // PubSubClient: do not publish from inside onMqttMessage — defer to mqttLoop.
 static bool latencyPongPending = false;
 static String latencyPongPayload = "";
-
-extern bool debugEnabled;
 
 /** Derive latency topics from motion/distance base if NVS/config not yet filled. */
 static void ensureLatencyTopics() {
@@ -184,7 +220,8 @@ void loadMqttSettingsFromNvs() {
   gameRealtimeEnabled = preferences.getBool("game_rt", false);
   oledSteeringChevronsEnabled = preferences.getBool("oled_chev", false);
   mqttBrokerHost = preferences.getString("mqtt_host", "");
-  mqttBrokerPort = (uint16_t)preferences.getUInt("mqtt_port", 1883);
+  mqttBrokerPort = (uint16_t)preferences.getUInt("mqtt_port", 8883);
+  mqttUseTls = preferences.getBool("mqtt_tls", true);
   mqttUsername = preferences.getString("mqtt_user", "");
   mqttPassword = preferences.getString("mqtt_pass", "");
   mqttTopicDistance = preferences.getString("mqtt_t_dist", "");
@@ -195,7 +232,9 @@ void loadMqttSettingsFromNvs() {
   mqttTopicLatencyPong = preferences.getString("mqtt_t_lpong", "");
   gameSessionId = preferences.getString("game_sess", "");
   preferences.end();
+  // CA PEM is not stored in NVS; applied on next config/fetch.
   ensureLatencyTopics();
+  mqttApplyTlsClient();
 }
 
 void applyMqttConfigFromServer(JsonObject config) {
@@ -204,6 +243,8 @@ void applyMqttConfigFromServer(JsonObject config) {
   const bool prevGameRt = gameRealtimeEnabled;
   const String prevHost = mqttBrokerHost;
   const uint16_t prevPort = mqttBrokerPort;
+  const bool prevTls = mqttUseTls;
+  const String prevCa = mqttCaPem;
   const String prevUser = mqttUsername;
   const String prevPass = mqttPassword;
   const String prevDist = mqttTopicDistance;
@@ -239,6 +280,19 @@ void applyMqttConfigFromServer(JsonObject config) {
   if (config.containsKey("mqtt_broker_port")) {
     mqttBrokerPort = (uint16_t)config["mqtt_broker_port"].as<uint16_t>();
     preferences.putUInt("mqtt_port", mqttBrokerPort);
+  }
+  if (config.containsKey("mqtt_use_tls")) {
+    mqttUseTls = config["mqtt_use_tls"].as<bool>();
+    preferences.putBool("mqtt_tls", mqttUseTls);
+  }
+  if (config.containsKey("mqtt_ca_pem")) {
+    mqttCaPem = config["mqtt_ca_pem"].as<String>();
+  } else if (
+      config.containsKey("mqtt_use_tls")
+      || config.containsKey("mqtt_broker_host")
+      || config.containsKey("mqtt_broker_port")) {
+    // Server omitted custom CA → use system trust store (Let's Encrypt on PROD).
+    mqttCaPem = "";
   }
   if (config.containsKey("mqtt_username")) {
     mqttUsername = config["mqtt_username"].as<String>();
@@ -284,6 +338,8 @@ void applyMqttConfigFromServer(JsonObject config) {
       || prevGameRt != gameRealtimeEnabled
       || prevHost != mqttBrokerHost
       || prevPort != mqttBrokerPort
+      || prevTls != mqttUseTls
+      || prevCa != mqttCaPem
       || prevUser != mqttUsername
       || prevPass != mqttPassword
       || prevDist != mqttTopicDistance
@@ -296,6 +352,8 @@ void applyMqttConfigFromServer(JsonObject config) {
     if (debugEnabled) {
       Serial.println("DEBUG: MQTT config changed, reconnecting");
     }
+    mqttSecureClientConfigured = false;
+    mqttApplyTlsClient();
     mqttReconnectAndSubscribe();
   }
   mqttApplyWifiPowerSave();
@@ -339,15 +397,31 @@ bool mqttEnsureConnected() {
   if (mqttClient.connected()) {
     return true;
   }
+  mqttApplyTlsClient();
+  if (mqttUseTls && !mqttSecureClientConfigured) {
+    mqttConfigureSecureClient();
+  }
   mqttClient.setServer(mqttBrokerHost.c_str(), mqttBrokerPort);
   mqttClient.setCallback(onMqttMessage);
-  mqttClient.setBufferSize(512);
+  mqttClient.setBufferSize(mqttUseTls ? 1024 : 512);
+  // Config-AP / HTTPS fetch can block >15s; avoid broker keepalive timeout.
+  mqttClient.setKeepAlive(60);
   String clientId = "mcc-" + mqttUsername;
+  if (debugEnabled) {
+    Serial.printf(
+        "DEBUG: MQTT connect %s:%u tls=%d\n",
+        mqttBrokerHost.c_str(),
+        mqttBrokerPort,
+        mqttUseTls ? 1 : 0);
+  }
   bool ok = mqttClient.connect(
       clientId.c_str(),
       mqttUsername.c_str(),
       mqttPassword.c_str());
   if (!ok) {
+    if (debugEnabled) {
+      Serial.println("DEBUG: MQTT connect FAILED");
+    }
     return false;
   }
   mqttSubscribeDownlinkTopics();

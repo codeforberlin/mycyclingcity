@@ -874,6 +874,10 @@ void loop() {
         
     if (configMode) {
         server.handleClient();
+        // Keep MQTTS session alive while SoftAP config UI runs (STA may already be up).
+        if (WiFi.status() == WL_CONNECTED) {
+            mqttLoop();
+        }
         delay(1);
 
         // --- End configuration mode on RFID tag detection ---
