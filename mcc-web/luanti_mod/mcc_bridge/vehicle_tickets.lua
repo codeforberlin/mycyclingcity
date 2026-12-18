@@ -64,15 +64,21 @@ function mcc_bridge.ticket_cost_for_entity(entity_name)
     return c
 end
 
+--- True when mounting must consume MCC-Tickets (play only; operators exempt).
 function mcc_bridge.player_needs_vehicle_ticket(player)
     if not player or not player:is_player() then
         return false
     end
     local name = player:get_player_name()
+    -- Operator / server_op: protection_bypass → no ticket check.
+    if core.check_player_privs(name, { protection_bypass = true }) then
+        return false
+    end
     local mode = "play"
     if mcc_bridge.get_stored_mode then
         mode = mcc_bridge.get_stored_mode(name) or "play"
     end
+    -- Only play sessions pay; build/plan/watch/paused skip.
     return mode == "play"
 end
 
