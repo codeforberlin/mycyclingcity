@@ -15,8 +15,10 @@ from iot.mqtt.latency_store import (
     record_pong_result,
     rtt_traffic_light,
     steer_traffic_light,
+    store_ping_t0,
     store_rtt_summary,
     summarize_ms,
+    take_ping_t0,
     wait_pong_result,
 )
 from iot.mqtt.topics import (
@@ -71,6 +73,12 @@ def test_pong_wait_roundtrip(settings):
     assert got["rtt_ms"] == 42.5
 
 
+def test_store_and_take_ping_t0(settings):
+    store_ping_t0("probe_t0", 123456)
+    assert take_ping_t0("probe_t0", wait_s=0.05) == 123456
+    assert take_ping_t0("probe_t0", wait_s=0.01) is None
+
+
 @pytest.mark.django_db
 def test_ingest_latency_pong(settings):
     from iot.mqtt.ingest import MqttIngestHandler
@@ -81,9 +89,27 @@ def test_ingest_latency_pong(settings):
     import time
 
     t0 = int(time.time() * 1000) - 25
-    payload = f'{{"probe_id":"p1","t0_ms":{t0}}}'.encode()
+    store_ping_t0("p1", t0)
+    payload = b'{"probe_id":"p1","t0_ms":0}'
     handler.handle_message(topic, payload)
     got = wait_pong_result("p1", timeout_s=0.2)
+    assert got is not None
+    assert got["rtt_ms"] >= 20
+
+
+@pytest.mark.django_db
+def test_ingest_latency_pong_fallback_echoed_t0(settings):
+    from iot.mqtt.ingest import MqttIngestHandler
+
+    settings.MQTT_TOPIC_PREFIX = "mcc/device"
+    handler = MqttIngestHandler()
+    topic = latency_pong_topic("boxpong2")
+    import time
+
+    t0 = int(time.time() * 1000) - 30
+    payload = f'{{"probe_id":"p2","t0_ms":{t0}}}'.encode()
+    handler.handle_message(topic, payload)
+    got = wait_pong_result("p2", timeout_s=0.2)
     assert got is not None
     assert got["rtt_ms"] >= 20
 

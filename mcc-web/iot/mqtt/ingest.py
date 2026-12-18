@@ -236,10 +236,17 @@ class MqttIngestHandler:
         probe_id = str(data.get("probe_id") or "").strip()
         if not probe_id:
             return
-        try:
-            t0_ms = int(data.get("t0_ms"))
-        except (TypeError, ValueError):
-            return
+        from iot.mqtt.latency_store import take_ping_t0
+
+        # Prefer server t0 stamped after publish (accurate RTT); fall back to echoed t0_ms.
+        t0_ms = take_ping_t0(probe_id)
+        if t0_ms is None:
+            try:
+                t0_ms = int(data.get("t0_ms"))
+            except (TypeError, ValueError):
+                return
+            if t0_ms <= 0:
+                return
         now_ms = int(time.time() * 1000)
         rtt_ms = max(0.0, float(now_ms - t0_ms))
         record_pong_result(

@@ -363,9 +363,12 @@ void mqttApplyWifiPowerSave() {
   if (WiFi.status() != WL_CONNECTED) {
     return;
   }
-  // Modem sleep adds 50–200 ms downlink jitter; disable for live Luanti steering.
-  if (gameRealtimeEnabled || mqttTransportWanted()) {
+  // Modem sleep adds 50–200 ms downlink jitter — off only for live Luanti steering.
+  // When game realtime ends, restore default modem sleep (power).
+  if (gameRealtimeEnabled) {
     WiFi.setSleep(false);
+  } else {
+    WiFi.setSleep(true);
   }
 }
 

@@ -17,6 +17,7 @@ DEVICE_RTT_KEY = "mcc:mqtt:latency:rtt:{device}"
 DEVICE_PIPELINE_KEY = "mcc:mqtt:latency:pipeline:{device}"
 PONG_RESULT_KEY = "mcc:mqtt:latency:pong:{probe_id}"
 PIPELINE_ACK_KEY = "mcc:mqtt:latency:pipeline_ack:{probe_id}"
+PING_T0_KEY = "mcc:mqtt:latency:ping_t0:{probe_id}"
 
 LATENCY_RESULT_TTL_SEC = 3600
 PONG_WAIT_TTL_SEC = 15
@@ -110,6 +111,45 @@ def luanti_traffic_light(p95_ms: float | None) -> str:
     if p95_ms < 300:
         return "yellow"
     return "red"
+
+
+def store_ping_t0(probe_id: str, t0_ms: int) -> None:
+    """Server-side t0 stamped after publish returns (excludes publisher connect skew)."""
+    try:
+        _redis_client().setex(
+            PING_T0_KEY.format(probe_id=probe_id),
+            PONG_WAIT_TTL_SEC,
+            str(int(t0_ms)),
+        )
+    except redis.RedisError:
+        pass
+
+
+def take_ping_t0(probe_id: str, *, wait_s: float = 0.15) -> int | None:
+    """
+    Consume server-registered t0 for a probe (once).
+    Waits briefly if pong arrived before measure stamped t0 (>0) after publish.
+    """
+    key = PING_T0_KEY.format(probe_id=probe_id)
+    deadline = time.time() + max(0.0, wait_s)
+    client = _redis_client()
+    while True:
+        try:
+            raw = client.get(key)
+            if raw is not None:
+                t0 = int(raw)
+                if t0 > 0:
+                    client.delete(key)
+                    return t0
+        except (redis.RedisError, TypeError, ValueError):
+            return None
+        if time.time() >= deadline:
+            try:
+                client.delete(key)
+            except redis.RedisError:
+                pass
+            return None
+        time.sleep(0.005)
 
 
 def record_pong_result(probe_id: str, *, rtt_ms: float, device_name: str, t0_ms: int) -> None:

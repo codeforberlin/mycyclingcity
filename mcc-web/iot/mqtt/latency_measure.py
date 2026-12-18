@@ -11,6 +11,7 @@ from typing import Any
 
 from config.logger_utils import get_logger
 from iot.mqtt.latency_store import (
+    store_ping_t0,
     summarize_ms,
     store_pipeline_summary,
     store_rtt_summary,
@@ -48,13 +49,14 @@ def measure_device_rtt(
     time.sleep(0.05)
     for _ in range(max(1, int(n))):
         probe_id = uuid.uuid4().hex[:16]
-        # Stamp t0 immediately before publish (persistent client → low skew).
-        t0_ms = int(time.time() * 1000)
+        # Publish first; stamp t0 only after publish returns (plan: exclude publisher skew).
         publish_json(
             latency_ping_topic(device_name),
-            {"probe_id": probe_id, "t0_ms": t0_ms},
+            {"probe_id": probe_id, "t0_ms": 0},
             qos=0,
         )
+        t0_ms = int(time.time() * 1000)
+        store_ping_t0(probe_id, t0_ms)
         result = wait_pong_result(probe_id, timeout_s=timeout_s)
         if result and result.get("rtt_ms") is not None:
             samples.append(float(result["rtt_ms"]))

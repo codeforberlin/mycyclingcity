@@ -866,6 +866,11 @@ void setup() {
  * @note Side effects: Continuous monitoring, periodic HTTP requests, hardware state changes
  */
 void loop() {
+    // MQTT early in every iteration so latency pongs / motion flush without waiting
+    // for OLED / pulse / HTTP work further down (plan: mqttLoop on hot path).
+    if (!configMode && WiFi.status() == WL_CONNECTED) {
+        mqttLoop();
+    }
 
     // --- CALL RFID PROCESSING ---
     #ifdef ENABLE_RFID
