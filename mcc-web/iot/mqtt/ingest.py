@@ -195,8 +195,23 @@ class MqttIngestHandler:
             .first()
         )
         if not binding or not binding.is_currently_active():
-            logger.debug("[mqtt_ingest] motion dropped (no binding) %s", device_name)
-            return
+            # ESP may still publish a previous session id until the next config/fetch.
+            binding = (
+                DeviceGameRealtimeBinding.objects.filter(device=device, is_active=True)
+                .order_by("-created_at")
+                .first()
+            )
+            if binding and binding.is_currently_active():
+                logger.debug(
+                    "[mqtt_ingest] motion session remap %s payload=%s binding=%s",
+                    device_name,
+                    session_id,
+                    binding.game_session_id,
+                )
+                session_id = str(binding.game_session_id)
+            else:
+                logger.debug("[mqtt_ingest] motion dropped (no binding) %s", device_name)
+                return
 
         try:
             config = device.configuration
@@ -216,6 +231,7 @@ class MqttIngestHandler:
         envelope = {
             **data,
             "device_id": device_name,
+            "game_session_id": session_id,
             "server_ts_ms": int(now * 1000),
         }
         key = f"mcc:motion:last:{device_name}"

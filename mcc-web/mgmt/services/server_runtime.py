@@ -73,10 +73,14 @@ def _compose_cmd(*args: str) -> list[str]:
         "-f",
         str(compose_file),
     ]
-    prod_override = compose_dir / "docker-compose.prod.yml"
-    use_prod = os.environ.get("MCC_DOCKER_PROD_OVERRIDE", "0") == "1"
-    if use_prod and prod_override.is_file():
-        cmd.extend(["-f", str(prod_override)])
+    from mgmt.services.compose_cli import (
+        compose_interpolation_env_args,
+        compose_override_paths,
+    )
+
+    for override in compose_override_paths(compose_dir, project_dir):
+        cmd.extend(["-f", str(override)])
+    cmd.extend(compose_interpolation_env_args(compose_dir))
     cmd.extend(args)
     return cmd
 
@@ -186,8 +190,6 @@ def fetch_compose_service_states(
     env = os.environ.copy()
     env.setdefault("MCC_CONTAINER_UID", str(os.getuid()))
     env.setdefault("MCC_CONTAINER_GID", str(os.getgid()))
-    if Path("/.dockerenv").exists() and Path("/data/appl/mcc/.env").is_file():
-        env.setdefault("MCC_DOTENV_PATH", "/data/appl/mcc/.env")
     try:
         result = subprocess.run(
             _compose_cmd("ps", "--format", "json", *names),

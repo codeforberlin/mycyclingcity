@@ -227,20 +227,10 @@ def _run_compose_bridge(process_key: str, action: str, *, timeout: int = 90) -> 
     env = os.environ.copy()
     env.setdefault("MCC_CONTAINER_UID", str(os.getuid()))
     env.setdefault("MCC_CONTAINER_GID", str(os.getgid()))
-    if Path("/.dockerenv").exists() and Path("/data/appl/mcc/.env").is_file():
-        env.setdefault("MCC_DOTENV_PATH", "/data/appl/mcc/.env")
-    env_file_args: list[str] = []
-    for candidate in (
-        Path("/data/appl/mcc/compose.env"),
-        Path("/data/appl/mcc/.env"),
-    ):
-        if candidate.is_file():
-            env_file_args = ["--env-file", str(candidate)]
-            break
     if action == "start":
-        cmd = _compose_cmd(*env_file_args, "up", "-d", service)
+        cmd = _compose_cmd("up", "-d", service)
     else:
-        cmd = _compose_cmd(*env_file_args, "stop", service)
+        cmd = _compose_cmd("stop", service)
     try:
         # cwd must exist in this process (/app); host path is only --project-directory.
         cwd = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))

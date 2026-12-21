@@ -77,11 +77,11 @@ Host-Gunicorn (`mcc-web.sh`) und Docker-`web` **nicht** parallel auf Port 8001.
 |----------|--------|
 | **cbm-srv1 (Prod)** | `/data/appl/mcc/.env` (nicht im Deploy-Archiv) |
 | **DEV (chopin)** | `mcc-web/.env` und/oder `/data/appl/mcc/.env` |
-| Erzwingen | `MCC_DOTENV_PATH=/pfad/zur/.env` |
+| Compose-Interpolation | `/data/appl/mcc/compose.env` (nur `POSTGRES_*` und UID) |
 
-`mcc-docker.sh` übergibt diese Datei an Compose mit **`--env-file`** (und exportiert die Variablen zusätzlich). Dieselbe Datei liest Django (`python-decouple`).
+`mcc-docker.sh` übergibt **nur** `compose.env` an Compose (`--env-file`). Die volle App-`.env` wird in die Container gemountet; Django liest sie über `MCC_APP_DIR`. Compose interpoliert `SECRET_KEY` und andere Secrets nicht.
 
-**Wichtig:** Rohes `docker compose build` im Projektverzeichnis kennt **`/data/appl/mcc/.env` nicht** — nur eine `.env` direkt in `mcc-web/`. Auf cbm-srv1:
+**Wichtig:** Rohes `docker compose build` im Projektverzeichnis liest nur die Projekt-`.env` (schlank) bzw. braucht `--env-file /data/appl/mcc/compose.env`. Die volle App-`.env` gehört nicht an Compose. Auf cbm-srv1:
 
 ```bash
 ./scripts/mcc-docker.sh build
@@ -227,7 +227,7 @@ Details: [database_backup_restore.md](../admin/database_backup_restore.md) (Absc
 
 Cron-User braucht **Docker** (cbm-srv1: als **mccweb** eintragen; nicht Host-`venv` + `manage.py run_scheduler`, sonst SQLite statt Postgres).
 
-**Compose-`.env` in `mcc-web/`:** nur die schlanke Datei aus `compose.env` (drei `POSTGRES_*`-Zeilen). **Nicht** die volle `/data/appl/mcc/.env` kopieren oder per Symlink einhängen — sonst Fehler wie `line 17: ia: unbound variable` (alte `mcc-docker.sh` mit `source`, oder `export MCC_DOTENV_PATH=/data/appl/mcc/.env` in der Shell).
+**Compose-`.env` in `mcc-web/`:** `mcc-docker.sh` übergibt `--env-file compose.env` und liest die Projekt-`.env` dabei nicht. Die schlanke Kopie in `mcc-web/.env` bleibt für Host-Tools (`POSTGRES_*`). **Nicht** die volle `/data/appl/mcc/.env` nach `mcc-web/.env` kopieren oder als Compose-`--env-file` verwenden.
 
 **cbm-srv1 Soforthilfe** (wenn `mcc-docker.sh status` mit `ia: unbound variable` abbricht):
 
@@ -264,7 +264,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec postgres pg
 | Compose | `docker-compose.yml` | `docker-compose.yml` + `docker-compose.prod.yml` |
 | Override | Standard ohne Prod-Datei | `MCC_DOCKER_PROD_OVERRIDE=1` oder `-f docker-compose.prod.yml` |
 | Postgres am Host | Port `127.0.0.1:5432` | Prod-Override: **kein** Host-Port (nur Docker-Netz); `manage.py` auf dem Host gegen Container-DB: `docker compose exec postgres …` oder temporär Port freigeben |
-| `ia`-Warnung / `unbound variable` | `compose.env` + slim `mcc-web/.env` | Volle App-`.env` nicht als Projekt-`.env`/`--env-file` für Compose; `mcc-docker.sh` erledigt das |
+| `ia`-Warnung / `unbound variable` | `compose.env` + slim `mcc-web/.env` | Compose liest nur `compose.env`; die volle App-`.env` ist nur Mount für Django |
 | Stack-User | Aufrufer (`id -u`) | **`mccweb`** (Empfehlung) |
 
 Siehe auch Abschnitt [DEV und PROD: ein `docker-compose.yml`](#dev-und-prod-ein-docker-composeyml) unten.

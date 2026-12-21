@@ -5,6 +5,9 @@
 local M = {}
 
 local offsets = {} -- path -> byte offset
+-- Sandboxed io.open cannot read /data/var/mcc/...; init.lua injects insecure io.open.
+local open_fn = io.open
+local open_warned = false
 
 local function queue_path()
     local path = core.settings:get("mcc_bridge.ws_cmd_queue_path")
@@ -14,12 +17,26 @@ local function queue_path()
     return ""
 end
 
+function M.set_open(fn)
+    if type(fn) == "function" then
+        open_fn = fn
+    end
+end
+
 function M.poll(apply_fn)
     local path = queue_path()
     if path == "" then
         return
     end
-    local f = io.open(path, "r")
+    -- pcall: a remaining sandbox error must not shut the server down.
+    local ok, f = pcall(open_fn, path, "r")
+    if not ok then
+        if not open_warned then
+            open_warned = true
+            core.log("error", "[mcc_bridge] ws_queue open failed: " .. tostring(f))
+        end
+        return
+    end
     if not f then
         return
     end

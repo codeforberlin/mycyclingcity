@@ -82,8 +82,9 @@ def sync_binding_for_assignment(assignment: LuantiArenaAssignment) -> DeviceGame
         ).update(is_active=False)
         return None
 
-    session = open_luanti_session(assignment.luanti_account)
-    game_session_id = str(session.pk) if session else f"arena-lane-{assignment.lane_id}"
+    # Stable arena session id: ESP boxes keep the last config/fetch value (up to 1h).
+    # Binding to a live LuantiSession UUID made live MQTT miss while sim still matched.
+    game_session_id = f"arena-lane-{assignment.lane_id}"
 
     DeviceGameRealtimeBinding.objects.filter(
         device=assignment.device,
@@ -101,17 +102,31 @@ def sync_binding_for_assignment(assignment: LuantiArenaAssignment) -> DeviceGame
         arena_lane=assignment.lane,
         defaults={
             "game_session_id": game_session_id,
-            "luanti_session": session,
+            "luanti_session": None,
             "target_kind": DeviceGameRealtimeBinding.TARGET_ARENA_LANE,
             "is_active": True,
             "active_until": None,
         },
     )
-    if session and binding.luanti_session_id != session.pk:
-        binding.luanti_session = session
-        binding.game_session_id = str(session.pk)
-        binding.save(update_fields=["luanti_session", "game_session_id"])
     return binding
+
+
+def ensure_assignment_bindings() -> int:
+    """Re-activate MQTT motion bindings for currently assigned arena lanes.
+
+    Session freigabe / session end can deactivate DeviceGameRealtimeBinding rows.
+    Init/Start must restore them or mqtt_ingest drops motion pulses.
+    """
+    restored = 0
+    rows = LuantiArenaAssignment.objects.filter(
+        cyclist_user_id__gt="",
+        device__isnull=False,
+    ).select_related("lane", "device", "luanti_account")
+    for row in rows:
+        binding = sync_binding_for_assignment(row)
+        if binding is not None:
+            restored += 1
+    return restored
 
 
 @transaction.atomic

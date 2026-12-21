@@ -685,7 +685,8 @@ class DeviceGameRealtimeBinding(models.Model):
         return True
 
     def save(self, *args, **kwargs):
-        if self.luanti_session_id:
+        # Arena lanes keep a stable arena-lane-{id}; ESP config/fetch lags behind UUID changes.
+        if self.luanti_session_id and self.target_kind != self.TARGET_ARENA_LANE:
             self.game_session_id = str(self.luanti_session_id)
         super().save(*args, **kwargs)
 

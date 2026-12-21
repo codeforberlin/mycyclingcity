@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import paho.mqtt.publish as mqtt_publish
@@ -49,20 +50,37 @@ def build_motion_envelope(
     return envelope
 
 
+def _in_docker() -> bool:
+    return Path("/.dockerenv").exists()
+
+
 def resolve_motion_broker_host(*, prefer_client: bool = False) -> str:
     """
     Host for device-auth motion publish.
-    prefer_client=True: operator CLI on the host (MQTT_CLIENT_HOST, often 127.0.0.1).
-    prefer_client=False: in-container publishers (MQTT_BROKER_HOST, often mosquitto).
+
+    prefer_client=True: ESP/device path (MQTT_CLIENT_HOST, typically MQTTS 8883).
+    prefer_client=False: internal plaintext broker (same as mqtt_ingest).
+    In Compose that is MQTT_BROKER_HOST (mosquitto:1883). On the host, Compose
+    publishes 1883 on localhost, so the Docker hostname ``mosquitto`` maps to
+    127.0.0.1.
     """
     if prefer_client:
         return str(getattr(settings, "MQTT_CLIENT_HOST", "") or "127.0.0.1")
-    return str(getattr(settings, "MQTT_BROKER_HOST", "") or "127.0.0.1")
+    host = str(getattr(settings, "MQTT_BROKER_HOST", "") or "").strip()
+    if _in_docker():
+        return host or "mosquitto"
+    if not host or host == "mosquitto":
+        return "127.0.0.1"
+    return host
 
 
 def resolve_motion_broker_port(*, prefer_client: bool = False) -> int:
     if prefer_client:
-        return int(getattr(settings, "MQTT_CLIENT_PORT", 0) or getattr(settings, "MQTT_BROKER_PORT", 1883) or 1883)
+        return int(
+            getattr(settings, "MQTT_CLIENT_PORT", 0)
+            or getattr(settings, "MQTT_BROKER_PORT", 1883)
+            or 1883
+        )
     return int(getattr(settings, "MQTT_BROKER_PORT", 1883) or 1883)
 
 

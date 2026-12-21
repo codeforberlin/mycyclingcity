@@ -51,9 +51,9 @@ Unter **Luanti → Arena / Loren** (`/admin/luanti/arena/`):
 
 Unter **Luanti → Arena-Simulation** (`/admin/luanti/arena/sim/`, Permission `run_luanti_arena_sim`):
 
-- Sim-Raten pro Spur, **Init** (Loren spawnen), **Simulation starten** (Motion-Bridge + Publisher `run_luanti_arena_sim` → **MQTT wie ESP** → `mqtt_ingest` → Redis → `MOTION_TICK`) oder **API-Live** (Motion-Bridge + echte ESP-MQTT-Pulse).
+- Sim-Raten pro Spur, **Init** (Loren spawnen), **Simulation starten** (Motion-Bridge + Publisher `run_luanti_arena_sim` → **MQTT 1883 ohne TLS**, Payload wie ESP → `mqtt_ingest` → Redis → `MOTION_TICK`) oder **API-Live** (Motion-Bridge + echte ESP-MQTT-Pulse).
 - `luanti_ws_bridge` / `luanti_motion_bridge` starten mit dem Luanti-Server (Compose-Companions); manuell auch unter **Luanti Control** bzw. `./scripts/mcc-docker.sh luanti-companions start`.
-- Voraussetzung: Zuweisungen in der Velo-Arena, Arena **aktiv**, Gerät mit API-Key + `game_realtime_enabled`, Mosquitto/`mqtt_ingest`, Motion-Bridge; nach Binding-Änderung am Gerät **config/fetch**.
+- Voraussetzung: Zuweisungen in der Velo-Arena, Arena **aktiv**, Gerät mit API-Key + `game_realtime_enabled`, Mosquitto/`mqtt_ingest`, Motion-Bridge; nach Binding-Änderung am Gerät **config/fetch**. **Init** und **Start** aktivieren die MQTT-Motion-Bindung der zugewiesenen Geräte erneut (Session-Freigabe kann sie sonst deaktivieren; ohne aktive Bindung verwirft `mqtt_ingest` die Pulse).
 - **Manueller MQTT-Teststrom (ohne ESP):** `scripts/test_luanti_mqtt_motion.py` (siehe [mqtt-phase5.md](mqtt-phase5.md)).
 
 ## Control (Server-Prozess)
@@ -254,10 +254,14 @@ In `minetest.conf` (Prod: `scripts/minetest_prod.conf`, Gunicorn **8001**):
 
 ```
 secure.http_mods = mcc_bridge
+secure.trusted_mods = mcc_bridge
+secure.enable_security = true
 mcc_bridge.base_url = http://127.0.0.1:8001
 mcc_bridge.server_id = luanti-1
 mcc_bridge.shared_secret = <gleich wie MCC_LUANTI_HTTP_SHARED_SECRET>
 ```
+
+`trusted_mods` erlaubt `mcc_bridge` den Aufruf von `request_insecure_environment()`, damit die JSONL-Queue außerhalb von Welt- und Mod-Ordner gelesen werden darf. `secure.enable_security = false` ist dafür nicht nötig.
 
 ## WebSocket & Motion (Admin, ohne SSH)
 
@@ -270,11 +274,13 @@ Unter **Luanti → Control**:
 Daphne läuft im `asgi`-Container (`:8002`). Für **flüssige Arena-Motion** schreibt die Motion-Bridge `MOTION_TICK` in die JSONL-Datei unter `MCC_LUANTI_WS_CMD_QUEUE_DIR` (ohne WS-Bridge). In `minetest.conf` setzen:
 
 ```
+secure.trusted_mods = mcc_bridge
+secure.enable_security = true
 mcc_bridge.ws_cmd_queue_path = /data/var/mcc/tmp/luanti-ws-queue/luanti-1.jsonl
 mcc_bridge.ws_queue_interval = 0.05
 ```
 
-`mcc_bridge` pollt diese Datei im Globalstep (~20 Hz). Ohne diesen Pfad kommen Motion-Ticks nur über den HTTP-Heartbeat (~5 s) — die Lore ruckelt.
+`mcc_bridge` pollt diese Datei im Globalstep (~20 Hz). Ohne diesen Pfad kommen Motion-Ticks nur über den HTTP-Heartbeat (~5 s) — die Lore ruckelt. Die Queue liegt unter `/data/var/mcc/tmp/` und braucht deshalb `trusted_mods` plus unsichere `io.open`-Umgebung; der Serverstart über **Luanti → Control** muss dieselben Compose-Override-Dateien nutzen wie der laufende Stack (`docker-compose.prod.yml` auf cbm-srv1).
 
 Details: [luanti-mqtt-motion-bridge.md](../../plans/luanti-mqtt-motion-bridge.md).
 

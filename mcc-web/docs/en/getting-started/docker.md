@@ -67,7 +67,7 @@ Use this order on a **new** host or the first stack start. `import_sqlite_to_pos
 6. `./scripts/mcc-docker.sh start`
 7. Optional: SQLite→PostgreSQL import, then set `DB_ENGINE=postgresql`.
 
-**`.env` location:** production `/data/appl/mcc/.env`; DEV `mcc-web/.env` or the same path. Override with `MCC_DOTENV_PATH`.
+**`.env` location:** production `/data/appl/mcc/.env`; DEV `/data/appl/mcc/.env` (mounted into containers). Compose interpolates only `/data/appl/mcc/compose.env` (`POSTGRES_*`, UID). Do not pass the full app `.env` to `docker compose --env-file`.
 
 **Generate `POSTGRES_PASSWORD`** (before the first stack start / before volume `mcc_pg_data` is created):
 
@@ -88,17 +88,17 @@ Plain `docker compose build` does **not** read `/data/appl/mcc/.env` — use:
 cd /data/appl/mcc/mcc-web
 /data/appl/mcc/venv/bin/pip install -r requirements.txt
 ./scripts/mcc-docker.sh build
-# or: docker compose --env-file /data/appl/mcc/.env build
+# or: docker compose --env-file /data/appl/mcc/compose.env build
 ./scripts/mcc-docker.sh start
 ```
 
 ## Start the development stack
 
-`mcc-web/docker-compose.yml` starts PostgreSQL and Redis. Credentials live in `mcc-web/.env` (`DB_ENGINE=postgresql`). That file is not committed.
+`mcc-web/docker-compose.yml` starts PostgreSQL and Redis. App secrets live in `/data/appl/mcc/.env` (mounted into the containers). Compose interpolates only `/data/appl/mcc/compose.env`. The slim `mcc-web/.env` is a Compose-safe copy of `POSTGRES_*` for host tools; it is not committed.
 
 ```bash
 cd mcc-web
-docker compose up -d postgres redis
+docker compose --env-file /data/appl/mcc/compose.env up -d postgres redis
 ```
 
 Django on the host uses `127.0.0.1:5432`. Inside Compose the host name is `postgres`.

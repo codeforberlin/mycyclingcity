@@ -47,9 +47,25 @@ def resolve_binding(device_name: str, session_id: str) -> DeviceGameRealtimeBind
         .order_by("-created_at")
         .first()
     )
-    if not binding or not binding.is_currently_active():
-        return None
-    return binding
+    if binding and binding.is_currently_active():
+        return binding
+    # Payload session may lag behind the active arena binding (ESP config/fetch).
+    fallback = (
+        DeviceGameRealtimeBinding.objects.filter(device=device, is_active=True)
+        .select_related(
+            "device",
+            "device__configuration",
+            "arena_lane",
+            "luanti_session",
+            "arena_lane__assignment",
+            "arena_lane__assignment__luanti_account",
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if fallback and fallback.is_currently_active():
+        return fallback
+    return None
 
 
 def session_allows_motion(session_id: str) -> bool:
@@ -197,6 +213,9 @@ def handle_motion_message(
     session_id = str(envelope.get("game_session_id") or "")
     if not device_name or not session_id:
         return False
+    binding_preview = resolve_binding(device_name, session_id)
+    if binding_preview is not None:
+        session_id = str(binding_preview.game_session_id or session_id)
     if not session_allows_motion(session_id):
         return False
     if not coalescer.should_send(device_name):

@@ -87,7 +87,7 @@ cd /home/roland/nas/public/dev/mycyclingcity/mcc-web   # oder DEV-Tree
 /data/appl/mcc/venv/bin/python scripts/test_luanti_mqtt_motion.py --dry-run --from-arena-assignments
 ```
 
-Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passende Bindung → Mosquitto/`mqtt_ingest`/`luanti_motion_bridge` → MQTT-Diagnose „ACL aktuell“ (sonst syncen) → Skript starten. Auth = Gerätename + `device_specific_api_key` auf Topic `{prefix}/{device}/motion`. Die Admin-Aktion **Simulation starten** nutzt denselben MQTT-Pfad.
+Checkliste: Arena-Zuweisung speichern → **Init** → **API-Live** oder passende Bindung → Mosquitto/`mqtt_ingest`/`luanti_motion_bridge` → MQTT-Diagnose „ACL aktuell“ (sonst syncen) → Skript starten. Auth = Gerätename + `device_specific_api_key` auf Topic `{prefix}/{device}/motion`. Interne Publisher (Admin **Simulation starten**, Host-CLI) nutzen Klartext-MQTT **1883** wie `mqtt_ingest` — im Container `mosquitto:1883`, auf dem Host `127.0.0.1:1883`. MQTTS **8883** bleibt den ESP-Geräten vorbehalten. Payload und Topic bleiben ESP-kompatibel.
 
 ## HIL
 

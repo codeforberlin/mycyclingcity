@@ -30,6 +30,23 @@ local CFG = {
 local bridge_dbg = dofile(modpath .. "/debug.lua")
 local motion_arena = dofile(modpath .. "/motion_arena.lua")
 local ws_queue = dofile(modpath .. "/ws_queue.lua")
+-- request_insecure_environment() is only valid at mod load, and only for trusted_mods.
+local insecure_env = nil
+if type(core.request_insecure_environment) == "function" then
+    insecure_env = core.request_insecure_environment()
+end
+if insecure_env and insecure_env.io and type(insecure_env.io.open) == "function" then
+    ws_queue.set_open(insecure_env.io.open)
+else
+    local queue_path = core.settings:get("mcc_bridge.ws_cmd_queue_path") or ""
+    if queue_path ~= "" then
+        core.log(
+            "warning",
+            "[mcc_bridge] ws_queue needs secure.trusted_mods = mcc_bridge "
+                .. "(request_insecure_environment); JSONL motion stays off"
+        )
+    end
+end
 bridge_dbg.setup(
     bridge_dbg.parse_channels(settings_get("debug", "")),
     { debug_heartbeat = tostring(settings_get("debug_heartbeat", "false")):lower() == "true" }

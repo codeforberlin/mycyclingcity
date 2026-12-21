@@ -9,7 +9,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mcc}
       POSTGRES_USER: ${POSTGRES_USER:-mcc}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /data/appl/mcc/.env — use ./scripts/mcc-docker.sh or docker compose --env-file /data/appl/mcc/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD via ./scripts/mcc-docker.sh or docker compose --env-file /data/appl/mcc/compose.env}
     volumes:
       - mcc_pg_data:/var/lib/postgresql/data
     ports:
@@ -37,8 +37,6 @@ services:
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     group_add:
       - "${MCC_DOCKER_GROUP_GID:-0}"
-    env_file:
-      - ${MCC_DOTENV_PATH:-.env}
     environment:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
@@ -104,8 +102,6 @@ services:
     build: .
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["python", "manage.py", "run_mqtt_ingest"]
-    env_file:
-      - ${MCC_DOTENV_PATH:-.env}
     environment:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
@@ -117,6 +113,7 @@ services:
     volumes:
       - .:/app
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       - /data/var/mcc:/data/var/mcc
     depends_on:
       mosquitto:
@@ -134,8 +131,6 @@ services:
     build: .
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["python", "manage.py", "run_luanti_ws_bridge"]
-    env_file:
-      - ${MCC_DOTENV_PATH:-.env}
     environment:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
@@ -145,6 +140,7 @@ services:
     volumes:
       - .:/app
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       - /data/var/mcc:/data/var/mcc
     depends_on:
       postgres:
@@ -158,8 +154,6 @@ services:
     build: .
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["python", "manage.py", "run_luanti_motion_bridge"]
-    env_file:
-      - ${MCC_DOTENV_PATH:-.env}
     environment:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
@@ -169,6 +163,7 @@ services:
     volumes:
       - .:/app
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       - /data/var/mcc:/data/var/mcc
     depends_on:
       postgres:
@@ -181,8 +176,6 @@ services:
     build: .
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["python", "manage.py", "run_luanti_arena_race", "--interval", "1"]
-    env_file:
-      - ${MCC_DOTENV_PATH:-.env}
     environment:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
@@ -192,6 +185,7 @@ services:
     volumes:
       - .:/app
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       - /data/var/mcc:/data/var/mcc
     depends_on:
       postgres:
@@ -204,8 +198,6 @@ services:
     build: .
     user: "${MCC_CONTAINER_UID:?Set MCC_CONTAINER_UID via ./scripts/mcc-docker.sh}:${MCC_CONTAINER_GID:?Set MCC_CONTAINER_GID}"
     command: ["daphne", "-b", "0.0.0.0", "-p", "8002", "config.asgi:application"]
-    env_file:
-      - ${MCC_DOTENV_PATH:-.env}
     environment:
       DB_ENGINE: postgresql
       POSTGRES_HOST: postgres
@@ -218,6 +210,7 @@ services:
     volumes:
       - .:/app
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       - /data/var/mcc:/data/var/mcc
     ports:
       - "127.0.0.1:8002:8002"

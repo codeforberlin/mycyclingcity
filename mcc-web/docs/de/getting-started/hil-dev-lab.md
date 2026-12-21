@@ -45,6 +45,23 @@ Das OLED zeigt kurz **„WLAN verbunden“**, danach oft **„keine Verbindung�
 
 Ohne Schritt 2–4: Serial **`connection refused`** auf `http://10.42.0.1:8001/...`, obwohl `WiFi.localIP()` z. B. `10.42.0.204` ist und `curl` vom Host auf `10.42.0.1:8001` funktioniert (Host nutzt docker-proxy/INPUT, ESP den DNAT/FORWARD-Pfad).
 
+## USB-Seriell (Flash/Monitor) – Box „dran“, aber kein Port
+
+**Symptom:** `lsusb` zeigt **kein** neues Gerät (kein `10c4:…` CP210x, kein `1a86:…` CH340, kein `303a:…` CDC), kein `/dev/ttyUSB*`.
+
+Das ist **kein** PlatformIO-/udev-Problem: Linux enumeriert die Box auf USB-Ebene nicht.
+
+| Schritt | Aktion |
+|--------|--------|
+| 1 | In einem Terminal: `sudo dmesg -w`, dann USB **ab- und wieder anstecken** |
+| 2 | **Keine** Zeile `new full-speed USB device` / `cp210x` / `ch341` → Kabel (Datenleitungen), Hub-Port oder Board-USB defekt |
+| 3 | Anderen Port: direkt am PC (nicht nur am HUB), anderes **Daten**-Kabel |
+| 4 | LED/Spannung am Wemos: leuchtet etwas bei USB? (nur Netzteil ohne Daten-USB zählt nicht) |
+| 5 | `sudo mcc-web/scripts/setup_hil_host.sh status` — listet geladene Treiber und `lsusb`-Filter |
+| 6 | Erst wenn `lsusb` + `/dev/ttyUSB*` da sind: `/dev/ttyMCC_BOX` (udev Hub-Port `1-2`) |
+
+CH340-Boards: `sudo modprobe ch341` (wird bei `setup_hil_host.sh install` mit versucht).
+
 ## IoT-Gerät
 
 - Server-URL in der Device-Configuration: `http://10.42.0.1:8001`
@@ -67,7 +84,7 @@ Zweiter ESP32 als BLE-Peripheral (kein WLAN). Quellbaum: `mcc-esp32/ftms_simulat
 | Serial | `115200`, Prefix `[FTMS-SIM]`, CLI: `SET SPEED=…`, `DEBUG ON\|OFF`, `GET STATUS`, `HELP` |
 | OLED | I2C SSD1306 128×64 an **SDA=21 / SCL=22** (wie MCC-Box): Link, Ist-Telemetrie, Control-Point-Sollwerte |
 | MCC-Box FTMS | Env `wemos_d1_mini32_hil_ftms` (NimBLE). **Kopplung:** Config-AP `MCC_…` → `http://192.168.4.1` → Abschnitt FTMS → scannen → **Koppeln** (MAC landet in NVS und per Config-Report im Admin). Zwei Trainer im Raum = zwei Boxen, jeweils eigene MAC. |
-| udev | Beide Boards gleichzeitig: Symlinks nach **USB-Port** (`KERNELS==1-2` → `/dev/ttyMCC_BOX`, `1-3` → `/dev/ttyFTMS_SIM`). Einmalig: `sudo mcc-web/scripts/setup_hil_host.sh install`. Kabel fest in denselben Buchsen lassen. |
+| udev | Symlinks nach **USB-Hub-Port** (unabhängig vom Chip: CP2102, CH340, …): `1-2` → `/dev/ttyMCC_BOX`, `1-3` → `/dev/ttyFTMS_SIM`. Einmalig: `sudo mcc-web/scripts/setup_hil_host.sh install`. Upload/Monitor in PlatformIO: `scripts/pio_resolve_upload_port.py` (sonst `ttyUSB*`/`ttyACM*`, nie `/dev/ttyS0`). |
 
 Deckel-Tasten an der Box (nur bei FTMS): L=GPIO27, R=GPIO32 — kurz ±, beide lang Modus W/%, beide >20 s Neustart. (GPIO4 bleibt Tacho/PCNT.) Deep Sleep: Aufwachen per **Deckel-Taste L** (GPIO27); Tacho-Betrieb weiter per Puls auf GPIO4.
 

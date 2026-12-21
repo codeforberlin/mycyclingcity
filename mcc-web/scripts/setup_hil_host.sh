@@ -52,16 +52,25 @@ require_root() {
   fi
 }
 
+load_usb_serial_modules() {
+  # Common ESP32 dev-board bridges (no-op if built-in / missing)
+  for mod in cp210x ch341 ftdi_sio cdc_acm; do
+    if modinfo "$mod" >/dev/null 2>&1; then
+      modprobe "$mod" 2>/dev/null || true
+    fi
+  done
+}
+
 install_udev() {
+  load_usb_serial_modules
   local rules="/etc/udev/rules.d/99-mcc-esp32.rules"
-  # Both cheap CP2102 clones often share ATTRS{serial}=="0001" — distinguish by USB hub port
-  # (KERNELS). Host inventory 2025-12 / 2026-03: root-hub port 1-2 = MCC-Box, 1-3 = FTMS-Sim.
-  # Keep cables in the same physical sockets. Re-check with:
+  # Distinguish boards by USB hub port (KERNELS), not by UART chip (CP2102/CH340/CDC…).
+  # Host inventory 2025-12 / 2026-03: port 1-2 = MCC-Box, 1-3 = FTMS-Sim. Re-check:
   #   udevadm info -a -n /dev/ttyUSB0 | grep KERNELS
   cat >"$rules" <<'EOF'
-# MCC HIL: stable serial symlinks by USB port (both CP2102 may report serial 0001)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", KERNELS=="1-2", SYMLINK+="ttyMCC_BOX", GROUP="dialout", MODE="0666"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", KERNELS=="1-3", SYMLINK+="ttyFTMS_SIM", GROUP="dialout", MODE="0666"
+# MCC HIL: stable serial symlinks by USB hub port (any USB-UART / CDC serial)
+SUBSYSTEM=="tty", KERNELS=="1-2", SYMLINK+="ttyMCC_BOX", GROUP="dialout", MODE="0666"
+SUBSYSTEM=="tty", KERNELS=="1-3", SYMLINK+="ttyFTMS_SIM", GROUP="dialout", MODE="0666"
 EOF
   udevadm control --reload-rules
   udevadm trigger
@@ -69,6 +78,34 @@ EOF
   echo "  /dev/ttyMCC_BOX  ← USB hub port 1-2"
   echo "  /dev/ttyFTMS_SIM  ← USB hub port 1-3"
   ls -la /dev/ttyMCC_BOX /dev/ttyFTMS_SIM 2>/dev/null || echo "  (re-plug boards or: sudo udevadm trigger)"
+  hil_serial_diagnose
+}
+
+hil_serial_diagnose() {
+  echo "=== USB-Seriell (MCC-Box / FTMS) ==="
+  local usb_uart
+  usb_uart="$(lsusb 2>/dev/null | grep -iE '10c4:ea60|1a86:7523|1a86:55d4|0403:6001|2341:0043|2341:0001|303a:' || true)"
+  if [[ -n "$usb_uart" ]]; then
+    echo "$usb_uart"
+  else
+    echo "Kein USB-UART/CDC in lsusb — der Kernel sieht kein Seriell-USB-Gerät."
+    echo "  → Datenkabel + anderen USB-Port testen; während Anstecken: sudo dmesg -w"
+    echo "  → Erscheint in dmesg nichts Neues: Kabel/Stecker/5V am Board prüfen (kein reines Ladekabel)."
+  fi
+  if ls /dev/ttyUSB* /dev/ttyACM* /dev/ttyMCC_BOX /dev/ttyFTMS_SIM 2>/dev/null; then
+    :
+  else
+    echo "(keine /dev/ttyUSB* / ttyACM* / ttyMCC_* — normal, solange kein Board erkannt wird)"
+  fi
+  local first=""
+  for first in /dev/ttyUSB* /dev/ttyACM*; do
+    [[ -e "$first" ]] || continue
+    break
+  done
+  if [[ -n "$first" && -e "$first" ]]; then
+    echo "udev KERNELS für $first (muss zu 99-mcc-esp32.rules passen, z. B. KERNELS==\"1-2\"):"
+    udevadm info -a -n "$first" 2>/dev/null | grep 'KERNELS==' | head -12 || true
+  fi
 }
 
 setup_hotspot_nmcli() {
@@ -76,7 +113,9 @@ setup_hotspot_nmcli() {
     echo "Set HIL_WLAN_PSK (min 8 chars) in /data/appl/mcc/hil-lab.env" >&2
     exit 1
   fi
-  rfkill unblock wifi || true
+  if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock wifi || true
+  fi
   nmcli radio wifi on || true
   if nmcli -t -f NAME connection show | grep -qx "$HIL_CONN_NAME"; then
     nmcli connection delete "$HIL_CONN_NAME" || true
@@ -172,6 +211,7 @@ cmd_status() {
   nft list chain inet mcc_hil forward 2>/dev/null || echo "(no mcc_hil table — run: sudo $0 install)"
   echo "=== Listening 8001 ==="
   ss -tlnp | grep 8001 || true
+  hil_serial_diagnose
 }
 
 cmd_install() {
@@ -196,6 +236,7 @@ main() {
     status) cmd_status ;;
     *)
       echo "Usage: $0 {install|hotspot|status}" >&2
+      echo "  status includes USB-serial check for /dev/ttyMCC_BOX" >&2
       exit 1
       ;;
   esac

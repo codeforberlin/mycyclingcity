@@ -247,8 +247,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--speed", type=float, default=None, help="Speed m/s (overrides TOML/sim_rate)")
     parser.add_argument("--hz", type=float, default=None, help="Publish rate (default 10)")
     parser.add_argument("--duration", type=float, default=None, help="Stop after N seconds (0=forever)")
-    parser.add_argument("--host", default=None, help="MQTT host (default MQTT_CLIENT_HOST)")
-    parser.add_argument("--port", type=int, default=None, help="MQTT port")
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="MQTT host (default: internal plaintext broker, localhost:1883 on the host)",
+    )
+    parser.add_argument("--port", type=int, default=None, help="MQTT port (default 1883)")
     parser.add_argument(
         "--game-session-id",
         default=None,
@@ -299,8 +303,12 @@ def main(argv: list[str] | None = None) -> int:
         duration = float(cfg["duration_s"])
     duration = float(duration or 0.0)
 
-    host = (args.host or cfg.get("mqtt_host") or resolve_motion_broker_host(prefer_client=True)).strip()
-    port = int(args.port if args.port is not None else cfg.get("mqtt_port") or resolve_motion_broker_port(prefer_client=True))
+    host = (args.host or cfg.get("mqtt_host") or resolve_motion_broker_host(prefer_client=False)).strip()
+    port = int(
+        args.port
+        if args.port is not None
+        else cfg.get("mqtt_port") or resolve_motion_broker_port(prefer_client=False)
+    )
 
     print(f"MQTT {host}:{port}  hz={hz}  dry_run={args.dry_run}")
     print(f"Topic prefix: {getattr(settings, 'MQTT_TOPIC_PREFIX', 'mcc/device')}")
@@ -335,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                     envelope,
                     host=host,
                     port=port,
-                    prefer_client=True,
+                    prefer_client=False,
                 )
             time.sleep(interval)
     except KeyboardInterrupt:

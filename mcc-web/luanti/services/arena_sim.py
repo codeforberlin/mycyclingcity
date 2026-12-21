@@ -140,9 +140,8 @@ def publish_sim_motion_tick() -> int:
             steering_deg=0.0,
         )
         try:
-            # Host/operator publisher (luanti_arena_sim.sh): use MQTT_CLIENT_HOST
-            # (127.0.0.1 / HIL), not the in-compose hostname "mosquitto".
-            publish_device_motion(device_name, password, envelope, prefer_client=True)
+            # Internal sim uses plaintext MQTT 1883 (mqtt_ingest path), not ESP MQTTS.
+            publish_device_motion(device_name, password, envelope, prefer_client=False)
             count += 1
         except Exception as exc:
             logger.warning("[arena_sim] MQTT publish failed device=%s: %s", device_name, exc)

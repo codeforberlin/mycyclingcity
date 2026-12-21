@@ -18,7 +18,7 @@ logger = get_logger("luanti")
 class Command(BaseCommand):
     help = (
         "Publish synthetic ESP-compatible MQTT motion packets for Luanti arena "
-        "simulation (Broker → mqtt_ingest → Redis → motion_bridge)."
+        "simulation (plaintext MQTT 1883 → mqtt_ingest → Redis → motion_bridge)."
     )
 
     def handle(self, *args, **options):

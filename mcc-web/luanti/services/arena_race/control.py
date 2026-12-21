@@ -14,6 +14,7 @@ from django.utils.translation import gettext as _
 from luanti.consumers import LuantiEventConsumer
 from luanti.models import LuantiArenaAssignment, LuantiArenaMotionSettings
 from luanti.services.arena import cart_command, clear_all_carts_command
+from luanti.services.arena_assign import ensure_assignment_bindings
 from luanti.services.arena_race import state as race_state
 from luanti.services.arena_race.hud import push_race_hud
 from luanti.services.arena_race.race_modes import (
@@ -208,6 +209,7 @@ def request_init() -> dict[str, Any]:
     assignments = sync_assignments_into_state()
     if not assignments:
         raise ArenaRaceError(_("Zuerst Radler und Gerät zuweisen, dann Init."))
+    ensure_assignment_bindings()
     # Clear leftover carts then spawn in one WS command (first spawn carries clear).
     _spawn_assigned_carts(assignments, settings_obj, clear_arena_first=True)
     _push_race_config(assignments, settings_obj)
@@ -236,6 +238,7 @@ def request_start(
     assignments = sync_assignments_into_state()
     if not assignments:
         raise ArenaRaceError(_("Zuerst Radler und Gerät zuweisen, dann Init."))
+    ensure_assignment_bindings()
 
     if sim_distance and api_live_pulse:
         raise ArenaRaceError(_("Simulation und API-Live schließen sich aus."))

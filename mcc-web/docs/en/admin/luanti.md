@@ -174,10 +174,15 @@ In `minetest.conf` (prod: `scripts/minetest_prod.conf`, Gunicorn **8001**):
 
 ```
 secure.http_mods = mcc_bridge
+secure.trusted_mods = mcc_bridge
+secure.enable_security = true
 mcc_bridge.base_url = http://127.0.0.1:8001
 mcc_bridge.server_id = luanti-1
 mcc_bridge.shared_secret = <same as MCC_LUANTI_HTTP_SHARED_SECRET>
+mcc_bridge.ws_cmd_queue_path = /data/var/mcc/tmp/luanti-ws-queue/luanti-1.jsonl
 ```
+
+`trusted_mods` lets `mcc_bridge` call `request_insecure_environment()` so it can read the JSONL queue outside the world and mod directories. Keep mod security enabled.
 
 Optional debug trace (server `luanti-server.log`; default off):
 

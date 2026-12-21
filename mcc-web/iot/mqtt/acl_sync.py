@@ -228,8 +228,6 @@ def _reload_mosquitto_sighup() -> dict[str, Any]:
             return {"ok": False, "skipped": True, "error": "backend_not_compose"}
         compose_cwd = Path(getattr(settings, "MCC_DOCKER_COMPOSE_DIR", settings.BASE_DIR))
         env = os.environ.copy()
-        if Path("/.dockerenv").exists() and Path("/data/appl/mcc/.env").is_file():
-            env.setdefault("MCC_DOTENV_PATH", "/data/appl/mcc/.env")
         ps = subprocess.run(
             _compose_cmd("ps", "-q", "mosquitto"),
             capture_output=True,

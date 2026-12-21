@@ -16,20 +16,42 @@ if [[ ! -x "$VENV_PYTEST" ]]; then
   VENV_PYTEST="pytest"
 fi
 
+compose_interpolation_file() {
+  local candidate
+  for candidate in \
+    "${MCC_COMPOSE_ENV_FILE:-}" \
+    "/data/appl/mcc/compose.env" \
+    "$PROJECT_DIR/.env"; do
+    [[ -n "$candidate" && -f "$candidate" ]] || continue
+    if grep -qE '^SECRET_KEY=' "$candidate" 2>/dev/null; then
+      continue
+    fi
+    printf '%s' "$candidate"
+    return 0
+  done
+  return 1
+}
+
 load_dotenv_postgres() {
-  local env_file="${MCC_DOTENV_PATH:-$PROJECT_DIR/.env}"
-  if [[ -f "$env_file" ]]; then
+  local env_file=""
+  for env_file in \
+    "${MCC_DOTENV_PATH:-}" \
+    "/data/appl/mcc/.env" \
+    "$PROJECT_DIR/.env"; do
+    [[ -n "$env_file" && -f "$env_file" ]] || continue
     set -a
+    # Only POSTGRES_* / DB_ENGINE — never source the full app .env (SECRET_KEY may contain $).
     # shellcheck source=/dev/null
     source <(grep -E '^(POSTGRES_|DB_ENGINE)' "$env_file" | sed 's/\r$//')
     set +a
-  fi
+    [[ -n "${POSTGRES_PASSWORD:-}" ]] && return 0
+  done
 }
 
 load_dotenv_postgres
 
 if [[ -z "${POSTGRES_PASSWORD:-}" ]]; then
-  echo "run_pytest: POSTGRES_PASSWORD missing (set in mcc-web/.env or MCC_DOTENV_PATH)." >&2
+  echo "run_pytest: POSTGRES_PASSWORD missing (set in /data/appl/mcc/.env or slim mcc-web/.env)." >&2
   exit 1
 fi
 
@@ -38,7 +60,11 @@ export DB_ENGINE="${DB_ENGINE:-postgresql}"
 if command -v docker >/dev/null 2>&1 && [[ -f "$PROJECT_DIR/docker-compose.yml" ]]; then
   if ! docker compose ps postgres 2>/dev/null | grep -qE 'running|Up'; then
     echo "run_pytest: starting postgres (docker compose)…"
-    docker compose --env-file "${MCC_DOTENV_PATH:-$PROJECT_DIR/.env}" up -d postgres
+    compose_env="$(compose_interpolation_file)" || {
+      echo "run_pytest: no compose.env for docker compose interpolation." >&2
+      exit 1
+    }
+    docker compose --env-file "$compose_env" up -d postgres
     for _ in $(seq 1 30); do
       if docker compose exec -T postgres pg_isready -U "${POSTGRES_USER:-mcc}" -d "${POSTGRES_DB:-mcc}" \
         >/dev/null 2>&1; then

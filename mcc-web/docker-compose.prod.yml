@@ -15,6 +15,7 @@ services:
     volumes: !override
       - /data/var/mcc:/data/var/mcc
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
       - /data/games/mcc/luanti:/data/games/mcc/luanti
       - /var/run/docker.sock:/var/run/docker.sock
       - /usr/bin/docker:/usr/bin/docker:ro
@@ -27,11 +28,14 @@ services:
       MQTT_CLIENT_TLS: "true"
       # Missing ca.pem after LE sync → ESP uses system trust store
       MQTT_CLIENT_CA_FILE: /data/var/mcc/mosquitto/certs/ca.pem
+      # Admin Luanti/Compose actions run inside this container (hostname != cbm-srv1).
+      MCC_DOCKER_PROD_OVERRIDE: "1"
 
   asgi:
     volumes: !override
       - /data/var/mcc:/data/var/mcc
       - /data/appl/mcc/.env:/data/appl/mcc/.env:ro
+      - /data/appl/mcc/compose.env:/data/appl/mcc/compose.env:ro
     restart: unless-stopped
     environment:
       DB_CONN_MAX_AGE: "0"

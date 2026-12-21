@@ -50,9 +50,8 @@ if ENV_FILE.exists():
             if line and not line.startswith('#') and '=' in line:
                 key, value = line.split('=', 1)
                 key = key.strip()
-                # Compose and the process environment win. The mounted .env is for
-                # host-side manage.py (127.0.0.1); inside the container POSTGRES_HOST
-                # must stay "postgres".
+                # Compose environment: wins (POSTGRES_HOST=postgres, REDIS_URL, …).
+                # App secrets come from the mounted /data/appl/mcc/.env, not Compose env_file.
                 if key in os.environ:
                     continue
                 value = value.strip('"\'')

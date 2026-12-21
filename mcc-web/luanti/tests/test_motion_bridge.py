@@ -264,3 +264,38 @@ def test_handle_motion_message_non_arena_ignores_race_idle(settings, tmp_path):
     )
     assert ok is True
     assert len(pushed) == 1
+
+
+@pytest.mark.django_db
+def test_handle_motion_message_stale_esp_session_uses_arena_binding(settings, tmp_path):
+    """Live ESP may still publish a previous session id until config/fetch."""
+    from luanti.services.arena_race import state as race_state
+
+    settings.MCC_LUANTI_ARENA_STATE_PATH = str(tmp_path / "arena_state_stale.json")
+    race_state.update_state(status=race_state.STATUS_RUNNING)
+    lane = LuantiArenaLane.objects.create(name="LaneStale", sort_order=3, enabled=True)
+    device = Device.objects.create(name="box-stale")
+    DeviceConfiguration.objects.create(device=device, game_realtime_enabled=True)
+    DeviceGameRealtimeBinding.objects.create(
+        device=device,
+        arena_lane=lane,
+        game_session_id=f"arena-lane-{lane.pk}",
+        is_active=True,
+        target_kind=DeviceGameRealtimeBinding.TARGET_ARENA_LANE,
+    )
+    pushed: list[dict] = []
+    envelope = {
+        "device_id": "box-stale",
+        "game_session_id": "old-luanti-session-uuid",
+        "speed_mps": 2.2,
+        "steering_deg": 1.0,
+        "server_ts_ms": int(time.time() * 1000),
+    }
+    ok = handle_motion_message(
+        json.dumps(envelope),
+        coalescer=MotionCoalescer(),
+        push=pushed.append,
+    )
+    assert ok is True
+    assert pushed[0]["type"] == "MOTION_TICK"
+    assert pushed[0]["device_id"] == "box-stale"

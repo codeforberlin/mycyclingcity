@@ -210,6 +210,40 @@ def test_init_clears_carts_before_spawn(arena_lane, monkeypatch):
 
 
 @pytest.mark.django_db
+def test_init_restores_deactivated_motion_binding(arena_lane, monkeypatch):
+    from iot.models import Device, DeviceGameRealtimeBinding
+    from luanti.models import LuantiArenaAssignment
+
+    motion = LuantiArenaMotionSettings.get_solo()
+    motion.enabled = True
+    motion.save(update_fields=["enabled", "updated_at"])
+    device = Device.objects.create(name="init-bind-box")
+    LuantiArenaAssignment.objects.create(
+        lane=arena_lane,
+        cyclist_user_id="BindKid",
+        device=device,
+    )
+    DeviceGameRealtimeBinding.objects.create(
+        device=device,
+        arena_lane=arena_lane,
+        game_session_id=f"arena-lane-{arena_lane.pk}",
+        is_active=False,
+        target_kind=DeviceGameRealtimeBinding.TARGET_ARENA_LANE,
+    )
+    monkeypatch.setattr(
+        "luanti.services.arena_race.control.LuantiEventConsumer.push_to_all_sync",
+        lambda payload: True,
+    )
+    request_init()
+    binding = DeviceGameRealtimeBinding.objects.filter(device=device, is_active=True).first()
+    assert binding is not None
+    assert binding.arena_lane_id == arena_lane.pk
+    assert binding.target_kind == DeviceGameRealtimeBinding.TARGET_ARENA_LANE
+    assert binding.game_session_id == f"arena-lane-{arena_lane.pk}"
+    assert binding.luanti_session_id is None
+
+
+@pytest.mark.django_db
 def test_hud_payload_header_and_lines():
     race_state.update_state(
         status=race_state.STATUS_RUNNING,

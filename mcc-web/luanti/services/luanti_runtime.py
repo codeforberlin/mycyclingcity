@@ -175,11 +175,13 @@ def _compose_prefix() -> list[str]:
         "-f",
         str(_compose_file_path()),
     ]
-    # Match running DEV stack when HIL override is enabled (env) and file is visible.
-    if os.environ.get("MCC_DOCKER_HIL_OVERRIDE", "0") == "1":
-        hil_client = _compose_dir() / "docker-compose.hil.override.yml"
-        if hil_client.is_file():
-            prefix.extend(["-f", str(hil_client)])
+    # Match the running stack (prod ports/volumes, optional HIL binds). Without
+    # docker-compose.prod.yml, `compose up` companions recreates Postgres/Redis
+    # with host ports and can take the Wirkplattform web stack down.
+    from mgmt.services.compose_cli import compose_override_paths
+
+    for override in compose_override_paths(_compose_dir(), _compose_project_dir()):
+        prefix.extend(["-f", str(override)])
     return prefix
 
 
@@ -192,27 +194,14 @@ def _compose_subprocess_env() -> dict[str, str]:
         env["MCC_CONTAINER_UID"] = str(os.getuid())
     if not str(env.get("MCC_CONTAINER_GID") or "").strip():
         env["MCC_CONTAINER_GID"] = str(os.getgid())
-    # Service env_file must be a host path the daemon can open.
-    if Path("/.dockerenv").exists():
-        host_dotenv = Path("/data/appl/mcc/.env")
-        if host_dotenv.is_file():
-            env.setdefault("MCC_DOTENV_PATH", str(host_dotenv))
     return env
 
 
 def _compose_env_file_args() -> list[str]:
     """--env-file for Compose variable interpolation (POSTGRES_*, optional UID)."""
-    # Prefer compose.env (has MCC_CONTAINER_UID); fall back to app .env + subprocess env UID.
-    candidates = [
-        Path(os.environ.get("MCC_COMPOSE_ENV_FILE", "") or ""),
-        Path("/data/appl/mcc/compose.env"),
-        Path("/data/appl/mcc/.env"),
-        _compose_dir() / ".env",
-    ]
-    for path in candidates:
-        if path.is_file():
-            return ["--env-file", str(path)]
-    return []
+    from mgmt.services.compose_cli import compose_interpolation_env_args
+
+    return compose_interpolation_env_args(_compose_dir())
 
 
 def _luanti_sidecar_running() -> bool:

@@ -8,7 +8,12 @@ from unittest.mock import patch
 
 import pytest
 
-from iot.mqtt.motion_publish import build_motion_envelope, publish_device_motion
+from iot.mqtt.motion_publish import (
+    build_motion_envelope,
+    publish_device_motion,
+    resolve_motion_broker_host,
+    resolve_motion_broker_port,
+)
 from iot.mqtt.topics import motion_topic
 
 
@@ -55,3 +60,24 @@ def test_publish_device_motion_calls_paho(settings):
     payload = json.loads(raw)
     assert payload["device_id"] == "box-1"
     assert payload["game_session_id"] == "sess-1"
+
+
+def test_internal_broker_uses_plaintext_port(settings):
+    settings.MQTT_BROKER_HOST = "mosquitto"
+    settings.MQTT_BROKER_PORT = 1883
+    settings.MQTT_CLIENT_HOST = "10.42.0.1"
+    settings.MQTT_CLIENT_PORT = 8883
+    assert resolve_motion_broker_port(prefer_client=False) == 1883
+    assert resolve_motion_broker_port(prefer_client=True) == 8883
+
+
+def test_internal_broker_host_in_docker(settings, monkeypatch):
+    settings.MQTT_BROKER_HOST = "mosquitto"
+    monkeypatch.setattr("iot.mqtt.motion_publish._in_docker", lambda: True)
+    assert resolve_motion_broker_host(prefer_client=False) == "mosquitto"
+
+
+def test_internal_broker_host_on_compose_host(settings, monkeypatch):
+    settings.MQTT_BROKER_HOST = "mosquitto"
+    monkeypatch.setattr("iot.mqtt.motion_publish._in_docker", lambda: False)
+    assert resolve_motion_broker_host(prefer_client=False) == "127.0.0.1"

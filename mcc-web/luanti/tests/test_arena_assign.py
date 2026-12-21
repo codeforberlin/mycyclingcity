@@ -63,6 +63,8 @@ def test_save_assignment_creates_binding(arena_lane, group_type):
     binding = DeviceGameRealtimeBinding.objects.filter(device=device, is_active=True).first()
     assert binding is not None
     assert binding.arena_lane_id == arena_lane.pk
+    assert binding.game_session_id == f"arena-lane-{arena_lane.pk}"
+    assert binding.luanti_session_id is None
 
 
 @pytest.mark.django_db

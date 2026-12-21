@@ -97,6 +97,16 @@ pio device monitor -e heltec_wifi_lora_32_V3
 
 Beenden des Monitors: **Strg+C** (der Monitor blockiert absichtlich und wartet auf Daten).
 
+### USB-Port (Wemos / HIL, beliebiger UART-Chip)
+
+PlatformIO wählt ohne Konfiguration oft fälschlich **`/dev/ttyS0`** (Onboard-Seriell, kein ESP32). Die Wemos-Environments nutzen `scripts/pio_resolve_upload_port.py` beim **Upload**:
+
+1. `/dev/ttyMCC_BOX` (udev-Symlink am HIL-Hub-Port, **chip-unabhängig**)
+2. sonst erstes `/dev/ttyUSB*` oder `/dev/ttyACM*` (CP2102, CH340, natives USB-CDC, …)
+3. kein Treffer → klarer Fehler statt Upload auf `ttyS0`
+
+HIL-Symlinks einmalig: `sudo mcc-web/scripts/setup_hil_host.sh install` (nach Chip- oder Kabelwechsel ggf. `udevadm trigger`).
+
 ### Heltec: Upload / Monitor hängt oder „Connecting…“
 
 | Symptom | Ursache | Lösung |

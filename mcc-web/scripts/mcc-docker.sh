@@ -118,15 +118,10 @@ load_compose_env() {
     echo "Use mcc-web/.env, /data/appl/mcc/.env (with POSTGRES_*), or MCC_DOTENV_PATH=..." >&2
     exit 1
   fi
-  # Containers: full app .env (mounted at /data/appl/mcc/.env); Compose CLI: slim mcc-web/.env only.
-  if [[ -f "${MCC_APP_ENV_FILE:-/data/appl/mcc/.env}" ]] \
-      && dotenv_get "${MCC_APP_ENV_FILE:-/data/appl/mcc/.env}" POSTGRES_PASSWORD >/dev/null 2>&1; then
-    export MCC_DOTENV_PATH="${MCC_APP_ENV_FILE:-/data/appl/mcc/.env}"
-  else
-    export MCC_DOTENV_PATH="$env_file"
-  fi
+  # App secrets stay in the mounted /data/appl/mcc/.env. Compose interpolates compose.env only.
+  unset MCC_DOTENV_PATH || true
   export POSTGRES_PASSWORD POSTGRES_DB POSTGRES_USER REDIS_URL DB_ENGINE 2>/dev/null || true
-  log_line "INFO" "App env $env_file; MCC_DOTENV_PATH=${MCC_DOTENV_PATH:-unset}"
+  log_line "INFO" "App env $env_file; Compose interpolation via compose.env"
   export_container_identity
   refresh_compose_env_file
 }
@@ -369,12 +364,13 @@ compose_env_file() {
 
 compose() {
     compose_args
-    local env_args=()
     local env_file
-    if env_file="$(compose_env_file)"; then
-        env_args=(--env-file "$env_file")
+    if ! env_file="$(compose_env_file)"; then
+        echo -e "${RED}Error: Compose interpolation file missing (expected /data/appl/mcc/compose.env).${NC}" >&2
+        echo "Run ./scripts/mcc-docker.sh status once, or bash scripts/compose_env_refresh.sh" >&2
+        exit 1
     fi
-    (cd "$COMPOSE_DIR" && "$DOCKER_BIN" compose "${COMPOSE_ARGS[@]}" "${env_args[@]}" "$@")
+    (cd "$COMPOSE_DIR" && "$DOCKER_BIN" compose "${COMPOSE_ARGS[@]}" --env-file "$env_file" "$@")
 }
 
 build() {
@@ -677,7 +673,7 @@ usage() {
     echo "Usage: $0 {build|start|stop|restart|reload|status|logs|run|manage|restore-db|luanti-companions}"
     echo ""
     echo "Commands:"
-    echo "  build            docker compose build (loads /data/appl/mcc/.env via --env-file)"
+    echo "  build            docker compose build (interpolates compose.env only)"
     echo "  start            Start full stack incl. MQTT (MCC_DOCKER_STACK_SERVICES)"
     echo "  stop             Stop web and asgi only (keeps postgres/redis)"
     echo "  stop all         Stop entire stack including postgres, redis, Luanti companions"
@@ -699,7 +695,7 @@ usage() {
     echo "  MCC_DOCKER_APP_SERVICES     services for stop/restart (default: web asgi mqtt_ingest)"
     echo "  MCC_DOCKER_LUANTI_COMPANION_SERVICES  Luanti-only workers (default: luanti_ws_bridge luanti_motion_bridge luanti_arena_race)"
     echo "  MCC_DOCKER_PROD_OVERRIDE=1  load docker-compose.prod.yml (cbm-srv1: auto if unset)"
-    echo "  MCC_DOTENV_PATH             .env for containers (default: mcc-web/.env or /data/appl/mcc/.env)"
+    echo "  MCC_COMPOSE_ENV_FILE        Compose interpolation file (default: /data/appl/mcc/compose.env)"
     echo ""
     echo "Examples:"
     echo "  $0 start"
