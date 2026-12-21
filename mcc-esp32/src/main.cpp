@@ -72,7 +72,12 @@
 // Use 4-parameter constructor to explicitly specify RST, SCL, SDA
 // This works for both Heltec V3 (RST=21) and wemos_d1_mini32 (RST=-1)
 // U8G2 handles -1 for RST correctly (no reset pin)
+// D1 Mini: 180° so the panel can be read from the opposite mounting side.
+#ifdef BOARD_D1
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C display(U8G2_R2, OLED_RST_PIN, OLED_SCL_PIN, OLED_SDA_PIN);
+#else
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C display(U8G2_R0, OLED_RST_PIN, OLED_SCL_PIN, OLED_SDA_PIN);
+#endif
 #endif
 
 #ifdef ENABLE_RFID
