@@ -16,9 +16,11 @@
 extern void display_FirmwareUpdate();
 #endif
 
+#ifdef ENABLE_FTMS
 static void bumpConfigTimeout() {
   configModeStartTime = millis();
 }
+#endif
 
 // --- Configuration ---
 // SSID and password for configuration access point
@@ -519,7 +521,7 @@ void handleSave() {
     Serial.printf("Debug mode: %s\n", debugEnabled ? "Yes" : "No");
     Serial.printf("Test mode: %s\n", testModeActive ? "Yes" : "No");
     Serial.printf("  Test distance: %.2f km\n", preferences.getFloat("testDistance", 0.0));
-    Serial.printf("  Test interval: %u s\n", preferences.getUInt("testInterval", 0));
+    Serial.printf("  Test interval: %lu s\n", static_cast<unsigned long>(preferences.getUInt("testInterval", 0)));
     Serial.println("-------------------------------------\n");
   }
 
@@ -713,7 +715,7 @@ void setupConfigServer() {
     Serial.println(WiFi.softAPIP());
 
     extern const unsigned long CONFIG_TIMEOUT_SEC; // NEW: Externally declare timeout variable
-    Serial.printf("Config mode active. Automatically ends after %u seconds without interaction.\n", CONFIG_TIMEOUT_SEC); // NEW: Timeout output
+    Serial.printf("Config mode active. Automatically ends after %lu seconds without interaction.\n", CONFIG_TIMEOUT_SEC); // NEW: Timeout output
 
     // Define web server routes
     server.on("/", handleRoot);

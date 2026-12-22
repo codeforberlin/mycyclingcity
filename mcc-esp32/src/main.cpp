@@ -14,6 +14,10 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Update.h>
+// Arduino-ESP32 3.x / IDF 5 marks driver/pcnt.h deprecated; keep the proven legacy API.
+#ifndef CONFIG_PCNT_SUPPRESS_DEPRECATE_WARN
+#define CONFIG_PCNT_SUPPRESS_DEPRECATE_WARN 1
+#endif
 #include "driver/pcnt.h"
 #include "driver/rtc_io.h"
 #include "configserver.h"
@@ -374,26 +378,22 @@ static void showPostConfigHardwareSplash() {
     delay(2500);
 
 #ifdef ENABLE_BMI270
-    display.clearBuffer();
+    // Optional module: only report on OLED when the chip actually ACKs on I2C.
     if (imuOk()) {
+        display.clearBuffer();
         oledDrawCenteredLine(display, "BMI270", 20);
         oledDrawCenteredLine(display, "Lenker-IMU OK", 44);
         if (debugEnabled) {
             Serial.println("DEBUG: BMI270 OK (post-config splash)");
         }
-    } else {
-        oledDrawCenteredLine(display, "BMI270", 16);
-        oledDrawCenteredLine(display, "FEHLER", 36);
-        oledDrawCenteredLine(display, "Winkel=0", 56);
-        if (debugEnabled) {
-            Serial.println("DEBUG: BMI270 missing (post-config splash)");
+        if (i2cBusLock(pdMS_TO_TICKS(40))) {
+            display.sendBuffer();
+            i2cBusUnlock();
         }
+        delay(2500);
+    } else if (debugEnabled) {
+        Serial.println("DEBUG: BMI270 not present (post-config splash skipped)");
     }
-    if (i2cBusLock(pdMS_TO_TICKS(40))) {
-        display.sendBuffer();
-        i2cBusUnlock();
-    }
-    delay(2500);
 #endif
 #endif
 }
@@ -626,7 +626,8 @@ void setup() {
       if (ftmsRuntimeEnabled()) {
         ftmsButtonsBegin();
         if (debugEnabled) {
-          Serial.println("DEBUG: FTMS runtime enabled — lid buttons on GPIO27/32, PCNT skipped");
+          Serial.printf("DEBUG: FTMS runtime enabled — lid buttons on GPIO%d/%d, PCNT skipped\n",
+                        FTMS_BTN_L_PIN, FTMS_BTN_R_PIN);
         }
       }
     }
@@ -651,19 +652,16 @@ void setup() {
     // Note: serverUrl and apiKey are not critical if DEFAULT values are available
     // This allows devices to connect to server without manual configuration
     // Final configuration can be done remotely via mcc-web admin interface
-    bool serverUrlMissing = (serverUrl.length() == 0);
-    bool apiKeyMissing = (apiKey.length() == 0);
-    
     #ifdef DEFAULT_SERVER_URL
     bool serverUrlCritical = false; // Default available, not critical
     #else
-    bool serverUrlCritical = serverUrlMissing; // No default, so missing is critical
+    bool serverUrlCritical = (serverUrl.length() == 0); // No default, so missing is critical
     #endif
     
     #ifdef DEFAULT_API_KEY
     bool apiKeyCritical = false; // Default available, not critical
     #else
-    bool apiKeyCritical = apiKeyMissing; // No default, so missing is critical
+    bool apiKeyCritical = (apiKey.length() == 0); // No default, so missing is critical
     #endif
     
     // Check for default_id_tag (not idTag, as idTag might be temporarily set by RFID)
@@ -797,8 +795,8 @@ void setup() {
 
     // Shared I2C (SDA/SCL): BMI270 must claim Wire *before* U8G2 begin.
     // Calling Wire.begin() after display.begin() leaves the SSD1306 blank.
-    bool imuOkBeforeOled = false;
 #ifdef ENABLE_BMI270
+    bool imuOkBeforeOled = false;
     {
       const int sda = OLED_SDA_PIN;
       const int scl = OLED_SCL_PIN;
@@ -1178,7 +1176,7 @@ void loop() {
         }
 
         // Optional: Pulse detection in config mode for quick switch to normal mode
-        // (disabled in FTMS mode — PCNT not configured; lid buttons are GPIO27/32)
+        // (disabled in FTMS mode — PCNT not configured; lid buttons are FTMS_BTN_*)
         if (!ftmsRuntimeEnabled()
             && (pcnt_get_counter_value(PCNT_UNIT, &currentPulseCount) == ESP_OK)
             && currentPulseCount > pulseCountAtConfigStart) {
@@ -1798,7 +1796,7 @@ void loop() {
         if ( deepSleepTimeout_sec > 0 && (millis() - lastPulseTime >= (unsigned long)deepSleepTimeout_sec * 1000) && DeepSleep ) {
           if (debugEnabled) {
               Serial.println("DEBUG: Deep Sleep check ...");
-              Serial.printf("DEBUG: deepSleepTimeout_sec= %d.\n", deepSleepTimeout_sec);
+              Serial.printf("DEBUG: deepSleepTimeout_sec= %lu.\n", deepSleepTimeout_sec);
           }
           
           // Check for firmware update before going to sleep
@@ -2091,10 +2089,6 @@ void connectToWiFi() {
             // - "" (empty) if query failed (backoff period, connection error, etc.)
             if (newUsername.length() > 0) {
                 // Query was successful - update username (could be valid name or "NULL")
-                bool wasUsernameNull = (username.length() == 0 || username == "NULL");
-                bool isUsernameNull = (newUsername == "NULL");
-                bool usernameChanged = (wasUsernameNull != isUsernameNull) || (username != newUsername);
-                
                 setUsernameFromServerQuery(newUsername);
                 
                 // Always update display after successful query (especially after WLAN reconnection)
@@ -2702,14 +2696,14 @@ void displayNVSConfig() {
     if (debugEnabled) { Serial.printf("Paedagogischer bonus: %.2f\n", preferences.getFloat("ped_bonus", 0.0f)); }
     if (debugEnabled) { Serial.printf("Server URL: %s\n", preferences.getString("serverUrl", "").c_str()); }
     if (debugEnabled) { Serial.printf("API Key: %s\n", preferences.getString("apiKey", "").c_str()); }
-    if (debugEnabled) { Serial.printf("Send interval: %d s\n", preferences.getUInt("sendInterval", 30)); }
+    if (debugEnabled) { Serial.printf("Send interval: %lu s\n", static_cast<unsigned long>(preferences.getUInt("sendInterval", 30))); }
     if (debugEnabled) { Serial.printf("LED enabled: %s\n", preferences.getBool("ledEnabled", true) ? "Yes" : "No"); }
     if (debugEnabled) { Serial.printf("Debug mode: %s\n", preferences.getBool("debugEnabled", false) ? "Yes" : "No"); }
     // NVS key max length is 15 characters, so use shorter key
     if (debugEnabled) { Serial.printf("Deep-Sleep-Zeit: %lu s\n", preferences.getUInt("deep_sleep", 300)); }
     if (debugEnabled) { Serial.printf("Test mode: %s\n", preferences.getBool("testModeEnabled", false) ? "Yes" : "No"); }
     if (debugEnabled) { Serial.printf("  Test distance: %.2f km\n", preferences.getFloat("testDistance", 0.01)); }
-    if (debugEnabled) { Serial.printf("  Test interval: %d s\n", preferences.getUInt("testInterval", 5)); }
+    if (debugEnabled) { Serial.printf("  Test interval: %lu s\n", static_cast<unsigned long>(preferences.getUInt("testInterval", 5))); }
     // Config-WLAN-Passwort (nicht im Klartext aus Sicherheitsgründen)
     String apPassword = preferences.getString("ap_passwd", "");
     if (apPassword.length() > 0) {
@@ -2724,7 +2718,7 @@ void displayNVSConfig() {
 /**
  * @brief Configures ESP32 deep sleep wakeup trigger (ext0, active LOW).
  *
- * Tacho: SENSOR_PIN. FTMS: lid button L (FTMS_BTN_L_PIN / GPIO27).
+ * Tacho: SENSOR_PIN. FTMS: lid button L (FTMS_BTN_L_PIN).
  */
 void setupDeepSleep() {
     const gpio_num_t wakePin = deepSleepWakeGpio();

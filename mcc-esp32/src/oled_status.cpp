@@ -241,7 +241,7 @@ void drawCyclingScreen(U8G2& display, const OledStatusSnapshot& s) {
     }
   }
 
-  char speedLine[20];
+  char speedLine[28];
   snprintf(speedLine, sizeof(speedLine), "v: %s", speedPart);
   oledDrawTruncatedLeft(display, speedLine, 44, kOledSpeedMaxWidthPx);
 

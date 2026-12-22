@@ -31,8 +31,10 @@ char gBoundName[32] = "";
 
 FtmsScanHit gScanHits[FTMS_SCAN_MAX_HITS];
 size_t gScanHitCount = 0;
+#ifdef ENABLE_FTMS
 bool gListScanMode = false;
 uint32_t gListScanUntilMs = 0;
+#endif
 
 constexpr float kPowerStepW = 5.0f;
 constexpr float kGradeStepPct = 0.5f;
@@ -48,12 +50,14 @@ int16_t readLe16s(const uint8_t* p) {
   return static_cast<int16_t>(readLe16(p));
 }
 
+#ifdef ENABLE_FTMS
 uint32_t readLe32(const uint8_t* p) {
   return static_cast<uint32_t>(p[0])
       | (static_cast<uint32_t>(p[1]) << 8)
       | (static_cast<uint32_t>(p[2]) << 16)
       | (static_cast<uint32_t>(p[3]) << 24);
 }
+#endif
 
 void normalizeMacInPlace(char* mac, size_t cap) {
   if (mac == nullptr || cap == 0) {
@@ -66,6 +70,7 @@ void normalizeMacInPlace(char* mac, size_t cap) {
   }
 }
 
+#ifdef ENABLE_FTMS
 bool macEqualIgnoreCase(const char* a, const char* b) {
   if (a == nullptr || b == nullptr) {
     return false;
@@ -80,6 +85,7 @@ bool macEqualIgnoreCase(const char* a, const char* b) {
   normalizeMacInPlace(cb, sizeof(cb));
   return strcmp(ca, cb) == 0;
 }
+#endif
 
 #ifdef ENABLE_FTMS
 

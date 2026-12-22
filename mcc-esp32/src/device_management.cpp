@@ -20,6 +20,17 @@
 
 static String pendingBootReason;
 
+// API endpoint paths for device management (used only in this translation unit).
+static const char* API_DEVICE_CONFIG_REPORT_PATH = "/api/device/config/report";
+static const char* API_DEVICE_CONFIG_FETCH_PATH = "/api/device/config/fetch";
+static const char* API_DEVICE_HEARTBEAT_PATH = "/api/device/heartbeat";
+static const char* API_DEVICE_FIRMWARE_INFO_PATH = "/api/device/firmware/info";
+static const char* API_DEVICE_FIRMWARE_DOWNLOAD_PATH = "/api/device/firmware/download";
+
+static const unsigned long HEARTBEAT_INTERVAL_MS = 60000;  // 60 seconds
+// Firmware checks are performed after WiFi connection and before deep sleep.
+static const unsigned long FIRMWARE_CHECK_INTERVAL_MS = 120000;
+
 void setPendingBootReason(const char* reason) {
     if (reason != nullptr && reason[0] != '\0') {
         pendingBootReason = reason;

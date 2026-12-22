@@ -8,6 +8,10 @@
 #define TACHO_SENSOR_H
 
 #include <Arduino.h>
+// Arduino-ESP32 3.x / IDF 5 marks driver/pcnt.h deprecated; keep the proven legacy API.
+#ifndef CONFIG_PCNT_SUPPRESS_DEPRECATE_WARN
+#define CONFIG_PCNT_SUPPRESS_DEPRECATE_WARN 1
+#endif
 #include "driver/pcnt.h"
 
 struct TachoSensor {

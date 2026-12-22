@@ -12,27 +12,10 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
-// API endpoint paths for device management
-// Using static to avoid multiple definition errors when header is included in multiple files
-static const char* API_DEVICE_CONFIG_REPORT_PATH = "/api/device/config/report";
-static const char* API_DEVICE_CONFIG_FETCH_PATH = "/api/device/config/fetch";
-static const char* API_DEVICE_HEARTBEAT_PATH = "/api/device/heartbeat";
-static const char* API_DEVICE_FIRMWARE_INFO_PATH = "/api/device/firmware/info";
-static const char* API_DEVICE_FIRMWARE_DOWNLOAD_PATH = "/api/device/firmware/download";
-
 // Default firmware version (can be overridden by build flag)
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "1.0.0"
 #endif
-
-// Timing constants
-const unsigned long HEARTBEAT_INTERVAL_MS = 60000;  // 60 seconds
-// Note: FIRMWARE_CHECK_INTERVAL_MS is used for internal timestamp tracking only.
-// Firmware checks are performed:
-// - After WiFi connection (in setup/connectToWiFi)
-// - Before deep sleep (when no pulses detected)
-// This avoids interrupting active pulse data collection.
-const unsigned long FIRMWARE_CHECK_INTERVAL_MS = 120000;  // 2 minutes (for internal tracking only)
 
 /**
  * @brief Reports current device configuration to the server.

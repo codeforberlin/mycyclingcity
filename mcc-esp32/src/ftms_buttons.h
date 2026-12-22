@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 SAI-Lab / MyCyclingCity / ADFC Berlin
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Lid buttons for FTMS control (L=GPIO27, R=GPIO32) when ftms_enabled.
+ * Lid buttons for FTMS control when ftms_enabled.
+ * Defaults: L=GPIO27, R=GPIO32 (classic ESP32 / D1 Mini). Override via build flags.
  */
 
 #ifndef FTMS_BUTTONS_H
